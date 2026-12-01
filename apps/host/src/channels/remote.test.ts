@@ -279,8 +279,14 @@ describe("inside a handed-over conversation", () => {
 
 describe("what the remote conversation is told", () => {
   it("version 5 adds the remote's rules only in a messenger's place; a queued request keeps the version it was accepted with", async () => {
-    expect(PREAMBLE_VERSION).toBe(5);
+    expect(PREAMBLE_VERSION).toBe(6);
     expect(phonePreamble(5, null, { remote: true })).toContain(REMOTE_MARK);
+    // Version 6 (0.5.7 C3): the remote also asks experts by name; version 5 never says so (a request queued with it).
+    expect(phonePreamble(6, null, { remote: true })).toContain("workbench-remote ask --expert");
+    // What to answer after handing over stays the last line (the experts' lines go before it).
+    expect(phonePreamble(6, null, { remote: true }).endsWith("결과는 Workbench가 이 채팅으로 따로 보냅니다.")).toBe(true);
+    expect(phonePreamble(5, null, { remote: true })).not.toContain("--expert");
+    expect(phonePreamble(6, null, { remote: false })).not.toContain("--expert");
     expect(phonePreamble(5, null, { remote: false })).not.toContain(REMOTE_MARK);
     expect(phonePreamble(4, null, { remote: true })).not.toContain(REMOTE_MARK);
     const { kit, remote } = await remoteTurn();

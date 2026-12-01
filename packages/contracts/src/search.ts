@@ -92,6 +92,8 @@ export type FoundHit = {
   answer: { sessionId: string; itemId: string; at: number; snippet: string; ranges: [number, number][]; matched: boolean } | null;
   /** A plan's decision, a note's folder… shown after the kind. */
   detail: string | null;
+  /** 0.5.7, relevance style: further places in the same source (at most two), as `snippet`/`ranges`. */
+  excerpts?: { snippet: string; ranges: [number, number][] }[];
 };
 
 /** Hits of one work/section (or the vault); `total` counts every hit in this group. */
@@ -137,7 +139,40 @@ export type SearchPage = SearchResult & {
   groups: FoundGroup[];
   /** The words searched for after Korean particles were taken off (shown when they differ). */
   terms: string[];
+  /** 0.5.7: the style that produced this page ("fast" when absent). */
+  style?: SearchStyle;
+  /** 0.5.7: the relevance style was asked for but the installed search worker does not have it yet. */
+  styleUnavailable?: boolean;
+  /**
+   * 0.5.7: what a rule of this search left out that would match (counted only when few were found):
+   * archived conversations/works (보관 포함 off) and other projects (a project scope set).
+   */
+  leftOut?: { archived: number; otherProjects: number } | null;
+  /** 0.5.7: the vault is larger than the walk's bound: only its first N entries (files and folders) are found. */
+  vaultCapped?: number;
 };
+
+/** 0.5.7: "fast" — Fast Find tiers (title, headings, body); "relevance" — one relevance over all fields (꼼꼼히 찾기). */
+export type SearchStyle = "fast" | "relevance";
+export const SEARCH_STYLE_LABEL: Record<SearchStyle, string> = { fast: "빠르게 찾기 (제목 우선)", relevance: "꼼꼼히 찾기 (본문까지 관련도순)" };
+
+const LONE_JAMO = /[\u1100-\u11ff\u3131-\u318e\ua960-\ua97f\ud7b0-\ud7ff]+$/u;
+
+/**
+ * 0.5.7, search as you type: what a search field's text is searched as. A Korean consonant or vowel
+ * still alone at the end (검ㅅ, ㄱ) is left out; `typing`: the last word is still being typed (no
+ * space after it, not a "quoted phrase" or a filter) — it then matches as a beginning, and a last
+ * Hangul syllable also as what it may still become (검새 → 검색).
+ */
+export function searchNeedle(text: string): { query: string; typing: boolean } {
+  // Composed first: a decomposed (NFD) syllable is not a lone consonant or vowel.
+  const typed = text.normalize("NFC").replace(LONE_JAMO, "");
+  const query = typed.trim();
+  const ended = !query || /\s$/u.test(typed) || /"$/u.test(query);
+  const last = query.split(/\s+/u).at(-1) ?? "";
+  const filter = /^[-#[]|^[\p{L}]+:/u.test(last);
+  return { query, typing: !ended && !filter };
+}
 
 export type SearchRequest = {
   q: string;
@@ -153,6 +188,10 @@ export type SearchRequest = {
   mode?: "all" | "filesOnly";
   properties?: { key: string; value?: string | null }[];
   partial?: boolean;
+  /** 0.5.7: the last word is still being typed (see `searchNeedle`). */
+  typing?: boolean;
+  /** 0.5.7: the search style (default "fast"). */
+  style?: SearchStyle;
 };
 
 export type SearchPreview = {

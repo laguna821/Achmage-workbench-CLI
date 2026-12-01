@@ -1,4 +1,4 @@
-import { isUnseen, type Session } from "@workbench/contracts";
+import { isUnseen, RUN_STATE_LABEL, STEP_STATE_LABEL, type RunState, type Session, type StepState } from "@workbench/contracts";
 
 // ONE state word for a conversation, everywhere it is shown (skin 2, ruling S3): the list column
 // (both levels), the tabs' marks, 활동, 지금/home, the project page, the document head. Plain data
@@ -65,6 +65,128 @@ export function rowState(session: Session, options: RowStateOptions = {}): RowSt
   if (session.queued?.length) return ROW_STATES.queued;
   if (session.previewAt || session.preview) return ROW_STATES.done;
   return null;
+}
+
+// 0.5.7 project teams: a step's (and so a team member's) state and a run's, in the plan's words
+// (contracts STEP_STATE_LABEL / RUN_STATE_LABEL) on this table's glyphs and tones. Ranks keep the same
+// precedence: what waits for the person first, then failures, work going on, quiet waits, the rest.
+const teamWord = (base: RowStateInfo, word: string, rank: number): RowStateInfo => ({ ...base, word, rank });
+const STEP_ROW: Record<StepState, RowStateInfo> = {
+  needs_check: teamWord(ROW_STATES.attention, STEP_STATE_LABEL.needs_check, 0),
+  waiting_person: teamWord(ROW_STATES.attention, STEP_STATE_LABEL.waiting_person, 0.1),
+  failed: teamWord(ROW_STATES.failed, STEP_STATE_LABEL.failed, 1),
+  running: teamWord(ROW_STATES.running, STEP_STATE_LABEL.running, 2),
+  rework: teamWord(ROW_STATES.running, STEP_STATE_LABEL.rework, 2.1),
+  turn_done: teamWord(ROW_STATES.running, STEP_STATE_LABEL.turn_done, 2.2),
+  // Delivered is not done (plan § 2.1-4): the request reached the conversation, its turn has not begun.
+  dispatched: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.dispatched, 2.4),
+  waiting_external: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.waiting_external, 2.6),
+  pending: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.pending, 4),
+  verified: teamWord(ROW_STATES.done, STEP_STATE_LABEL.verified, 5),
+  skipped: teamWord(ROW_STATES.done, STEP_STATE_LABEL.skipped, 5.1),
+};
+const RUN_ROW: Record<RunState, RowStateInfo> = {
+  needs_check: teamWord(ROW_STATES.attention, RUN_STATE_LABEL.needs_check, 0),
+  waiting_person: teamWord(ROW_STATES.attention, RUN_STATE_LABEL.waiting_person, 0.1),
+  failed: teamWord(ROW_STATES.failed, RUN_STATE_LABEL.failed, 1),
+  running: teamWord(ROW_STATES.running, RUN_STATE_LABEL.running, 2),
+  verifying: teamWord(ROW_STATES.running, RUN_STATE_LABEL.verifying, 2.2),
+  waiting_external: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.waiting_external, 2.6),
+  planned: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.planned, 4),
+  done: teamWord(ROW_STATES.done, RUN_STATE_LABEL.done, 5),
+  cancelled: teamWord(ROW_STATES.done, RUN_STATE_LABEL.cancelled, 5.1),
+};
+
+/** A workflow step's one state (a team member's row shows its current or last step's). Null: no step yet. */
+export function stepRowState(state: StepState | null | undefined): RowStateInfo | null {
+  return state ? STEP_ROW[state] : null;
+}
+
+/**
+ * 0.5.7 F1: a step held by a limit (the budget-style card). Never "작업 중": the grant's limit and a repeat wait for the
+ * person; the engine's usage waits quietly and goes on by itself when it frees.
+ */
+export function limitStepRowState(cause: "budget" | "usage" | "repeat" | null | undefined): RowStateInfo {
+  if (cause === "usage") return quiet("사용 한도 기다림", "clock", 2.7);
+  return teamWord(ROW_STATES.attention, cause === "repeat" ? "같은 요청 반복" : "한도에 걸림", 0.15);
+}
+
+/** A step's word with its limit when one holds it (the member row, the run card, the card's head). */
+export function heldStepRowState(step: { state: StepState; waiting?: { kind: string; budget?: { cause?: "budget" | "usage" | "repeat" } } | null } | null | undefined): RowStateInfo | null {
+  if (step?.waiting?.kind === "person" && step.waiting.budget) return limitStepRowState(step.waiting.budget.cause ?? "budget");
+  return stepRowState(step?.state ?? null);
+}
+
+/** A workflow run's one state (the run card, the team's folded section). */
+export function runRowState(state: RunState | null | undefined): RowStateInfo | null {
+  return state ? RUN_ROW[state] : null;
+}
+
+/** A readiness item of a plan (실행 준비 상태): 됨 / 안 됨. */
+export function readyRowState(ok: boolean): RowStateInfo {
+  return ok ? teamWord(ROW_STATES.done, "됨", 5) : teamWord(ROW_STATES.attention, "안 됨", 0);
+}
+
+/** A step of making the team (생성 작업): done, doing (or waiting to go on), not yet, failed. */
+export function provisionRowState(state: "pending" | "doing" | "done" | "failed"): RowStateInfo {
+  return state === "done" ? teamWord(ROW_STATES.done, "됨", 5) : state === "doing" ? teamWord(ROW_STATES.running, "하는 중", 2)
+    : state === "failed" ? teamWord(ROW_STATES.failed, "실패", 1) : teamWord(ROW_STATES.queued, "아직", 4);
+}
+
+/** A grant's state (허락 범위): on, paused, ended. */
+export function grantRowState(state: "active" | "paused" | "expired" | "revoked" | "exhausted"): RowStateInfo {
+  return state === "active" ? teamWord(ROW_STATES.done, "켜짐", 5) : state === "paused" ? teamWord(ROW_STATES.queued, "멈춤", 4)
+    : teamWord(ROW_STATES.failed, state === "revoked" ? "거둠" : state === "expired" ? "기한 지남" : "다 씀", 1);
+}
+
+// 0.5.7 experts (C4): ONE state word for an expert's row and page, a mission's, a mission run's and a case's — on this
+// table's glyphs and tones, never painted by hand on a screen.
+const quiet = (word: string, glyph: RowStateGlyph, rank: number): RowStateInfo => ({ id: "queued", word, glyph, tone: "queued", rank });
+
+/**
+ * An expert's one state: 퇴역 › 멈춤 › 알릴 것 있음 (something waits for the person: memory candidates, open cases,
+ * proposals) › 살펴보는 중 (one of its conversations works now) › 쉬는 중.
+ */
+export function expertRowState(expert: { state: "active" | "paused" | "retired" }, facts: { needs: number; working: boolean }): RowStateInfo {
+  if (expert.state === "retired") return { id: "done", word: "퇴역", glyph: "x", tone: "done", rank: 6 };
+  if (expert.state === "paused") return quiet("멈춤", "x", 4.5);
+  if (facts.needs > 0) return teamWord(ROW_STATES.attention, "알릴 것 있음", 0.2);
+  if (facts.working) return teamWord(ROW_STATES.running, "살펴보는 중", 2);
+  return quiet("쉬는 중", "clock", 4.8);
+}
+
+/** A standing mission's state: on, paused, ended. */
+export function missionRowState(state: "active" | "paused" | "ended"): RowStateInfo {
+  return state === "active" ? teamWord(ROW_STATES.done, "켜짐", 5) : state === "paused" ? quiet("멈춤", "x", 4.5) : { id: "done", word: "끝남", glyph: "check", tone: "done", rank: 6 };
+}
+
+/** One wake of a mission: looked (with "새로 알릴 것 없음" when it filed nothing), skipped by the precheck, refused. */
+export function missionRunRowState(run: { status: "sent" | "skipped" | "refused"; nothingNew?: boolean; casesFiled?: number; limit?: { kind: "budget" | "busy" | "usage" | "quiet" } | null }): RowStateInfo {
+  // 0.5.7 F1: why a wake was not sent, by its limit (never "작업 중").
+  if (run.limit && run.status !== "sent") {
+    switch (run.limit.kind) {
+      case "budget": return teamWord(ROW_STATES.failed, "오늘 한도", 1.1);
+      case "usage": return quiet("사용 한도", "clock", 4.3);
+      case "busy": return quiet("모아 둠", "clock", 4.35);
+      case "quiet": return quiet("간격 늘림", "clock", 4.4);
+    }
+  }
+  if (run.status === "refused") return teamWord(ROW_STATES.failed, "하지 않음", 1);
+  if (run.status === "skipped") return quiet("건너뜀", "clock", 4.6);
+  if (run.casesFiled) return teamWord(ROW_STATES.attention, `사안 ${run.casesFiled}건`, 0.3);
+  if (run.nothingNew) return teamWord(ROW_STATES.done, "새로 알릴 것 없음", 5);
+  return teamWord(ROW_STATES.done, "살펴봄", 5);
+}
+
+/** A case's state (사안): new (wants the person), later, taken to a project, passed on, ended. */
+export function caseRowState(state: "open" | "offered" | "snoozed" | "accepted" | "dismissed" | "resolved"): RowStateInfo {
+  switch (state) {
+    case "open": case "offered": return teamWord(ROW_STATES.attention, "새 사안", 0.2);
+    case "snoozed": return quiet("나중에", "clock", 4.4);
+    case "accepted": return teamWord(ROW_STATES.done, "프로젝트로", 5);
+    case "dismissed": return { id: "done", word: "넘김", glyph: "x", tone: "done", rank: 6 };
+    case "resolved": return teamWord(ROW_STATES.done, "끝남", 5.2);
+  }
 }
 
 /** The state that wins among several (a document's AIs, a project's conversations). */

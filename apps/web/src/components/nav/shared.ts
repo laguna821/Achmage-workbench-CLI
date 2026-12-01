@@ -19,6 +19,10 @@ export type SidebarActions = {
   openSession: (session: Session) => void;
   closeWebTab?: (session: Session) => void;
   openWork: (work: Work) => void;
+  /** 0.5.7 「팀 꾸리기」 (entrance B): the creator's conversation for this project, opened. */
+  startTeam?: (work: Work) => void;
+  /** 0.5.7 C4 「전문가 만들기」 (entrance A): the expert creator's conversation, opened (absent on a paired phone). */
+  startExpert?: (input: { description?: string; starter?: import("@workbench/contracts").ExpertStarter | null }) => void;
   openDoc: (artifact: Artifact) => void;
   /** A document with this AI beside it (the view switches to it if the document is already open). */
   openDocAgent?: (artifact: Artifact, agent: Session) => void;

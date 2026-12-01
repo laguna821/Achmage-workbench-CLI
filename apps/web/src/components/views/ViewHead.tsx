@@ -19,6 +19,7 @@ import { MenuItem, Popover } from "../Popover.tsx";
 import { useOptionalPkm } from "../pkm/PkmContext.tsx";
 import { ColorPick, groupStyle, paintGroup } from "./parts.tsx";
 import { BaseTransferDialog } from "./BaseTransferDialog.tsx";
+import { BOARD_LABELS, PICTURE_LABELS, Segments, SizeMenu, cardWidthLabel, hasSizes, type CardSteps } from "./sizes.tsx";
 
 // The head of a home mode: its views as tabs (like the view list of a .base file; "+" adds one,
 // a right click renames, duplicates, deletes or resets it) and ONE "보기" key that unfolds the
@@ -189,7 +190,7 @@ function RenameField({ name, onDone }: { name: string; onDone: (name: string) =>
 }
 
 /** A tool of the bar: a quiet text button with its popover. */
-function Tool({ label, value, on, children, wide = false }: { label: string; value?: string; on: boolean; children: (close: () => void) => ReactNode; wide?: boolean }) {
+function Tool({ label, value, on, children, wide = false, className = "" }: { label: string; value?: string; on: boolean; children: (close: () => void) => ReactNode; wide?: boolean; className?: string }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
@@ -200,7 +201,7 @@ function Tool({ label, value, on, children, wide = false }: { label: string; val
         <Icon name="chevronDown" size={12} />
       </button>
       {/* The strip runs from the left edge, so each tool's popover opens under it to the right. */}
-      <Popover open={open} onClose={close} className={`view-pop${wide ? " wide" : ""}`}>
+      <Popover open={open} onClose={close} className={`view-pop${wide ? " wide" : ""}${className ? ` ${className}` : ""}`}>
         {children(close)}
       </Popover>
     </div>
@@ -214,18 +215,6 @@ function Switch({ label, checked, onChange }: { label: string; checked: boolean;
       <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       {label}
     </label>
-  );
-}
-
-function Segments<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (value: T) => void }) {
-  return (
-    <div className="segmented small view-segments" role="radiogroup" aria-label={label}>
-      {options.map((option) => (
-        <button key={option.id} type="button" role="radio" aria-checked={value === option.id} className={value === option.id ? "active" : ""} onClick={() => onChange(option.id)}>
-          {option.label}
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -319,6 +308,7 @@ export function ViewTools({
   groups = [],
   colorKeys,
   filterHint = "이름 · #태그 · 단계:진행중 · 폴더:이름 · 속성:값",
+  size,
 }: {
   mode: HomeViewMode;
   view: HomeView;
@@ -330,6 +320,8 @@ export function ViewTools({
   groups?: ShownGroups[];
   colorKeys?: KeyChoice[];
   filterHint?: string;
+  /** 0.5.7 "크기": what the layout shown can size (card width and steps, picture, board columns, table columns). */
+  size?: { cards?: CardSteps; picture?: "picture" | "page"; board?: boolean; table?: boolean };
 }) {
   const [filtering, setFiltering] = useState(Boolean(view.filter));
   const input = useRef<HTMLInputElement>(null);
@@ -348,7 +340,12 @@ export function ViewTools({
   const nesting = view.layout !== "graph" && view.layout !== "calendar" && Boolean(view.group);
   const fieldsShown = Boolean(fields?.length) && view.layout !== "graph" && view.layout !== "calendar";
 
-  const set = [view.baseFilters !== undefined, Boolean(view.group), Boolean(view.subgroup), Boolean(view.sort), Boolean(view.filter), Boolean(view.fields), colorKeys ? (view.colorBy ?? "engine") !== "engine" : view.look.border || view.look.heading || view.look.tint > 0].filter(Boolean).length;
+  const sizing = Boolean(size && (size.cards || size.picture || size.board || size.table));
+  const sizeValue = size?.cards && view.cardWidth !== undefined ? cardWidthLabel(view.cardWidth, size.cards)
+    : size?.picture && view.pictureHeight ? PICTURE_LABELS.find((entry) => entry.id === view.pictureHeight)?.label
+    : size?.board && view.boardWidth ? BOARD_LABELS.find((entry) => entry.id === view.boardWidth)?.label
+    : size?.table && view.columnWidths ? "열 너비" : undefined;
+  const set = [hasSizes(view), view.baseFilters !== undefined, Boolean(view.group), Boolean(view.subgroup), Boolean(view.sort), Boolean(view.filter), Boolean(view.fields), colorKeys ? (view.colorBy ?? "engine") !== "engine" : view.look.border || view.look.heading || view.look.tint > 0].filter(Boolean).length;
   return (
     <>
       <button
@@ -357,7 +354,7 @@ export function ViewTools({
         aria-label="보기 설정"
         aria-expanded={unfolded}
         aria-controls={panel}
-        title={set ? `보기 설정 ${set}개 적용 중` : "묶기, 정렬, 거르기, 모양"}
+        title={set ? `보기 설정 ${set}개 적용 중` : "묶기, 정렬, 거르기, 크기, 모양"}
         onClick={() => setUnfolded(!unfolded)}
       >
         <Icon name="sort" size={14} />
@@ -465,6 +462,11 @@ export function ViewTools({
               ) : null}
             </>
           )}
+        </Tool>
+      ) : null}
+      {sizing ? (
+        <Tool label="크기" value={sizeValue} on={hasSizes(view)} wide className="view-size-pop">
+          {() => <SizeMenu view={view} onView={onView} cards={size!.cards} picture={size!.picture} board={size!.board} table={size!.table} />}
         </Tool>
       ) : null}
       {colorKeys ? (

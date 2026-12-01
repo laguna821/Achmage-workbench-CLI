@@ -22,7 +22,8 @@ export const FRAME_GAP = 8;
 /** The room the automatic choice leaves the work beside two navigator panes: two work panes side by side. */
 export const ROOMY = MIN_PANE * 2 + DIVIDER;
 /** The one-column sidebar (the tree, and the stacked panes): its width is the app's `sidebarWidth`. */
-export const SIDE_WIDTH = { min: 232, max: 480, initial: 288 };
+/** `reset`: the width the app starts with (no width kept) and the one a double-click on the edge goes back to. */
+export const SIDE_WIDTH = { min: 232, max: 480, initial: 288, reset: 264 };
 export const NAV_WIDTH = { min: 168, max: 360, initial: 216 };
 export const LIST_WIDTH = { min: 240, max: 520, initial: 300 };
 export const NAV_HEIGHT = { min: 0.15, max: 0.8, initial: 0.42 };
@@ -551,8 +552,8 @@ export function moveShortcut(list: NavShortcut[], from: number, to: number): Nav
 
 // ── N1: level 1 (every project in its folders) and level 2 (inside one project) ─────────────
 
-/** The person's own projects: every project that is not a messenger's place (`Work.messengerHome`). */
-export const ownProjects = (projects: ListProject[]) => projects.filter((project) => !project.work.messengerHome);
+/** The person's own projects: every project that is not a messenger's place (`Work.messengerHome`), nor an expert's or the expert creator's place (0.5.7 C4: they live under 전문가). */
+export const ownProjects = (projects: ListProject[]) => projects.filter((project) => !project.work.messengerHome && !project.work.expertHome && !project.work.creatorHome);
 
 /**
  * The messengers' own places ("텔레그램 대화", "Slack 대화") for level 1's "메신저" section: Telegram's first.

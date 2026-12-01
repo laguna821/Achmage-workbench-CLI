@@ -131,3 +131,24 @@ fn invalid_batch_is_atomic_and_eof_is_a_normal_shutdown() {
     workbench_search_worker::serve(&mut std::io::Cursor::new(b""),&mut output).unwrap();
     assert!(output.is_empty());
 }
+
+#[test]
+fn features_0_5_7_typing_and_relevance_are_announced_and_accepted() {
+    let mut worker = Worker::default();
+    let status = call(&mut worker, json!({"op":"status"}));
+    assert_eq!(status["protocol"], 1);
+    assert_eq!(status["features"], json!(["typing", "relevance"]));
+    add(&mut worker, vec![
+        doc("a.md", 1, "# 검색 기록\n도서관 검색 방법", json!({"kind":"note","scope":"vault"})),
+        doc("b.md", 1, "The photosynthesis unit. Later the photosynthesis lab, far below.", json!({"kind":"note","scope":"vault"})),
+    ]);
+    let plain = call(&mut worker, json!({"op":"search","query":"검새","includeCandidates":true,"limit":0}));
+    assert_eq!(plain["total"], 0);
+    let typed = call(&mut worker, json!({"op":"search","query":"검새","typing":true,"includeCandidates":true,"limit":0}));
+    assert_eq!(typed["total"], 1);
+    let relevance = call(&mut worker, json!({"op":"search","query":"photosynthsis","style":"relevance","limit":5}));
+    assert_eq!(relevance["total"], 1);
+    assert!(relevance["hits"][0]["excerpt"].is_object());
+    // An unknown style is refused, as any unknown request field (old gateways never send one).
+    assert!(serde_json::from_value::<Request>(json!({"op":"search","query":"x","style":"other"})).is_err());
+}

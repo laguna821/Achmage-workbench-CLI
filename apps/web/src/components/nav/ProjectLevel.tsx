@@ -14,6 +14,7 @@ import { ListEmpty } from "./Lists.tsx";
 import { LIST_STOP, typeAhead } from "./focus.ts";
 import { WebRows } from "./WebRows.tsx";
 import { InsideSection } from "./InsideSection.tsx";
+import { TeamSection } from "../../team/TeamSection.tsx";
 import { LIST_SHOWN, MoreRows, capRows } from "./Lists.tsx";
 
 // Level 2 of the list column (N1): inside one project. "← 프로젝트 목록" goes back to every project
@@ -160,6 +161,9 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
         />
       </label> : null}
       <div className="nav-scroll side-scroll" ref={list}>
+        {/* 0.5.7: the project team (팀), right under the project note (R2: "왼쪽 사이드 패널에 메뉴"). */}
+        {text ? null : <TeamSection api={shared.api} state={state} work={work} folded={Boolean(nav.sections.team)} onFold={() => shared.saveNav({ sections: { ...nav.sections, team: !nav.sections.team } })}
+          visibleSessionId={shared.visibleSessionId} onOpenSession={actions.openSession} onStart={actions.startTeam} onKey={(event) => onKey(event, null)} onOpenWork={actions.openWork} />}
         {!sections.chats.length && !sections.docs.length && !(web ? workPages(state, work.id, web).length : sections.web.length) && !text ? <ListEmpty line="이 프로젝트에는 아직 대화도 문서도 없습니다." action="새 대화" onAction={() => actions.newSession({ work })} /> : null}
         {section("chats", "대화", sections.chats, () => actions.newSession({ work }), "이 프로젝트에 새 대화")}
         {section("docs", "문서", sections.docs, creation, "이 프로젝트에 새 문서")}

@@ -3,12 +3,13 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { GeminiSetup, ProviderStatus } from "@workbench/contracts";
 import { EnginesSection } from "./Connections.tsx";
-import { GeminiCard, GEMINI_GOOGLE_WARNING, GEMINI_NO_FULL, GEMINI_RECOMMEND, GEMINI_SUSPENDED_LINE, GEMINI_WHAT_IT_IS, geminiState } from "./GeminiSetup.tsx";
+import { GeminiCard, GEMINI_NOTICE, GEMINI_RECOMMEND, GEMINI_SUSPENDED_LINE, GEMINI_UNATTENDED_HINT, GEMINI_UNATTENDED_LABEL, GEMINI_WHAT_IT_IS, geminiState } from "./GeminiSetup.tsx";
 import { AccessPicker } from "./SessionControls.tsx";
 
-// 설정 › AI 엔진 › Gemini (0.5.6): missing → 설치 opens a terminal; old → one line; the warning and the opt-in
+// 설정 › AI 엔진 › Gemini (0.5.6): missing → 설치 opens a terminal; old → one line; the notice and the opt-in
 // first; signed out → Google 계정으로 로그인 opens a terminal; signed in. Subscription login only (the owner,
 // 2026-11-21): no API-key or Enterprise choice — agy's own sign-in takes a personal or a company Google account.
+// 0.5.7: the notice of Google's terms of 2026-12-01, the switch for unattended requests, and 전체 접근.
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -42,7 +43,7 @@ it("an old agy: one line on what to do, no login key", () => {
   expect(screen.queryByRole("button", { name: "Gemini 로그인" })).toBeNull();
 });
 
-it("between 1.5.2 and 1.5.11: works, with one line recommending 1.5.12 or later", () => {
+it("between 1.5.2 and 1.5.15: works, with one line recommending 1.5.16 or later", () => {
   const view = render(<GeminiCard status={status({ version: "1.5.5" }, { versionRecommended: false })} actions={actions()} />);
   expect(screen.getByText(GEMINI_RECOMMEND)).toBeTruthy();
   expect(screen.getByText("로그인됨")).toBeTruthy();
@@ -60,15 +61,18 @@ it("an account Google blocked: one clear line, Google's appeal address, no login
   expect(screen.queryByRole("button", { name: "Google 계정으로 로그인" })).toBeNull();
 });
 
-it("every sign-in: the plain warning, Google's FAQ and terms, and the opt-in before anything else", () => {
+it("every sign-in: the plain notice of Google's terms, Google's FAQ and terms, and the opt-in before anything else", () => {
   const act = actions();
   render(<GeminiCard status={status({ loggedIn: null }, { googleOptIn: false })} actions={act} />);
   expect(screen.getByText("동의 필요")).toBeTruthy();
-  expect(screen.getByText(GEMINI_GOOGLE_WARNING)).toBeTruthy();
-  // The risk stays; the DeepMind staff's statement is said as a fact, with no person or post named.
-  expect(GEMINI_GOOGLE_WARNING).toContain("계정이 정지될 수 있다고");
-  expect(GEMINI_GOOGLE_WARNING).toContain("Google DeepMind 직원들이 2026-11-21~22에 Antigravity ACP 서버를 그대로 쓰는 앱은 괜찮다며 약관을 고쳐 보겠다고 밝혔지만, 공식 약관과 FAQ는 아직 바뀌지 않았습니다.");
-  expect(GEMINI_GOOGLE_WARNING).not.toMatch(/@|https?:|x\.com|twitter/i);
+  expect(screen.getByText(GEMINI_NOTICE)).toBeTruthy();
+  // What the terms permit (also schedules and work another AI hands over), what Workbench never does, the consequence.
+  for (const part of ["고치지 않고 그대로", "ACP", "약관(6조)은 이렇게 쓰는 것을 허용", "예약 작업이나 다른 AI가 넘겨준 일", "로그인 정보나 토큰을 읽지 않고", "한 계정을 여러 사람이", "정지될 수 있고(이의 제기 가능)", "Google 계정 전체에는 영향이 없습니다"]) expect(GEMINI_NOTICE).toContain(part);
+  expect(screen.getByText(GEMINI_WHAT_IT_IS)).toBeTruthy();
+  expect(GEMINI_WHAT_IT_IS).toContain("Google이 보증하는 연동은 아닙니다");
+  // The old risk warning is gone (Google's terms changed on 2026-12-01).
+  expect(screen.queryByText(/아직 바뀌지 않았습니다|사람이 직접 보내는 대화에만/)).toBeNull();
+  expect(GEMINI_NOTICE).not.toMatch(/@|https?:|x\.com|twitter/i);
   expect(screen.queryByRole("button", { name: "Gemini 로그인" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Google FAQ 보기" }));
   expect(act.openUrl).toHaveBeenCalledWith("https://antigravity.google/docs/faq");
@@ -114,9 +118,25 @@ it("설정 › AI 엔진 shows the Gemini card after Claude and Codex", () => {
   expect(container.querySelector('.setup-engine[data-provider="gemini"]')).toBeTruthy();
 });
 
-it("the access picker leaves 전체 접근 out for Gemini, with the line", () => {
-  render(<AccessPicker provider="gemini" value="auto" onChange={() => {}} noFull={GEMINI_NO_FULL} />);
+it("the access picker offers 전체 접근 for Gemini too (0.5.7), saying what it does there", () => {
+  const onChange = vi.fn();
+  render(<AccessPicker provider="gemini" value="auto" onChange={onChange} />);
   fireEvent.click(screen.getByRole("button", { name: /자동/ }));
-  expect(screen.queryByText("전체 접근")).toBeNull();
-  expect(screen.getByText(/전체 접근을 쓰지 않습니다/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /전체 접근/ }));
+  expect(onChange).toHaveBeenCalledWith("full");
+});
+
+it("the switch for schedules, automation and hand-overs: on by default, one sentence, saved when changed", () => {
+  const act = actions();
+  const view = render(<GeminiCard status={status()} actions={act} />);
+  const toggle = screen.getByRole("switch", { name: GEMINI_UNATTENDED_LABEL }) as HTMLInputElement;
+  expect(toggle.checked).toBe(true);
+  expect(screen.getByText(GEMINI_UNATTENDED_HINT)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(act.settings).toHaveBeenCalledWith({ unattended: false });
+  view.rerender(<GeminiCard status={status({}, { unattended: false })} actions={act} />);
+  expect((screen.getByRole("switch", { name: GEMINI_UNATTENDED_LABEL }) as HTMLInputElement).checked).toBe(false);
+  // A gateway of 0.5.6 says nothing of it: on.
+  view.rerender(<GeminiCard status={status({}, { unattended: undefined })} actions={act} />);
+  expect((screen.getByRole("switch", { name: GEMINI_UNATTENDED_LABEL }) as HTMLInputElement).checked).toBe(true);
 });

@@ -279,6 +279,7 @@ button.pn-figure:focus-visible { outline: 2px solid var(--color-focus); outline-
   background: var(--hover);
 }
 .project-thumbnail.small { width: 52px; height: 52px; flex: 0 0 52px; }
+.project-thumbnail.empty { background: transparent; }
 .project-thumbnail > img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .nav-project > .project-thumbnail.small { float: right; margin: 0 0 var(--space-2xs) var(--space-xs); }
 .nav-project:has(> .project-thumbnail) { display: flow-root; }

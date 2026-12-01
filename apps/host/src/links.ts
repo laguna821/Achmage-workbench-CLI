@@ -7,7 +7,9 @@ import {
   linkElapsedMs,
   linkMaxHops,
   liveLinkOf,
+  type ActorChain,
   type ExportMarkdownRequest,
+  type RequestActor,
   type ExportMarkdownResult,
   type LinkHop,
   type LinkReason,
@@ -39,8 +41,11 @@ export type LinkHost = {
   session(id: string): Session | undefined;
   work(id: string): Work | undefined;
   items(sessionId: string): TranscriptItem[];
-  /** A turn for a session: `hop` marks the request in its conversation, `header` goes to the engine only. */
-  send(sessionId: string, requestId: string, text: string, relay: { hop: LinkHop; header: string }): Promise<SendResult>;
+  /**
+   * A turn for a session: `hop` marks the request in its conversation, `header` goes to the engine only; `by` (0.5.7):
+   * who hands it over and how deep in a chain (actors.ts).
+   */
+  send(sessionId: string, requestId: string, text: string, relay: { hop: LinkHop; header: string }, by: { actor: RequestActor; chain: ActorChain; actorName: string }): Promise<SendResult>;
   interrupt(sessionId: string): Promise<void>;
   /** Add an item to a conversation (the end card). */
   note(sessionId: string, item: TranscriptItem): void;
@@ -330,8 +335,11 @@ export class SessionLinks {
     return liveLinkOf(this.links.values(), sessionId);
   }
 
-  /** Start an exchange: the goal goes to the first participant at once. */
-  async start(request: StartLinkRequest): Promise<SessionLink> {
+  /**
+   * Start an exchange: the goal goes to the first participant at once. `cause` (0.5.7, the gateway's own callers only,
+   * never an HTTP body): the chain of the request that started it when that was not a person.
+   */
+  async start(request: StartLinkRequest, cause?: { chain: ActorChain }): Promise<SessionLink> {
     const existing = this.links.get(request.requestId);
     if (existing) return existing;
     if (!request.requestId || request.requestId.length > 120) throw new HttpError(400, "missing_request_id", "requestId가 필요합니다.");
@@ -363,6 +371,7 @@ export class SessionLinks {
       elapsedMs: 0,
       clockFrom: now,
       usageAllowed: false,
+      ...(cause?.chain ? { chain: cause.chain } : {}),
       startedAt: now,
       endedAt: null,
       updatedAt: now,
@@ -581,9 +590,16 @@ export class SessionLinks {
   }
 
   private async deliver(link: SessionLink, sessionId: string, requestId: string, text: string, hop: LinkHop, header: string) {
+    // Every message of a link is one hand-over from whoever started it (its own rounds limit the rest); the opening
+    // goal comes "from" the link itself.
+    const chain: ActorChain = { rootId: link.chain?.rootId ?? link.id, depth: (link.chain?.depth ?? 0) + 1 };
+    const actor: RequestActor = { kind: "relay", fromSessionId: hop.fromSessionId ?? link.id };
+    const actorName = hop.fromSessionId ? sessionName(this.host.session(hop.fromSessionId)) : "세션 잇기";
     try {
-      await this.host.send(sessionId, requestId, text, { hop, header });
-    } catch {
+      await this.host.send(sessionId, requestId, text, { hop, header }, { actor, chain, actorName });
+    } catch (error) {
+      // Refused for its depth (provider-policy.ts): the participant's conversation says why, and the link waits.
+      if (error instanceof HttpError && error.code === "chain_limit") this.host.note(sessionId, { kind: "notice", id: `link-chain:${link.id}:${hop.hop}`, level: "error", text: error.message, at: Date.now() });
       // It never reached the session: back to the one who spoke, so going on hands it over again.
       const current = this.links.get(link.id) ?? link;
       const speaker = hop.fromSessionId ? current.participants.indexOf(hop.fromSessionId) : -1;

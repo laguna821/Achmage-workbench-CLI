@@ -225,9 +225,17 @@
 }
 
 .slider-row.view-range {
-  grid-template-columns: 64px 1fr 40px;
+  grid-template-columns: 64px 1fr auto;
   padding: var(--space-2xs) 10px;
   font-size: var(--fs-meta);
+}
+
+/* "300px" on one line (the card width's number; the tint's "30%" as before). */
+.slider-row.view-range .slider-value {
+  min-width: 40px;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .view-colors {

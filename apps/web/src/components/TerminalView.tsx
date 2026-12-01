@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { TerminalEmulatorRuntime, type TerminalFindResult } from "@workbench/paseo-terminal/emulator";
 import { TerminalStreamController } from "@workbench/paseo-terminal/controller";
 import { dispatchTerminalKeyInput, createTerminalKeyInput, EMPTY_TERMINAL_KEY_MODIFIERS, type TerminalKeyModifierState } from "@workbench/paseo-terminal/keys";
@@ -9,8 +9,12 @@ import type { Api } from "../api.ts";
 import type { TabUiState } from "../panes.ts";
 import { terminalStatus } from "./TerminalDialog.tsx";
 import { useTerminalAwake } from "../terminal-sleep.ts";
+import { keepTerminalFontSize, readTerminalFontSize, stepTerminalFontSize, useTerminalFontSize } from "../terminal-font.ts";
+import { pageZoomKey } from "../page-zoom.ts";
 import "@workbench/paseo-terminal/xterm.css";
 import "../styles/terminal.css";
+
+const TERMINAL_FAMILY = '"D2Coding", "DejaVu Sans Mono", Consolas, monospace';
 
 /** `visible`: the tab is shown. Hidden for 10 s, the view is released and rebuilt from the gateway when shown (terminal-sleep.ts). */
 export default function TerminalView({ api, id, focused, visible = true, onList, uiState, onUiState }: { api: Api; id: string; focused: boolean; visible?: boolean; onList: () => void; uiState?: TabUiState; onUiState?: (state: TabUiState) => void }) {
@@ -60,8 +64,8 @@ export default function TerminalView({ api, id, focused, visible = true, onList,
       onOpenExternalUrl: url => { if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer"); },
     } });
     // 5,000 lines while shown (was 10,000); the gateway keeps 2,000 for a restore (apps/host/src/terminals.ts TERMINAL_SCROLLBACK).
-    emulator.mount({ root: host, host, embedded: true, scrollback: 5_000, fontSize: 14,
-      fontFamily: '"D2Coding", "DejaVu Sans Mono", Consolas, monospace',
+    emulator.mount({ root: host, host, embedded: true, scrollback: 5_000, fontSize: readTerminalFontSize(),
+      fontFamily: TERMINAL_FAMILY,
       theme: { background: "#101827", foreground: "#e5edf7", cursor: "#89c3ff", selectionBackground: "#365477" } });
     const terminal = emulator.getTerminal()!; terminal.options.disableStdin = true; terminal.options.screenReaderMode = true;
     const scroll = terminal.onScroll(() => {
@@ -93,10 +97,34 @@ export default function TerminalView({ api, id, focused, visible = true, onList,
   useEffect(() => { runtime.current?.setPendingModifiers({ pendingModifiers: modifiers }); }, [modifiers]);
   useEffect(() => { if (focused && !find) { runtime.current?.focus(); runtime.current?.resize({ shouldClaim: true, forceClaim: true }); } }, [focused, find]);
   useEffect(() => { if (find) findInput.current?.focus(); }, [find]);
+  // The text size (terminal-font.ts): every open terminal follows a change; Ctrl + / − / 0 and Ctrl + wheel change it.
+  const fontSize = useTerminalFontSize();
+  useEffect(() => { if (runtime.current?.getTerminal() && runtime.current.getTerminal()!.options.fontSize !== fontSize) runtime.current.setFont({ fontFamily: TERMINAL_FAMILY, fontSize }); }, [fontSize, ready]);
+  useEffect(() => {
+    const surface = element.current;
+    if (!surface) return;
+    let wheeled = 0;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault(); event.stopPropagation();
+      wheeled += event.deltaMode === 0 ? event.deltaY : event.deltaY * 40;
+      if (Math.abs(wheeled) < 40) return;
+      keepTerminalFontSize(stepTerminalFontSize(readTerminalFontSize(), wheeled < 0 ? 1 : -1));
+      wheeled = 0;
+    };
+    surface.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => surface.removeEventListener("wheel", onWheel, { capture: true });
+  }, []);
+  const zoomKey = (event: ReactKeyboardEvent) => {
+    const asked = pageZoomKey(event);
+    if (asked === null || (event.target instanceof Element && event.target.closest(".terminal-find"))) return;
+    event.preventDefault(); event.stopPropagation();
+    keepTerminalFontSize(stepTerminalFontSize(readTerminalFontSize(), asked));
+  };
   const search = (previous = false) => { try { runtime.current?.find.search(query, previous ? "previous" : "next", { regex, caseSensitive }); } catch { setFound({ resultIndex: -1, resultCount: 0, limited: false, placement: "top" }); } };
   const running = !!entry && ["starting", "running", "stopping"].includes(entry.status), inputAllowed = ready && connected && canWrite && entry?.status === "running";
   const paste = () => { void navigator.clipboard.readText().then(text => runtime.current?.paste(text)).catch(reason => setError(String(reason))); };
-  return <section className="terminal-view" data-terminal-id={id} data-terminal-status={entry?.status ?? "loading"} data-terminal-ready={ready} data-terminal-asleep={!awake} onKeyDown={event => event.stopPropagation()}>
+  return <section className="terminal-view" data-terminal-id={id} data-terminal-status={entry?.status ?? "loading"} data-terminal-ready={ready} data-terminal-asleep={!awake} data-terminal-font={fontSize} onKeyDownCapture={zoomKey} onKeyDown={event => event.stopPropagation()}>
     <header className="terminal-toolbar">
       <strong style={entry?.color ? { borderLeft: `3px solid ${entry.color}`, paddingLeft: 6 } : undefined}>{entry?.label ?? "터미널"}</strong><span className="terminal-status">{entry ? terminalStatus(entry) : "불러오는 중…"}{api.isRemote ? connected ? " · 원격 연결" : " · 다시 연결 중" : ""}</span>
       <span className="terminal-path" title={entry?.cwd}>{entry?.cwd}</span>

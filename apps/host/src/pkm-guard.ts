@@ -170,27 +170,50 @@ export function shellWrites(command: string): string[] {
 }
 
 /**
- * Why a tool use must not run (it writes under a protected root), or null. File tools are checked
- * by their target path; a shell command when it names a protected root and looks like a write.
+ * A protected path with its own refusal line (0.5.7: an expert's role note and memory, bots/experts.ts). Unlike
+ * a plain root (the vault), a write that would remove or replace a folder holding it is refused too.
  */
-export function guardDecision(toolName: string, toolInput: unknown, cwd: string, roots: string[]): string | null {
+export type GuardRoot = { path: string; reason: string };
+export type ProtectedRoot = string | GuardRoot;
+const rootPath = (root: ProtectedRoot) => (typeof root === "string" ? root : root.path);
+
+/**
+ * The refusal line of the first labelled root a written path falls under or holds, or null. `paths` are taken
+ * against `cwd` (`~` is the home folder), links followed.
+ */
+export function labelledHit(paths: string[], cwd: string, roots: GuardRoot[]): { reason: string; path: string } | null {
   if (!roots.length) return null;
-  const input = (toolInput && typeof toolInput === "object" ? toolInput : {}) as Record<string, unknown>;
-  const real = roots.map((root) => realish(resolve(root)));
-  const hit = (path: string) => real.find((root) => inside(root, realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())))));
-  for (const key of FILE_TOOLS[toolName] ?? []) {
-    const target = input[key];
-    if (typeof target === "string" && target && hit(target)) return `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}`;
-  }
-  if (toolName === "Bash" && typeof input.command === "string") {
-    const written = shellWrites(input.command).find((target) => hit(target));
-    if (written) return `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${written}`;
+  const real = roots.map((root) => ({ reason: root.reason, path: realish(resolve(root.path)) }));
+  for (const path of paths) {
+    const target = realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())));
+    const root = real.find((entry) => inside(entry.path, target) || inside(target, entry.path));
+    if (root) return { reason: root.reason, path };
   }
   return null;
 }
 
+/**
+ * Why a tool use must not run (it writes under a protected root), or null. File tools are checked
+ * by their target path; a shell command when it names a protected root and looks like a write.
+ */
+export function guardDecision(toolName: string, toolInput: unknown, cwd: string, roots: ProtectedRoot[]): string | null {
+  if (!roots.length) return null;
+  const input = (toolInput && typeof toolInput === "object" ? toolInput : {}) as Record<string, unknown>;
+  const labelled = roots.filter((root): root is GuardRoot => typeof root !== "string");
+  const real = roots.filter((root): root is string => typeof root === "string").map((root) => realish(resolve(root)));
+  const hit = (path: string) => real.find((root) => inside(root, realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())))));
+  const files = (FILE_TOOLS[toolName] ?? []).map((key) => input[key]).filter((target): target is string => typeof target === "string" && Boolean(target));
+  const shell = toolName === "Bash" && typeof input.command === "string" ? shellWrites(input.command) : [];
+  const own = labelledHit([...files, ...shell], cwd, labelled);
+  if (own) return `${own.reason}: ${own.path}`;
+  for (const target of files) if (hit(target)) return `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}`;
+  const written = shell.find((target) => hit(target));
+  if (written) return `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${written}`;
+  return null;
+}
+
 /** The PreToolUse hook Claude sessions get: writes under the vault are denied before they run (any access). */
-export function claudeWriteGuard(roots: string[]): HookCallbackMatcher {
+export function claudeWriteGuard(roots: ProtectedRoot[]): HookCallbackMatcher {
   return {
     matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash",
     hooks: [
@@ -209,10 +232,10 @@ export function claudeWriteGuard(roots: string[]): HookCallbackMatcher {
  * read-only; a vault in the temporary folders takes those out of the writable roots. Full access has
  * no sandbox at all (`protected: false`).
  */
-export function codexSandbox(access: AccessMode, cwd: string, roots: string[]) {
+export function codexSandbox(access: AccessMode, cwd: string, roots: ProtectedRoot[]) {
   if (access === "full" || !roots.length) return { mode: null, excludeTmp: false, protected: !roots.length ? true : access !== "full" };
   const work = realish(resolve(cwd));
-  const real = roots.map((root) => realish(resolve(root)));
+  const real = roots.map((root) => realish(resolve(rootPath(root))));
   const overlaps = real.some((root) => inside(root, work) || inside(work, root));
   const temporary = [tmpdir(), "/tmp", process.env.TMPDIR].filter((dir): dir is string => Boolean(dir)).map((dir) => realish(resolve(dir)));
   const excludeTmp = real.some((root) => temporary.some((dir) => inside(dir, root)));

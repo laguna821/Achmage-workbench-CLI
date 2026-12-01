@@ -17,6 +17,7 @@ import { ROW_STATES } from "../../row-state.ts";
 import { projectActions } from "./projectMenus.ts";
 import type { NavShared } from "./shared.ts";
 import { homeDefaultName, homeLocked } from "../../messenger-home.ts";
+import { ExpertsList } from "../../experts/ExpertsList.tsx";
 
 // Level 1 of the list column (N1): every project, in its folders, Obsidian-style. One row height,
 // the name, a quiet count of what the project holds and ONE status mark. Folders fold and stay
@@ -516,6 +517,16 @@ export function ProjectsLevel({ shared, local, docCount, onChoose, onFolderNew, 
                 {homes.map((project) => projectRow({ type: "project", id: project.work.id, project, depth: 0 }))}
               </div>
             </>
+          ) : null}
+          {/* 0.5.7 C4: the experts (variant A of the owner's prototype: a section here, with 메신저, above the projects). */}
+          {!local.query && !filter ? (
+            <ExpertsList api={shared.api} state={state} mount="column" currentWorkId={shared.currentWorkId} onOpen={onChoose} onOpenSession={actions.openSession}
+              onStart={actions.startExpert} toast={(text) => shared.toast(text)}
+              onKey={(event) => {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); step(event.currentTarget, event.key === "ArrowDown" ? 1 : -1); }
+                else if (event.key === "Home") { event.preventDefault(); step(event.currentTarget, "first"); }
+                else if (event.key === "End") { event.preventDefault(); step(event.currentTarget, "last"); }
+              }} />
           ) : null}
           {/* The concept named once (the owner: folders of projects are the app's own idea): a quiet head 폴더 with +. */}
           {nav.groupBy === "folder" ? (

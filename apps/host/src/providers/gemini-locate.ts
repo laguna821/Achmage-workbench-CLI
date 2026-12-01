@@ -14,8 +14,11 @@ const run = promisify(execFile);
 
 /** Orca's gate, the one part of Orca worth copying (§ G rule 9): agy before 1.5.2 had ACP bugs Workbench cannot work around. */
 export const AGY_MIN_VERSION = "1.5.2";
-/** Recommended (study § H): agy 1.5.10–1.5.13 fixed many ACP bugs; between the two the card says so in one line. */
-export const AGY_RECOMMENDED_VERSION = "1.5.12";
+/**
+ * Recommended (0.5.7): 1.5.15 fixed `session/prompt` ending early and 1.5.16 the 60 s stall on subagent approvals in
+ * `agy acp`; between the minimum and this the card says so in one line.
+ */
+export const AGY_RECOMMENDED_VERSION = "1.5.16";
 
 export type AgyBinary = EngineLaunch & { version: string | null };
 

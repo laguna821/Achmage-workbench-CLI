@@ -17,7 +17,6 @@ import { MenuItem, Popover } from "./Popover.tsx";
 import { EngineMark } from "./EngineMark.tsx";
 import { EngineTabs } from "./StartView.tsx";
 import { engineChoices } from "../engines.ts";
-import { GEMINI_NO_FULL } from "./GeminiSetup.tsx";
 import { useAppearance } from "../appearance.ts";
 import { ListLayer, MenuItem as ListItem, MenuLabel, useMenuTrigger } from "./ui/Menu.tsx";
 import { needsPerson, rowState } from "../row-state.ts";
@@ -41,6 +40,7 @@ import { NoteChips } from "./pkm/NoteChips.tsx";
 import { paneDrag, usePaneActions, useNoteDrop } from "../panedrag.ts";
 import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
+import { MemberCards } from "../team/StepCards.tsx";
 import { RawNote } from "./note/RawNote.tsx";
 import { useDocumentReferences } from "../document-references.ts";
 import { NoteBanner } from "../conversation/NoteBanner.tsx";
@@ -71,6 +71,8 @@ export type WorkActions = {
   draw: (session: Session, brief: string, draw: DrawState) => Promise<boolean>;
   pickSession: (work: Work, exclude: Session | null) => Promise<Session | null>;
   openArtifact: (artifactId: string) => void;
+  /** 0.5.7 「이 작업을 다음에도 맡기기」 (entrance C): the creator, started from this finished conversation. */
+  repeatLater?: (session: Session) => void;
   /** A document opened from this conversation (a card, a 연결 row): beside it, in its tab. */
   openBeside: (artifactId: string, proposalId?: string) => void;
   /** A web page opened from this conversation's 연결: beside it. False: there is no conversation to put it beside. */
@@ -446,10 +448,8 @@ export function WorkView({
     if (active) setResolvedRole({ sessionId: active.id, profile });
   }, [active?.id]);
   const profile = active && resolvedRole && resolvedRole.sessionId === active.id && resolvedRole.profile?.id === active.profileId ? resolvedRole.profile : null;
-  // Gemini has no 전체 접근 (study § G rule 5; subscription login only): it runs as 자동, said in the picker.
-  const noFull = pickerProvider === "gemini" ? GEMINI_NO_FULL : null;
-  const chosenAccess = accessFor(pickerProvider, active?.access ?? profile?.access, prefs, state.providers[pickerProvider]?.configuredAccess);
-  const access = noFull && chosenAccess === "full" ? "auto" : chosenAccess;
+  // Every engine has the three levels (0.5.7: Gemini's 전체 접근 is the gateway answering agy's requests itself).
+  const access = accessFor(pickerProvider, active?.access ?? profile?.access, prefs, state.providers[pickerProvider]?.configuredAccess);
   // "원문": the raw Markdown of this conversation instead of the reading view (per session shown).
   const [rawFor, setRawFor] = useState<string | null>(null);
   // The inline title being renamed (the session it belongs to, so another session never takes the draft).
@@ -637,6 +637,7 @@ export function WorkView({
         <Transcript
           head={head}
           band={band}
+          foot={active.teamMember ? <MemberCards api={api} state={state} session={active} /> : undefined}
           sessionId={active.id}
           items={transcript?.items ?? []}
           provider={active.provider}
@@ -648,8 +649,7 @@ export function WorkView({
             if (decision === "accept" && answered?.kind === "approval" && answered.plan) setPlanFirst(false);
             actions.answer(active, itemId, decision, response);
           }}
-          // Not for Gemini: it never runs without asking (study § G rule 5).
-          onTrust={active.provider === "gemini" ? undefined : () => actions.setAccess(active, active.provider, "full")}
+          onTrust={() => actions.setAccess(active, active.provider, "full")}
           // agy's ACP has no fork (0.5.6): no "이 요청 전으로" in a Gemini conversation.
           onFork={busy || readOnly || active.provider === "gemini" ? undefined : (itemId) => actions.fork(active, itemId)}
           readOnly={Boolean(readOnly)}
@@ -688,20 +688,20 @@ export function WorkView({
           draftKey={draftKey}
           voiceScope={(handoffTo ?? active) ? { workId: (handoffTo ?? active)!.workId, sessionId: (handoffTo ?? active)!.id } : undefined}
           voiceReply={state.transcripts[(handoffTo ?? active)?.id ?? ""]?.items.filter(item => item.kind === "assistant" && !item.streaming).map(item => item.kind === "assistant" ? item.text : "").at(-1)}
-          placeholder={draw.on ? "그릴 그림을 설명하세요" : planFirst ? "계획부터 세울 요청 (계획을 보고 진행할지 고릅니다)" : "이 작업에 이어서 요청하기"}
+          placeholder={draw.on ? "그릴 그림을 설명하세요" : planFirst ? "계획부터 세울 요청 (계획을 보고 진행할지 고릅니다)" : active?.expert && work.expertHome ? `「${work.title}」 전문가에게 이어서 말하기` : "이 작업에 이어서 요청하기"}
           busy={busy}
           waiting={working}
           steerable={working && !handoffTo}
           autoFocus={!modes?.paned}
           left={
             <>
-              <AccessPicker provider={pickerProvider} value={access} noFull={noFull} onChange={(mode) => actions.setAccess(active, pickerProvider, mode)} />
+              <AccessPicker provider={pickerProvider} value={access} onChange={(mode) => actions.setAccess(active, pickerProvider, mode)} />
               {active ? <ContextGauge context={active.context} canCompact={!busy && Boolean(active.nativeSessionId)} onCompact={active.provider === "gemini" ? undefined : () => actions.compact(active)} /> : null}
             </>
           }
           tools={
             <>
-              {active ? <AgentProfilePicker key={active.id} api={api} session={active} models={{ claude: state.providers.claude?.models, codex: state.providers.codex?.models }} onRefreshModels={provider => api.refreshProviders(provider)} onResolved={resolveProfile} onNotice={onToast} /> : null}
+              {active ? <AgentProfilePicker key={active.id} api={api} session={active} models={{ claude: state.providers.claude?.models, codex: state.providers.codex?.models, ...(state.providers.gemini?.installed ? { gemini: state.providers.gemini.models } : {}) }} onRefreshModels={provider => api.refreshProviders(provider)} onResolved={resolveProfile} onNotice={onToast} /> : null}
               {!handoffTo ? <PlanToggle on={planFirst} onChange={setPlanFirst} /> : null}
               <DrawPill state={state} work={work} session={active} provider={pickerProvider} value={draw} onChange={changeDraw} />
               <BrowserPill

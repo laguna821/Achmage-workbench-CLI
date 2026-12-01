@@ -429,9 +429,12 @@
   gap: 5px;
 }
 
+/* 0.5.7 "크기": --card-w is the view's card width (the narrowest a card may be); min(…, 100%) keeps
+   a card never wider than its pane, and the phone keeps its own width (below). */
 .map-grid {
+  --_card-w: var(--card-w, 230px);
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--_card-w), 100%), 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -441,6 +444,12 @@
   contain-intrinsic-size: auto 132px;
 }
 
+/* The picture's height (그림 높이: 낮게 · 보통 · 높게). */
+.map-grid .project-thumbnail,
+.group-board .kanban-card .project-thumbnail:not(.small) {
+  height: var(--pic-h, 132px);
+}
+
 .map-mind .diagram {
   margin: 0;
   padding: var(--space-md);
@@ -448,9 +457,16 @@
 
 /* "문서": first pages, with the proposals waiting on each. */
 .docs-grid {
+  --_card-w: var(--card-w, 172px);
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--_card-w), 100%), 1fr));
   gap: 14px;
+}
+
+/* The phone (a narrow screen held in the hand) keeps each grid's own width: one column unless two fit. */
+@media (max-width: 600px) {
+  .map-grid { --_card-w: 230px; }
+  .docs-grid { --_card-w: 172px; }
 }
 
 .doc-tile {
@@ -476,7 +492,8 @@
 .doc-thumb {
   display: grid;
   place-items: center;
-  aspect-ratio: 3 / 4;
+  /* 미리보기 높이 (낮게 · 보통 · 높게): the page's shape. */
+  aspect-ratio: var(--page-shape, 3 / 4);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   border-radius: var(--r-md);
@@ -547,6 +564,17 @@
   display: block;
 }
 
+/* 글만: the name and the details, the proposals' badge in line. */
+.doc-tile.text-only {
+  contain-intrinsic-size: auto 64px;
+}
+
+.doc-tile.text-only .doc-tile-badge {
+  position: static;
+  margin-left: auto;
+  padding-block: 0;
+}
+
 .doc-tile-badge {
   position: absolute;
   right: 6px;
@@ -610,6 +638,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.reader-text-size {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: var(--space-sm);
+}
+.reader-text-size .text-button[aria-pressed="true"] { --c-ink: var(--accent); font-weight: 600; }
+
 .reader-close kbd {
   margin-left: var(--space-3xs);
 }
@@ -660,6 +695,13 @@
 .reader-flow .diagram {
   max-width: 100%;
   break-inside: avoid;
+}
+
+/* A page has no sideways scroll: a long code line wraps instead of being cut at the page's edge (0.5.7). */
+.reader-flow pre,
+.reader-flow pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .reader-flow .markdown > :first-child {

@@ -421,6 +421,21 @@ describe("the column's edge and its foot", () => {
     expect(onPrefs).toHaveBeenLastCalledWith({ sidebarWidth: 280 });
   });
 
+  it("a double-click (or Enter) on the edge goes back to the width it starts with; Home/End go to its bounds (0.5.7)", () => {
+    const onPrefs = vi.fn();
+    render(<Frame onPrefs={onPrefs} prefs={{ navShortcuts: [], sidebarWidth: 400 }} />);
+    const edge = within(sidebar()).getByRole("separator", { name: "사이드바 너비" });
+    expect(edge.getAttribute("title")).toContain("두 번 누르면");
+    fireEvent.doubleClick(edge);
+    expect(onPrefs).toHaveBeenLastCalledWith({ sidebarWidth: 264 });
+    fireEvent.keyDown(edge, { key: "Home" });
+    expect(onPrefs).toHaveBeenLastCalledWith({ sidebarWidth: 232 });
+    fireEvent.keyDown(edge, { key: "ArrowRight", shiftKey: true });
+    expect(onPrefs).toHaveBeenLastCalledWith({ sidebarWidth: 296 });
+    fireEvent.keyDown(edge, { key: "Enter" });
+    expect(onPrefs).toHaveBeenLastCalledWith({ sidebarWidth: 264 });
+  });
+
   it("the plan limits fold to one line that still says each engine's highest use, and stay folded", () => {
     const onPrefs = vi.fn();
     const both = { claude: { installed: true, loggedIn: true, usage: [{ label: "5시간", usedPercent: 40, resetsAt: null }, { label: "주간", usedPercent: 82, resetsAt: null }] }, codex: { installed: true, loggedIn: true, usage: [{ label: "5시간", usedPercent: 12, resetsAt: null }] } } as unknown as State["providers"];

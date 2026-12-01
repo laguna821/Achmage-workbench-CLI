@@ -247,3 +247,16 @@
     transition: none;
   }
 }
+
+/* 0.5.7: the search style switch, what a rule left out, and further excerpts (relevance style). */
+.search-style { display: inline-flex; gap: 2px; }
+.search-style .filter-chip { white-space: nowrap; }
+.search-style-note { font-size: var(--fs-micro); }
+.search-left-out { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: var(--space-3xs) 10px 6px; }
+.search-left-out button {
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: transparent;
+  color: var(--text); font-size: var(--fs-micro); cursor: pointer;
+}
+.search-left-out button:hover { background: var(--hover, var(--line)); }
+.palette-snippet.search-more-excerpt, .search-more-excerpt { display: block; margin-top: 2px; opacity: 0.85; }
+.palette-preview .search-more-excerpt { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }

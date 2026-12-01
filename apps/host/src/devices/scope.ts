@@ -57,7 +57,9 @@ export function scopedEvent(event: SequencedEvent, manager: SessionManager, gran
     case "schedules.changed": return { ...event, schedules: event.schedules.filter(x => session(x.sessionId)) };
     case "folder.upserted": return visibleFolders(manager.snapshot(), grant).has(event.folder.id) ? event : null;
     case "folder.removed": return (grant.folderIds ?? []).includes(event.folderId) ? event : null;
-    case "attention.changed": case "provider.status": case "tools.status": return event;
+    case "attention.changed": case "provider.status": case "tools.status": case "experts.changed": return event;
+    // 사안 (0.5.7 D1): a phone hears that a case changed (only its id; proposals, teams and runs stay at the PC).
+    case "bots.changed": return event.caseId ? { ...event, proposalId: null, workId: null, teamId: null, runId: null } : null;
     default: return null;
   }
 }
@@ -87,6 +89,26 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
   if (read && url.pathname === "/api/hangul-convert/choices") return { permission: "read" };
   if (read && ["/api/snapshot", "/api/protocol", "/api/tasks", "/api/host", "/api/attention", "/api/agent-profiles", "/api/tools", "/api/prefs"].includes(url.pathname)) return { permission: "read" };
   if (url.pathname === "/api/prefs" && method === "PUT") return { permission: "read" };
+  // 전문가 (0.5.7): a phone reads experts and takes or drops a memory candidate (one tap is the owner's rule); it never
+  // makes, retires or pauses an expert, nor writes its role note or memory lines (bots/expert-http.ts).
+  if (parts[0] === "experts") {
+    if (read && (parts.length === 1 || parts.length === 2) && parts[1] !== "promote") return { permission: "read" };
+    if (method === "POST" && parts.length === 6 && parts[2] === "memory" && parts[3] === "candidates" && (parts[5] === "take" || parts[5] === "drop")) return { permission: "send", grantCheck: () => undefined };
+    // 상시 임무 (C3): a phone reads missions and their runs, and pauses or resumes one; it never makes, edits, ends,
+    // schedules or runs one (nothing a phone does widens what a mission may do; bots/mission-http.ts).
+    if (parts[2] === "missions") {
+      if (read && (parts.length === 3 || parts.length === 4 || (parts.length === 5 && parts[4] === "runs"))) return { permission: "read" };
+      if (method === "POST" && parts.length === 5 && (parts[4] === "pause" || parts[4] === "resume")) return { permission: "send", grantCheck: () => undefined };
+    }
+    throw denied();
+  }
+  // 사안 (0.5.7 D1): a phone reads cases and snoozes (나중에) or dismisses (넘기기) one; accepting, linking, merging and
+  // resolving stay at the PC (bots/case-http.ts refuses them from a device too). The rest of /api/bots is not reachable.
+  if (parts[0] === "bots" && parts[1] === "cases") {
+    if (read && (parts.length === 2 || parts.length === 3)) return { permission: "read" };
+    if (method === "POST" && parts.length === 4 && (parts[3] === "snooze" || parts[3] === "dismiss")) return { permission: "send", grantCheck: () => undefined };
+    throw denied();
+  }
   // Skin 2 · B: a device's own screen layout (the gateway resolves it to `device:<its id>`).
   if (url.pathname === "/api/layouts/device" && (read || method === "PUT")) return { permission: "read" };
   if ((url.pathname === "/api/push" && read)

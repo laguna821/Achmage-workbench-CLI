@@ -32,6 +32,7 @@
 //   "화면 명령: <args>"  runs `playwright-cli -s=<name> <args>` after the above (with the browser's instructions)
 //   "고쳐"  appends to the working copy the request names
 //   "[[hold:<name>]]"  the turn lasts until the file <name> exists in $FAKE_ENGINE_HOLD_DIR (or a stop)
+//   "[[tool <Name> <json>]]"  a tool use decided as Claude Code would (hooks, mode, can_use_tool) — grant checks
 //   "실패해"  the turn fails without an answer, as Claude Code reports an API error (is_error result)
 // Vault notes attached to a request are named back ("받은 노트 사본: …").
 //   In a messenger's own conversation (the remote's rules in the request): "<이름> 프로젝트에서 <일>" and the
@@ -46,6 +47,9 @@
 //          (asking first in "default" mode): "a process an engine runs", for the security checks
 //   "[[cp <from> <to>]]"  copies a file with a shell command (Bash, asking first in "default" mode),
 //          as an engine writing a document through the shell would
+//   "[팀 꾸리기 시작" / "질문에 답했습니다" (fake-creator.mjs): the bot creator writes its plan with workbench-bot propose
+//   "[프로젝트 팀 단계" (fake-team.mjs): a project team member does its step with workbench-team
+//   "[[case-file …]]" / "[[remember …]]" / "[[quiet]]" (fake-cases.mjs): an expert files cases or offers a lesson with workbench-bot
 //   "맥락"  answers with the appended system prompt it was started with (the context card)
 //   "볼트에 써: <path>"  tries the Write tool on that path; PreToolUse hooks registered by the SDK
 //          are asked first (as Claude Code does) and a denial is reported; it only ever writes
@@ -66,6 +70,9 @@ import { createInterface } from "node:readline";
 import { pagePng } from "./png.mjs";
 import { remoteTurn } from "./fake-remote.mjs";
 import { peerTurn } from "./fake-peers.mjs";
+import { creatorTurn } from "./fake-creator.mjs";
+import { teamTurn } from "./fake-team.mjs";
+import { casesTurn } from "./fake-cases.mjs";
 import { SAMPLE_COMMAND, SAMPLE_FILE, SAMPLE_FILE_TEXT, SAMPLE_OUTPUT, SAMPLE_PLAN, SAMPLE_REPLY, SAMPLE_THINKING } from "./sample-reply.mjs";
 
 const args = process.argv.slice(2);
@@ -319,7 +326,8 @@ async function runTurn(text) {
     const result = allowed ? await runCommand(input.command) : { code: 1, output: "The user declined this action." };
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output || "(끝남)", is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
   }
-  if (text.includes("명령")) {
+  // A project team's request (fake-team.mjs) is played by its own rules, never by the "명령" demo.
+  if (text.includes("명령") && !text.includes("[프로젝트 팀 단계")) {
     const toolId = `toolu_${randomUUID().slice(0, 8)}`;
     const input = { command: "ls -la", description: "폴더 내용 확인" };
     send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
@@ -463,6 +471,45 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: denied ?? "written", is_error: Boolean(denied) }] }, parent_tool_use_id: null, ...base() });
     guardNote = denied ? `쓰기 거부: ${denied}\n\n` : `썼습니다: ${target}\n\n`;
   }
+  // Grant checks (0.5.7 B2): "[[tool <Name> <json input>]]" (any number, in order), as Claude Code decides a tool use:
+  // PreToolUse hooks first (deny ends it; ask goes to can_use_tool); then the permission mode — bypassPermissions runs
+  // everything, acceptEdits runs Edit/Write/MultiEdit/NotebookEdit, read tools (Read/Glob/Grep/LS) never ask — and
+  // anything else asks can_use_tool. An allowed Write/Edit under the temp folder writes its file; nothing else runs.
+  for (const [, name, raw] of text.matchAll(/\[\[tool (\S+) (\{.*?\})\]\]/g)) {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    let input = {};
+    try { input = JSON.parse(raw); } catch { /* an empty input */ }
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name, input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let verdict = null;
+    let reason = null;
+    for (const matcher of preToolUse) {
+      if (matcher.matcher && !new RegExp(`^(?:${matcher.matcher})$`).test(name)) continue;
+      for (const callbackId of matcher.hookCallbackIds ?? []) {
+        const output = await ask({ subtype: "hook_callback", callback_id: callbackId, input: { session_id: sessionId, transcript_path: "", cwd: process.cwd(), hook_event_name: "PreToolUse", tool_name: name, tool_input: input, tool_use_id: toolId }, tool_use_id: toolId });
+        const decision = output?.hookSpecificOutput?.permissionDecision;
+        if (decision === "deny") { verdict = "deny"; reason = output.hookSpecificOutput.permissionDecisionReason ?? "denied"; }
+        else if (decision === "ask" && verdict !== "deny") verdict = "ask";
+        else if (decision === "allow" && verdict === null) verdict = "allow";
+      }
+    }
+    let allowed = verdict === "allow";
+    if (verdict !== "deny" && verdict !== "allow") {
+      const edits = ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(name);
+      const reads = ["Read", "Glob", "Grep", "LS"].includes(name);
+      allowed = verdict !== "ask" && (permissionMode === "bypassPermissions" || (permissionMode === "acceptEdits" && edits) || reads);
+      if (!allowed) {
+        const answer = await ask({ subtype: "can_use_tool", tool_name: name, input, tool_use_id: toolId, decision_reason: "확인이 필요합니다" });
+        allowed = answer?.behavior === "allow";
+        if (!allowed) reason = answer?.message ?? "declined";
+      }
+    }
+    if (allowed && (name === "Write" || name === "Edit") && typeof input.file_path === "string" && input.file_path.startsWith(`${tmpdir()}/`)) {
+      mkdirSync(dirname(input.file_path), { recursive: true });
+      writeFileSync(input.file_path, "grant\n");
+    }
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: allowed ? "done" : reason ?? "denied", is_error: !allowed }] }, parent_tool_use_id: null, ...base() });
+    guardNote += `도구 ${name}: ${allowed ? "실행함" : "거절됨"}\n\n`;
+  }
   const sample = text.includes("견본");
   if (sample) {
     const thinking = `msg_${randomUUID().slice(0, 8)}`;
@@ -510,6 +557,48 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
     return result;
   }, appendSystemPrompt) : null;
+  // The bot creator (fake-creator.mjs, 0.5.7 B1): reads the material, writes the plan with workbench-bot propose.
+  const creatorAnswer = remoteAnswer === null && peerAnswer === null ? await creatorTurn(text, async (line) => {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: line, description: "작전지도 쓰기" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(line) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    return result;
+  }, appendSystemPrompt) : null;
+  // A project team member (fake-team.mjs, 0.5.7 B5): a step's request, played with workbench-team through Bash.
+  const teamAnswer = remoteAnswer === null && peerAnswer === null && creatorAnswer === null ? await teamTurn(text, async (line) => {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: line, description: "프로젝트 팀 단계" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(line) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    return result;
+  }, process.cwd()) : null;
+  // An expert (fake-cases.mjs, 0.5.7 D1): workbench-bot case file / remember through Bash, decided as any Bash line.
+  const casesAnswer = remoteAnswer === null && peerAnswer === null && creatorAnswer === null && teamAnswer === null ? await casesTurn(text, async (line) => {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: line, description: "전문가 도구" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(line) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    return result;
+  }) : null;
   if (!(text.trim() === "/compact")) {
     const steer = text.startsWith("[steer]") ? `이어서 받은 요청을 반영합니다: ${text.slice(7)}\n\n` : "";
     const skill = text.match(/^\/정리(?:\s+(.*))?$/s);
@@ -542,6 +631,12 @@ async function runTurn(text) {
       chunks.push({ text: remoteAnswer, wait: 30 });
     } else if (peerAnswer !== null) {
       chunks.push({ text: peerAnswer, wait: 30 });
+    } else if (creatorAnswer !== null) {
+      chunks.push({ text: creatorAnswer, wait: 30 });
+    } else if (teamAnswer !== null) {
+      chunks.push({ text: teamAnswer, wait: 30 });
+    } else if (casesAnswer !== null) {
+      chunks.push({ text: casesAnswer, wait: 30 });
     } else if (linked) {
       for (const line of linked) chunks.push({ text: `${line}\n`, wait: 40 });
       // "천천히" / "길게": the same reply, then a tail (about 2 s / 8 s) to have time to act meanwhile.

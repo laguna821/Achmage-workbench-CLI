@@ -1222,7 +1222,8 @@ kbd {
   display: block;
   width: 100%;
   min-height: 28px;
-  max-height: 280px;
+  /* The height follows the text up to Composer.tsx composerCap (280px, or two fifths of a tall pane). */
+  max-height: max(280px, 40vh);
   padding: 0 var(--space-2xs) 0 0;
   border: none;
   outline: none;
@@ -2629,6 +2630,14 @@ kbd {
   font-size: var(--fs-micro);
 }
 
+/* 0.5.7: who sent a request not typed here ("예약이 보냄"), one muted line above it. */
+.request-sender {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+}
+
 .composer-header {
   margin-bottom: var(--space-2);
 }
@@ -2916,7 +2925,9 @@ kbd {
 .hwpx-stage {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  /* Centred by the pages' own auto margins: a page made larger than the tab (page-zoom) then starts at
+     the left edge and the tab scrolls sideways to it, instead of overflowing on both sides. */
+  align-items: flex-start;
   gap: var(--space-md);
   padding: 18px var(--space-md) var(--space-xl);
   background: var(--surface-raised);
@@ -2925,6 +2936,8 @@ kbd {
 
 .pdf-page {
   position: relative;
+  flex: none;
+  margin-inline: auto;
   background: var(--color-page);
   box-shadow: var(--shadow-page);
 }
@@ -2958,7 +2971,9 @@ kbd {
 }
 
 .hwpx-page {
-  width: min(100%, 860px);
+  width: calc(min(100%, 860px) * var(--page-zoom, 1));
+  flex: none;
+  margin-inline: auto;
   height: auto;
   background: var(--color-page);
   box-shadow: var(--shadow-page);
@@ -3164,13 +3179,14 @@ kbd {
 .office-pages {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 18px;
   padding: 20px 20px var(--space-xl);
 }
 
 .office-page {
-  margin: 0;
+  margin: 0 auto;
+  flex: none;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -4636,16 +4652,6 @@ kbd {
   color: var(--active-hint);
 }
 
-/* Why 전체 접근 is not offered here (Gemini): one line under the options. */
-.access-note {
-  margin: var(--space-3xs) 0 0;
-  padding: var(--space-xs) var(--space-sm) var(--space-3xs);
-  border-top: 1px solid var(--line);
-  font-size: var(--fs-micro);
-  line-height: 1.5;
-  color: var(--muted);
-}
-
 .access-option.access-full .access-option-icon {
   color: var(--amber);
 }
@@ -5280,3 +5286,34 @@ kbd {
   .popover, .context-menu, .appearance-sheet, .new-document-dialog, .session-picker, .turn-pin { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
   .modal-backdrop, .palette-backdrop { background: var(--chrome-bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
+
+/* The size of pages shown as pictures (DocumentView, PageZoom.tsx): at the bottom right of the document, over its pages. */
+.page-zoom {
+  position: absolute;
+  right: var(--space-md);
+  bottom: var(--space-md);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  box-shadow: var(--shadow-thumb);
+  font-size: var(--text-xs);
+}
+.page-zoom button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 var(--space-xs);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.page-zoom button:hover:not(:disabled) { background: var(--surface-muted, color-mix(in srgb, var(--text) 8%, transparent)); }
+.page-zoom button:disabled { color: var(--faint); cursor: default; }
+.page-zoom-value { min-width: 48px; font-variant-numeric: tabular-nums; }

@@ -17,6 +17,19 @@ const PAIRED = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Kat
 const RUN = /[\p{L}\p{N}\p{M}]+/gu;
 const SEGMENT = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[^\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
 
+/**
+ * 0.5.7, search as you type with a worker that has no "typing" feature: a last Hangul syllable without
+ * a final, after another syllable, may still become something else (검새 → 검색), so it is left out
+ * until it is done (검새 → 검). One syllable alone stays (가 finds what has 가).
+ */
+export function typingFallback(query: string): string {
+  const match = /(\p{Script=Hangul}+)$/u.exec(query);
+  if (!match || [...match[1]!].length < 2) return query;
+  const last = match[1]!.at(-1)!.codePointAt(0)!;
+  if (last < 0xac00 || last > 0xd7a3 || (last - 0xac00) % 28 !== 0) return query;
+  return query.slice(0, -1);
+}
+
 /** How search compares text: composed Unicode, lower case. */
 export const fold = (text: string) => text.normalize("NFC").toLowerCase();
 

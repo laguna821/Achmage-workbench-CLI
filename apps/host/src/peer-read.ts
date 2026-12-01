@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { breakFrames, INVISIBLE } from "./bots/text-guard.ts";
 import { join } from "node:path";
 import { PROVIDER_LABEL, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
 import type { BrowserEngineHooks } from "./browse.ts";
@@ -81,10 +82,11 @@ const stateOf = (session: Session) => (session.status === "awaitingApproval" ? "
 const pad = (value: number) => String(value).padStart(2, "0");
 const when = (at: number) => { const date = new Date(at); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`; };
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
-/** Invisible characters that could split a marker so it still reads as one (zero-width, joiners, direction marks, soft hyphen). */
-const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
-/** Material cannot carry a frame marker: `<<<` / `>>>` and their look-alikes (full-width, small, split by spaces) are broken. */
-const unframe = (text: string) => text.replace(INVISIBLE, "").replace(/[<＜﹤](?:\s*[<＜﹤]){2,}/g, "‹‹‹").replace(/[>＞﹥](?:\s*[>＞﹥]){2,}/g, "›››");
+/**
+ * Material cannot carry a frame marker: `<<<` / `>>>` and their look-alikes (full-width, small, split by spaces) are
+ * broken, after the invisible characters that could split one are removed (the one list: bots/text-guard.ts).
+ */
+export const unframe = (text: string) => breakFrames(text.replace(INVISIBLE, ""));
 /** Cut to a length, saying so. */
 const clip = (text: string, limit: number) => (text.length > limit ? `${cutAt(text, limit)}…(줄임)` : text);
 const fail = (message: string): ToolAnswer => ({ code: 1, stdout: "", stderr: `workbench-peers: ${message}\n` });
@@ -151,7 +153,7 @@ export class PeerDesk {
         ...(first ? [`  마지막 답 첫 줄: ${cutAt(first, 160)}`] : [])].join("\n");
     });
     const lines = [
-      `「${this.name(work.title)}」 ${work.messengerHome ? "자리" : "프로젝트"}의 다른 대화 ${live.length}개를 봤습니다`,
+      `「${this.name(work.title)}」 ${work.messengerHome || work.expertHome ? "자리" : "프로젝트"}의 다른 대화 ${live.length}개를 봤습니다`,
       PEER_MATERIAL, OPEN, ...(rows.length ? rows : ["(다른 대화가 없습니다)"]), CLOSE,
       ...(live.length > shown.length ? [`최근 ${shown.length}개만 보였습니다(${live.length - shown.length}개 더 있음).`] : []),
       ...(archived ? [`보관한 대화 ${archived}개는 목록에 없습니다(사용자가 id를 알려 주면 읽을 수 있습니다).`] : []),

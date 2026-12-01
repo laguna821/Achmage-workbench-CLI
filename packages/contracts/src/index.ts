@@ -28,6 +28,8 @@ export * from "./plain-excerpt.ts";
 export * from "./browser.ts";
 export * from "./channels.ts";
 export * from "./credentials.ts";
+export * from "./actors.ts";
+export * from "./bots.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -85,6 +87,14 @@ export type Work = {
    * registered now — the place then keeps its name and cannot be moved, archived or deleted.
    */
   messengerHome?: { kind: import("./channels.ts").ChannelKind; registered: boolean };
+  /**
+   * This record is an expert's own place (0.5.7), not a project of the person's: its desk conversation, its
+   * standing missions' runs and its role note live here. Made with the expert; it cannot be moved, archived or
+   * deleted — the expert is retired instead.
+   */
+  expertHome?: { expertId: string };
+  /** (0.5.7 C4) The managed place where 「전문가 만들기」 conversations live (not one of the person's projects). */
+  creatorHome?: { kind: "expert" };
 };
 
 export type SessionStatus =
@@ -102,6 +112,12 @@ export type Session = {
   documentAgent?: { artifactId: string; parentSessionId: string | null; legacySessionId?: string };
   /** One real browser page and an independent run, attached to a main conversation. */
   pageAgent?: { pageId: string; parentSessionId: string | null };
+  /** A project team member's conversation (0.5.7): made by provisioning, driven by the team's workflow run. */
+  teamMember?: { teamId: string; memberId: string };
+  /** An expert's conversation (0.5.7): its desk, a mission's run, or the creator's interview. */
+  expert?: { expertId: string; missionId?: string };
+  /** The bot creator's interview (0.5.7 B1): the conversation that writes this proposal's plan (「팀 꾸리기」 / 「다음에도 맡기기」). */
+  creator?: { proposalId: string };
   /** Fixed when the session is created; switching tabs never changes its cwd. */
   workspaceId?: string;
   provider: Provider;
@@ -196,6 +212,11 @@ export type ContextUsage = { used: number; window: number | null; compactAt: num
 export type QueuedMessage = { id: string; text: string; refs: DocRef[]; create: CreateTarget | null; at: number; held?: boolean; attachments?: Attachment[]; plan?: boolean; notes?: string[]; runSettings?: import("./agent-profiles.ts").RunSettings; /** Sent from a paired messenger chat: kept while it waits (see `RequestOrigin`). */ origin?: import("./channels.ts").RequestOrigin;
   /** Accepted from a schedule, the automation API or a hub event (not a person): checked again before it is sent (0.5.6). */
   automated?: boolean;
+  /** Who sent it and how deep in a chain of hand-overs (0.5.7; written by the gateway only). */
+  actor?: import("./actors.ts").RequestActor;
+  chain?: import("./actors.ts").ActorChain;
+  /** The name the sender is shown with, fixed when the request was admitted (0.5.7 unit A; as on the user item). */
+  actorName?: string;
   /**
    * Waits for a free slot of the resource manager (0.5.3), not for this conversation's own turn: starts by
    * itself when its turn in the line comes, also after a restart (not held like the others).
@@ -478,6 +499,11 @@ export type TranscriptItem = (
       notes?: { path: string; title: string }[];
       /** Sent from a paired messenger chat, not typed at this PC (the desktop marks it "휴대폰"). */
       origin?: import("./channels.ts").RequestOrigin;
+      /** Who sent it (0.5.7): absent on requests of earlier builds and on those a person typed here. */
+      actor?: import("./actors.ts").RequestActor;
+      chain?: import("./actors.ts").ActorChain;
+      /** The name the sender is shown with (an expert's, a team role's), fixed when the request was admitted. */
+      actorName?: string;
       /** It waited in the resource manager's line for a free slot this long (ms) before it started (활동 › 기록). */
       waitedMs?: number;
     }
@@ -519,7 +545,9 @@ export type TranscriptItem = (
       /** Original document questions survive a closed editor and retain their answer. */
       officeInteraction?: import("./office-execution.ts").OfficeStoredInteraction;
     }
-  | { kind: "notice"; id: string; level: "info" | "error"; text: string; at: number }
+  | { kind: "notice"; id: string; level: "info" | "error"; text: string; at: number;
+      /** 0.5.7 B6: a project team step waits for this person's answer (`open`, one attention item) / was answered. */
+      ask?: "open" | "answered" }
   /** A document this turn created or changed, opened in the central area. */
   | { kind: "artifact"; id: string; artifactId: string; revision: number; change: "created" | "modified"; at: number }
   | { kind: "proposal"; id: string; proposalId: string; at: number }
@@ -620,6 +648,8 @@ export type WorkbenchEvent =
   | { type: "attention.changed" }
   /** The messenger channel changed (pairing, a paired chat, a bot's connection): the screen fetches it again. */
   | { type: "channels.changed" }
+  /** An expert changed (record, role note, memory, candidates; 0.5.7): the screen fetches it again (null: the list). */
+  | { type: "experts.changed"; expertId: string | null; /** (C3) a mission of it changed (record, state, a run). */ missionId?: string }
   /** The resource manager's line or limit changed (0.5.3). */
   | { type: "resources.changed"; state: import("./resources.ts").ResourceState }
   | { type: "office.note.ready"; artifactId: string }
@@ -650,7 +680,11 @@ export type WorkbenchEvent =
   /** The vault mirror, saved views, rules or pins changed (pkm.ts); the UI fetches that part again. */
   | { type: "pkm.changed"; scope: "vault" | "views" | "rules" | "pins"; version: number }
   /** A project's note or its stages changed (project.ts); the UI fetches that project page again. */
-  | { type: "project.changed"; workId: string | null };
+  | { type: "project.changed"; workId: string | null }
+  /** A project proposal (작전지도) was started, revised, answered, approved, declined or put off (0.5.7 B1); the screen fetches it again. */
+  | { type: "bots.changed"; proposalId: string | null; workId: string | null; /** 0.5.7 B3/B4: the team that changed, if any. */ teamId?: string | null;
+      /** 0.5.7 B5: the workflow run that changed, if any. */ runId?: string | null;
+      /** 0.5.7 D1: the case (사안) that changed, if any. */ caseId?: string | null };
 
 /**
  * Screen preferences (theme, sidebar, per-engine look). Owned by the UI; the gateway only stores
@@ -719,6 +753,14 @@ export type Snapshot = {
   browser?: AgentBrowserStatus;
   /** "예약 작업" of every session. */
   schedules?: Schedule[];
+  /** Project teams (0.5.7 B4; absent from older gateways). Members' conversations carry `Session.teamMember`. */
+  teams?: import("./bots.ts").Team[];
+  /** Workflow runs of project teams that have not ended, and those ended in the last day (0.5.7 B5; absent from older gateways). */
+  runs?: import("./bots.ts").WorkflowRun[];
+  /** Open cases (사안: open, offered, snoozed, accepted; not merged), newest first (0.5.7 D1; absent from older gateways). */
+  cases?: import("./bots.ts").Case[];
+  /** 0.5.7 D2: 「전문가의 제안을 메신저로 받기」 as it stands (absent: no messenger part in this gateway). */
+  offers?: { messenger: boolean };
 };
 
 export type ApiError = { code: string; message: string; requestId?: string };

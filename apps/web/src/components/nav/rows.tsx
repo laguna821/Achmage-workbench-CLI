@@ -1,5 +1,6 @@
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { ItemIcon, artifactKind, itemKindOf } from "../ItemIcon.tsx";
+import { RoleBadge } from "../../team/TeamSection.tsx";
 import { FORMAT_LABEL, PROVIDER_LABEL, type Artifact, type Provider, type Session, type Work } from "@workbench/contracts";
 import type { State } from "../../state.ts";
 import { docAgentLabel, purposeText, type Row } from "../../tree.ts";
@@ -348,6 +349,7 @@ export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {
         <Icon name={icon} size={15} className="side-row-icon" />
       )}
       <span className="side-row-label">{label}</span>
+      {row.type === "session" ? <RoleBadge session={row.session} /> : null}
       {count}
       {trailing}
     </div>

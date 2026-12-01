@@ -1,4 +1,4 @@
-import { LINK_REASON_LABEL, PARTIAL_PROPOSAL, PROVIDER_LABEL, linkElapsedMs, linkMaxHops, turnEndText, type Handoff, type Proposal, type Session, type SessionLink, type TranscriptItem, type Work } from "@workbench/contracts";
+import { LINK_REASON_LABEL, PARTIAL_PROPOSAL, PROVIDER_LABEL, actorSpeaker, linkElapsedMs, linkMaxHops, turnEndText, type Handoff, type Proposal, type Session, type SessionLink, type TranscriptItem, type Work } from "@workbench/contracts";
 
 // "마크다운으로 내보내기": a conversation as a Markdown file a person reads and other tools reuse.
 // Made by fixed rules from the stored log — no model, no summary — so the same conversation always
@@ -158,7 +158,9 @@ export function sessionMarkdown(context: ExportContext): string {
             ? `다른 세션에서 온 메시지${item.peer.name ? ` (${item.peer.name})` : ""}`
             : item.link
               ? `세션 잇기 ${item.link.hop}/${item.link.of} · ${item.link.fromSessionId ? `${context.sessionLabel(item.link.fromSessionId) ?? "다른 세션"}의 답` : "목표"}`
-              : "나";
+              // 0.5.7 (AC-20): a request a person did not type is not "나" — its sender (a request of an earlier
+              // build marked only `scheduled` is the schedule's).
+              : item.actor ? actorSpeaker(item.actor, item.actorName) : item.scheduled ? "예약" : "나";
         lines.push(`**${who}** · ${clock(item.at)}`);
         const request = tidyMessage(item.text);
         if (request) lines.push("", request);

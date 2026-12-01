@@ -10,6 +10,7 @@ import { PathDetail, SettingsGroup, SettingsRow, SettingsSwitch } from "./Settin
 import { Segmented } from "./ui/Hig.tsx";
 import { MESSENGER_NEEDS } from "./phone-words.ts";
 import { EDITOR_POOL_HINT, EDITOR_POOL_LABEL, readEditorPool, writeEditorPool } from "../editor-pool.ts";
+import { useSearchStyle } from "../search-style.ts";
 import { DOC_OPEN_CHOICES, DOC_OPEN_DEFAULT_MARK, DOC_OPEN_HINT, DOC_OPEN_LABEL, defaultDocOpen, useDocOpen } from "../doc-open.ts";
 
 // The rows of 설정 (release unit B). Each section is one component; App gives them the actions
@@ -62,6 +63,7 @@ export function GeneralSection({ startScreen, onStartScreen, notifications, onNo
       {sound}
       {background}
     </SettingsGroup>
+    <SearchStyleSettings />
     <SettingsGroup title="프로젝트">
       {worksDir}
       {onPropertyTemplate ? <SettingsRow label="프로젝트 속성 템플릿" hint="모든 프로젝트의 속성 칸(단계, 마감 …)이 따르는 틀입니다." control={key("템플릿 고치기…", onPropertyTemplate, { haspopup: true })} /> : null}
@@ -74,6 +76,15 @@ export function GeneralSection({ startScreen, onStartScreen, notifications, onNo
       <SettingsRow label="처음 안내 다시 보기" hint="화면 고르기, AI 엔진 연결, 첫 프로젝트, 휴대폰 연결을 차례로 다시 봅니다." control={key("다시 보기", onOnboarding)} />
     </SettingsGroup>
   </>;
+}
+
+/** Settings › 일반 › 찾기 (0.5.7): the search style of Ctrl+K on this device (the palette has the same switch). */
+function SearchStyleSettings() {
+  const [style, setStyle] = useSearchStyle();
+  return <SettingsGroup title="찾기">
+    <SettingsRow label="찾는 방식" hint="빠르게: 제목·별칭이 먼저, 그다음 제목줄과 본문. 꼼꼼히: 본문 낱말의 앞부분과 작은 오타까지 찾아 모든 곳을 함께 견주어 관련도순으로 보입니다. 이 기기에만 저장됩니다."
+      control={<Segmented label="찾는 방식" className="theme-choice" value={style} onChange={setStyle} options={[{ value: "fast", label: "빠르게 찾기" }, { value: "relevance", label: "꼼꼼히 찾기" }]} />} />
+  </SettingsGroup>;
 }
 
 // ── AI 엔진 ──────────────────────────────────────────────────────────────────────────────────

@@ -305,11 +305,16 @@ export function RightSidebar({ id, asideRef, note, state, pages, readText, tab, 
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={() => { drag.current = null; setLive(null); }}
+            title="끌어서 너비 조절 · 두 번 누르면 처음 너비"
+            onDoubleClick={() => onWidth(RIGHT_WIDTH.fallback)}
             onKeyDown={(event) => {
-              const step = event.key === "ArrowLeft" ? 16 : event.key === "ArrowRight" ? -16 : 0;
-              if (!step) return;
+              // The sidebar's edge keys, mirrored (this sheet grows to the left): ←/→, Shift further, Home/End, Enter back.
+              const step = event.shiftKey ? 64 : 16;
+              const next = event.key === "ArrowLeft" ? width + step : event.key === "ArrowRight" ? width - step
+                : event.key === "Home" ? RIGHT_WIDTH.min : event.key === "End" ? RIGHT_WIDTH.max : event.key === "Enter" ? RIGHT_WIDTH.fallback : null;
+              if (next === null) return;
               event.preventDefault();
-              onWidth(width + step);
+              onWidth(clampWidth(next));
             }}
           />
         ) : null}

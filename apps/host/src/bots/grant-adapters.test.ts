@@ -1,0 +1,231 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AccessMode, GrantHold, PermissionRequest, Provider, RequestActor, Session, TranscriptItem, Work } from "@workbench/contracts";
+import { ClaudeAdapter } from "../providers/claude.ts";
+import { CodexAdapter } from "../providers/codex.ts";
+import { GeminiAdapter } from "../providers/gemini.ts";
+import { realTarget } from "../providers/gemini-map.ts";
+import type { AdapterSink, PolicyHook, ProviderAdapter } from "../providers/types.ts";
+import { Store } from "../store.ts";
+import { GrantBroker } from "./grant-broker.ts";
+import { homeDenyRoots } from "./policy-rules.ts";
+
+// The three adapters with their stand-in engines and a real broker (0.5.7 B2):
+//  - AC-06: a conversation under a grant edits inside it without a card; two commands outside it in one turn are not
+//    run, the conversation gets ONE line, the hold callback fires ONCE with both requests;
+//  - AC-16: a conversation without a grant gets exactly the cards it gets with no broker at all;
+//  - the captured requests: what each stand-in really sends, as the broker receives it.
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+const dirs: string[] = [];
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close();
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function recorder() {
+  const items = new Map<string, TranscriptItem[]>();
+  const text = new Map<string, string>();
+  const sink: AdapterSink = {
+    upsertItem: (id, item) => { const list = items.get(id) ?? []; const at = list.findIndex((entry) => entry.id === item.id); if (at >= 0) list[at] = item; else list.push(item); items.set(id, list); },
+    delta: (id, _item, delta) => text.set(id, (text.get(id) ?? "") + delta),
+    updateSession: () => undefined, providerStatus: () => undefined, steerDropped: () => undefined, toolImages: () => undefined,
+  };
+  return { items, text, sink, list: (id: string) => items.get(id) ?? [] };
+}
+
+const TEAM: RequestActor = { kind: "team", runId: "run-1", stepId: "step-1" };
+
+function setup(provider: Provider) {
+  const dir = realTarget(mkdtempSync(join(tmpdir(), "wb-grant-adapters-")), "/");
+  dirs.push(dir);
+  const cwd = join(dir, "project");
+  mkdirSync(cwd, { recursive: true });
+  vi.stubEnv("WORKBENCH_CLAUDE_BIN", join(repo, "scripts/fixtures/fake-claude.mjs"));
+  vi.stubEnv("WORKBENCH_CODEX_BIN", join(repo, "scripts/fixtures/fake-codex.mjs"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(dir, "claude"));
+  const store = new Store(join(dir, "state.sqlite"));
+  const rec = recorder();
+  const turn = { requestId: "req-1", actor: TEAM as RequestActor | null };
+  const asked: PermissionRequest[] = [];
+  const broker = new GrantBroker({
+    store: store.grants,
+    view: () => ({ provider, workId: "w1", cwd, requestId: turn.requestId, actor: turn.actor }),
+    fixed: () => ({ roots: homeDenyRoots(join(dir, "home")), home: join(dir, "home"), gatewayPorts: [], needles: [] }),
+    scrub: (value) => value,
+    notice: (sessionId, item) => rec.sink.upsertItem(sessionId, item),
+  });
+  const holds: GrantHold[] = [];
+  broker.onHold((hold) => holds.push(structuredClone(hold)));
+  // What the adapters hand the broker, recorded on the way (the extraction table's captured shapes).
+  const hook: PolicyHook = { governed: broker.hook.governed, concerns: broker.hook.concerns, decide: (id, request) => { asked.push(request); return broker.hook.decide(id, request); } };
+  closers.push(async () => store.close());
+  return { dir, cwd, store, rec, broker, holds, asked, hook, turn };
+}
+
+const work = (cwd: string): Work => ({ id: "w1", title: "w", titleSource: "user", folderId: null, cwd, cwdManaged: false, activeSessionId: null, pinned: false, sort: 0, archivedAt: null, createdAt: 0, updatedAt: 0 } as Work);
+const session = (id: string, provider: Provider, access: AccessMode): Session & { access: AccessMode } => ({
+  id, workId: "w1", provider, hostId: "h", nativeSessionId: null, purpose: "", purposeSource: "user", model: null, effort: null,
+  engineModel: null, engineEffort: null, preview: null, previewAt: null, status: "idle", activity: null, lastError: null, pinned: false,
+  sort: 0, archivedAt: null, seenAt: null, unread: false, queued: [], context: null, createdAt: 0, updatedAt: 0, access,
+} as unknown as Session & { access: AccessMode });
+
+function adapterFor(provider: Provider, sink: AdapterSink, policy: PolicyHook | null, dir: string): ProviderAdapter {
+  if (provider === "claude") return new ClaudeAdapter(sink, { idleMs: 60_000, policy });
+  if (provider === "codex") return new CodexAdapter(sink, { idleMs: 60_000, policy });
+  return new GeminiAdapter(sink, {
+    settings: () => ({ googleOptIn: true }),
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, WORKBENCH_AGY_BIN: join(repo, "scripts/fixtures/fake-agy.mjs"), FAKE_AGY_STATE: join(dir, "agy-state") },
+    spawn: (command, args, options) => spawn(command, args, { ...options, stdio: ["pipe", "pipe", "pipe"] }),
+    protectedRoots: () => [], idleMs: 60_000, probeTimeoutMs: 20_000, policy,
+  });
+}
+
+/** The prompt that makes each stand-in edit `out.md` in the project and run two commands, in one turn. */
+function prompt(provider: Provider, cwd: string, commands: string[]) {
+  if (provider === "claude") return [`[[tool Edit {"file_path":"${join(cwd, "out.md")}","old_string":"","new_string":"x"}]]`, ...commands.map((line) => `[[tool Bash {"command":"${line}"}]]`)].join(" ");
+  if (provider === "codex") return ["[[codex-patch out.md]]", ...commands.map((line) => `[[codex-cmd ${line}]]`)].join(" ");
+  return [...commands.map((line) => `[[agy-cmd ${line}]]`), "파일: out.md 고쳐"].join(" ");
+}
+
+/** Run one turn, answering every card with `decline` (the person said no); the cards seen, in order. */
+async function turn(adapter: ProviderAdapter, rec: ReturnType<typeof recorder>, s: Session & { access: AccessMode }, cwd: string, text: string, key: string) {
+  const ends = () => rec.list(s.id).filter((item) => item.kind === "turnEnd").length;
+  const before = ends();
+  const answered = new Set<string>();
+  await adapter.send(s, work(cwd), text, key);
+  const end = Date.now() + 30_000;
+  while (Date.now() < end && ends() === before) {
+    for (const item of rec.list(s.id)) if (item.kind === "approval" && item.decision === null && !answered.has(item.id)) { answered.add(item.id); await adapter.answerApproval(s, item.id, "decline"); }
+    await new Promise((done) => setTimeout(done, 25));
+  }
+  expect(ends()).toBe(before + 1);
+  return rec.list(s.id).filter((item): item is Extract<TranscriptItem, { kind: "approval" }> => item.kind === "approval").map((item) => ({ title: item.title, detail: item.detail }));
+}
+
+const GRANT = { files: { write: "project", read: "project" }, commands: { allow: ["npm test"] }, network: { fetch: "none" }, tools: ["workbench-peers"], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude", "codex", "gemini"], budget: { maxConcurrent: 1, maxRunsPerDay: 5, maxSteps: 5, expiresAt: null } };
+
+describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in engine", (provider) => {
+  it("AC-06: under a grant the in-scope edit runs without a card; two commands outside it are held: one line, one hold callback", async () => {
+    const f = setup(provider);
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    const s = session(`s-${provider}`, provider, "auto");
+    const grantId = f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1");
+    f.store.grants.bind(s.id, grantId, 1);
+    const cards = await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, ["make deploy", "pip install x"]), "req-1");
+    expect(cards).toEqual([]);
+    expect(existsSync(join(f.cwd, "out.md"))).toBe(true);
+    const notices = f.rec.list(s.id).filter((item) => item.kind === "notice" && item.id.startsWith("grant-hold:"));
+    expect(notices).toHaveLength(1);
+    expect((notices[0] as { text: string }).text).toContain("(이번 차례에 2건)");
+    expect(f.holds).toHaveLength(1);
+    // Fired at the first held request; the second joined the same hold (the one card the person answers).
+    expect(f.holds[0]!.requests.map((request) => request.targets[0])).toEqual(["make deploy"]);
+    expect(f.broker.held(s.id)).toHaveLength(1);
+    expect(f.broker.held(s.id)[0]!.requests.map((request) => request.targets[0])).toEqual(["make deploy", "pip install x"]);
+    expect(f.holds[0]).toMatchObject({ grantId, requestId: "req-1", actor: TEAM });
+    const said = (f.rec.text.get(s.id) ?? "") + f.rec.list(s.id).map((item) => (item.kind === "assistant" ? item.text : "")).join("\n");
+    expect(said).toMatch(provider === "claude" ? /도구 Bash: 거절됨/ : /make deploy: 거절됨/);
+    // Under the grant the engine ran where every action is asked: Codex `untrusted`, agy `default`.
+    if (provider === "codex") expect(said).toContain("(정책 untrusted)");
+    if (provider === "gemini") expect(said).toContain("· default)");
+    // The record: the edit allowed by the grant's rule, the commands held.
+    const rows = f.broker.audit({ sessionId: s.id });
+    expect(rows.map((row) => row.decision).sort()).toEqual(["allow", "hold", "hold"]);
+    expect(rows.find((row) => row.decision === "allow")).toMatchObject({ rule: "files.write:project", grantId, grantRevision: 1 });
+  }, 60_000);
+
+  it("AC-16: without a grant the same turn shows exactly the cards it shows with no broker", async () => {
+    const plain = setup(provider);
+    const bare = adapterFor(provider, plain.rec.sink, null, plain.dir);
+    closers.push(() => bare.shutdown());
+    const withBroker = setup(provider);
+    const brokered = adapterFor(provider, withBroker.rec.sink, withBroker.hook, withBroker.dir);
+    closers.push(() => brokered.shutdown());
+    for (const access of ["ask", "auto"] as AccessMode[]) {
+      const a = await turn(bare, plain.rec, session(`a-${access}`, provider, access), plain.cwd, prompt(provider, plain.cwd, ["make deploy", "pip install x"]), `k-${access}`);
+      const b = await turn(brokered, withBroker.rec, session(`b-${access}`, provider, access), withBroker.cwd, prompt(provider, withBroker.cwd, ["make deploy", "pip install x"]), `k-${access}`);
+      expect(b.map((card) => ({ ...card, detail: card.detail?.replace(withBroker.cwd, "<cwd>") }))).toEqual(a.map((card) => ({ ...card, detail: card.detail?.replace(plain.cwd, "<cwd>") })));
+      if (access === "ask") expect(a.length).toBeGreaterThan(0);
+    }
+    expect(withBroker.broker.audit({})).toEqual([]);
+    expect(withBroker.holds).toEqual([]);
+    // Nothing was asked of the broker beyond "does this concern you" — no request was even built.
+    expect(withBroker.asked).toEqual([]);
+  }, 90_000);
+
+  it("a person's own request in a conversation under a grant: outside the grant is the card as before", async () => {
+    const f = setup(provider);
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    f.turn.actor = null;
+    const s = session(`p-${provider}`, provider, "auto");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    const cards = await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, ["make deploy"]), "req-1");
+    expect(cards).toHaveLength(1);
+    expect(f.holds).toEqual([]);
+  }, 60_000);
+});
+
+describe("Codex asking to go beyond the sandbox under a grant (security review)", () => {
+  it("a granted command asked with a reason, or asked again for the same item, is held; the first plain ask is allowed", async () => {
+    const f = setup("codex");
+    const adapter = adapterFor("codex", f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    const s = session("esc-codex", "codex", "auto");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    const cards = await turn(adapter, f.rec, s, f.cwd, "[[codex-esc npm test]] [[codex-retry npm test]]", "req-1");
+    expect(cards).toEqual([]);
+    const said = (f.rec.text.get(s.id) ?? "") + f.rec.list(s.id).map((item) => (item.kind === "assistant" ? item.text : "")).join("\n");
+    expect(said).toContain("명령 npm test: 거절됨");
+    expect(said).toContain("명령 npm test: 샌드박스 밖 재실행 거절됨");
+    expect(f.asked.map((request) => request.kind)).toEqual(["other", "command", "other"]);
+    expect(f.broker.audit({ sessionId: s.id }).map((row) => row.decision).sort()).toEqual(["allow", "hold", "hold"]);
+  }, 60_000);
+});
+
+describe("fourth look F3: under a grant the engine starts without the person's own MCP servers and hooks", () => {
+  it("Claude: personal tools on — an ordinary conversation loads them; under a grant a new process with --strict-mcp-config and hooks off resumes it at the next request", async () => {
+    const f = setup("claude");
+    const log = join(f.dir, "args.log");
+    vi.stubEnv("FAKE_ENGINE_ARGS_LOG", log);
+    const adapter = new ClaudeAdapter(f.rec.sink, { idleMs: 60_000, policy: f.hook, personalTools: () => true });
+    closers.push(() => adapter.shutdown());
+    const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { session?: string | null; args?: string[] }) : []).filter((entry) => entry.session);
+    const s = session("pt-claude", "claude", "auto");
+    await turn(adapter, f.rec, s, f.cwd, "안녕", "req-1");
+    expect(starts()[0]!.args).not.toContain("--strict-mcp-config");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    await turn(adapter, f.rec, s, f.cwd, "다시", "req-2");
+    const second = starts()[1]!.args!;
+    expect(second).toContain("--strict-mcp-config");
+    const settings = second.find((arg) => arg.startsWith("--settings="))?.slice(11) ?? second[second.indexOf("--settings") + 1]!;
+    expect(JSON.parse(settings)).toEqual({ disableAllHooks: true });
+  }, 60_000);
+});
+
+describe("captured: what the stand-ins send, as the broker receives it", () => {
+  it.each(["claude", "codex", "gemini"] as Provider[])("%s", async (provider) => {
+    const f = setup(provider);
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    const s = session(`c-${provider}`, provider, "auto");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, ["npm test", "make deploy"]), "req-1");
+    const shapes = f.asked.map((request) => ({ kind: request.kind, targets: request.targets.map((target) => target.replace(f.cwd, "<cwd>")), cwd: request.cwd?.replace(f.cwd, "<cwd>") ?? null }));
+    const expected = [
+      { kind: "edit", targets: ["<cwd>/out.md"], cwd: null },
+      { kind: "command", targets: ["npm test"], cwd: "<cwd>" },
+      { kind: "command", targets: ["make deploy"], cwd: "<cwd>" },
+    ];
+    expect([...shapes].sort((a, b) => a.targets[0]!.localeCompare(b.targets[0]!))).toEqual([...expected].sort((a, b) => a.targets[0]!.localeCompare(b.targets[0]!)));
+    expect(f.broker.audit({ sessionId: s.id }).map((row) => `${row.request.targets[0]?.replace(f.cwd, "<cwd>")}=${row.decision}`).sort()).toEqual(["<cwd>/out.md=allow", "make deploy=hold", "npm test=allow"]);
+  }, 60_000);
+});

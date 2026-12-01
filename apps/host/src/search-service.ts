@@ -21,19 +21,26 @@ export type FastFindHit = {
   titleNorm: string; titleRanges: [number, number][];
   heading: { text: string; line: number; level: number } | null;
   excerpt: { text: string; ranges: [number, number][] } | null;
+  /** 0.5.7 (feature "relevance"): further body excerpts. */
+  excerpts?: { text: string; ranges: [number, number][] }[];
   line: number | null; isGhost: boolean; ghostRefs: number; similarCount: number; expanded: boolean;
 };
 export type FastFindOptions = {
   scope?: FastFindScope; mode?: "all" | "filesOnly"; offset?: number; limit?: number;
   group?: "none" | "work" | "session"; perGroup?: number; nowSecs?: number; includeCandidates?: boolean;
   detailKeys?: string[];
+  /** 0.5.7: only when the worker announces the feature "typing" (an older worker refuses unknown fields). */
+  typing?: boolean;
+  /** 0.5.7: only when the worker announces the feature "relevance". */
+  style?: "fast" | "relevance";
 };
 export type FastFindResult = {
   hits: FastFindHit[]; total: number; totalDocs: number; counts: Record<string, number>;
   groups: { key: string; total: number }[]; elapsedUs: number; generation: number; offset: number; limit: number;
   candidates: { key: string; tier: number; score: number }[] | null;
 };
-export type FastFindStatus = { protocol: number; upstream: string; documents: number; generation: number };
+/** `features` (0.5.7): additions within protocol 1 the worker has ("typing", "relevance"); absent in older workers. */
+export type FastFindStatus = { protocol: number; upstream: string; documents: number; generation: number; features?: string[] };
 type Mutation = { changed: number; generation: number; documents: number };
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup: () => void };
 type SearchServiceOptions = { binary?: string; args?: string[]; timeoutMs?: number };
@@ -166,6 +173,8 @@ export class SearchService {
   clearFrecency() { return this.request({ op: "clearFrecency" }); }
   warmUp() { return this.request<{ generation: number }>({ op: "warmUp" }); }
   status() { return this.request<FastFindStatus>({ op: "status" }); }
+  /** What this worker can do beyond protocol 1 (its first status answer; empty for an older worker). */
+  async features(): Promise<Set<string>> { return new Set((await this.start()).features ?? []); }
 
   close(): Promise<void> {
     if (this.stopping) return this.stopping;

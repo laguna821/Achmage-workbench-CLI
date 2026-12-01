@@ -4,7 +4,7 @@
 // messenger's place) are played; anything else answers null and the engine answers as before.
 //   "<이름> 프로젝트에서 <일>"  projects --query <이름>; one match → start (or tell, with "이어서", to
 //        its latest conversation); none or several → [[선택: …]] of up to three projects
-//   "코덱스로" / "클로드로" in the words → --engine; none → --engine left out; engine_needed →
+//   "코덱스로" / "클로드로" / "제미나이로" in the words → --engine; none → --engine left out; engine_needed →
 //        [[선택: Claude | Codex]]
 //   "Claude" / "Codex" / a project's name pressed after such a question → the waiting request goes on
 //   "<이름> 프로젝트 지금 뭐 해?" → projects + peek, answered in two lines
@@ -15,7 +15,7 @@ import { join } from "node:path";
 
 export const REMOTE_MARK = "[리모콘 · 이 대화는 사용자의 Workbench 리모콘입니다]";
 const END = "결과는 Workbench가 이 채팅으로 따로 보냅니다.";
-const ENGINE_LABEL = { claude: "Claude", codex: "Codex" };
+const ENGINE_LABEL = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 
 const stateFile = (key) => {
   const dir = process.env.FAKE_ENGINE_STATE || join(tmpdir(), "fake-engine-state");
@@ -37,7 +37,7 @@ export async function remoteTurn(text, run, key) {
   const words = (at >= 0 ? text.slice(at + END.length) : text).trim();
   const file = stateFile(key);
   const pending = load(file);
-  let engine = /코덱스로|codex로/i.test(words) ? "codex" : /클로드로|claude로/i.test(words) ? "claude" : null;
+  let engine = /코덱스로|codex로/i.test(words) ? "codex" : /클로드로|claude로/i.test(words) ? "claude" : /제미나이로|gemini로/i.test(words) ? "gemini" : null;
   let name = null, ask = null, projectId = null;
   const named = /^(.+?)\s*프로젝트(?:에서|에)\s+([\s\S]+)$/.exec(words);
   const status = /^(.+?)\s*프로젝트\s*지금 뭐 해\??$/.exec(words);

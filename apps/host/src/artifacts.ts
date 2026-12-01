@@ -982,6 +982,19 @@ export class Documents {
     return { artifact, revision: target, text, editable: !hasTextView(artifact.format) && artifact.format !== "pdf", view: hasTextView(artifact.format) };
   }
 
+  /**
+   * 0.5.7 (search): the searchable text of a document's latest revision, read from what is kept on
+   * disk — the revision file for text formats, the kept text view for Hangul / Office. Null when it
+   * is not there yet (nothing is converted here). Used when the search cache's bounded copy was cut.
+   */
+  searchTextNow(artifactId: string): string | null {
+    const artifact = this.artifacts.get(artifactId);
+    if (!artifact || artifact.removed || artifact.revision < 1) return null;
+    if (hasTextView(artifact.format)) return readFileOrNull(this.viewCachePath(artifact, artifact.revision))?.toString("utf8") ?? null;
+    const data = readFileOrNull(join(this.root, artifact.id, `r${artifact.revision}${extname(artifact.path)}`));
+    return data ? searchText(artifact.format, data) : null;
+  }
+
   private viewCachePath(artifact: Artifact, revision: number) {
     return join(this.root, artifact.id, `r${revision}.${isHangul(artifact.format) ? "rhwp-view-v1" : "view"}.md`);
   }

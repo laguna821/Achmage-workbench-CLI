@@ -8,7 +8,8 @@ import { OfficeVault } from "../office-vault.ts";
 import type { Projects } from "../project.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { Store } from "../store.ts";
-import { ChannelCore } from "./core.ts";
+import { ChannelCore, type ChannelExtension } from "./core.ts";
+import { joinExtensions } from "./extensions.ts";
 import { ChannelLog, fileLog } from "./log.ts";
 import { Redactor } from "./redact.ts";
 import { ChannelSecrets } from "./secrets.ts";
@@ -108,6 +109,14 @@ export class ChannelService {
       this.vault = options.logins ? new LoginChat({ ...vault, logins: options.logins }) : new VaultChat(vault);
       this.core.use(this.vault);
     }
+  }
+
+  /**
+   * 0.5.7 D2: a second module beside the credential store's (bots/offer-service.ts, the proposals in the messenger),
+   * joined so both answer (channels/extensions.ts). Called once by the gateway after it made the module.
+   */
+  addExtension(extension: ChannelExtension) {
+    this.core.use(this.vault ? joinExtensions(this.vault, extension) : extension);
   }
 
   private bots(): BotRecord[] {

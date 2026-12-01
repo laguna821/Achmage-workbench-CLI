@@ -2,6 +2,7 @@ import { useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboa
 import type { HomeView } from "@workbench/contracts";
 import { colorOf, foldKey, type Board, type Group, type NestedGroup } from "../../groups.ts";
 import { GroupHead, groupStyle, lookProps, toggleFold, type Paint } from "./parts.tsx";
+import { cardGridStyle } from "./sizes.tsx";
 
 // The two shapes every grouped layout takes: sections (a heading per group, groups inside groups
 // under it; the body is the layout's own — cards, rows, tiles) and a board (a column per group, a
@@ -149,6 +150,9 @@ export function GroupBoard<T>({
   const [wide, setWide] = useState<Set<string>>(new Set());
   const look = lookProps(view.look);
   const lanes = board.lanes;
+  // 0.5.7 "크기": the columns' width (좁게 · 보통 · 넓게) and the cards' picture height.
+  const widthClass = view.boardWidth ? ` board-${view.boardWidth}` : "";
+  const boardStyle = { ...look.style, ...cardGridStyle({ pictureHeight: view.pictureHeight }, "projects") } as CSSProperties;
 
   const clear = () => {
     const current = drag.current;
@@ -320,7 +324,7 @@ export function GroupBoard<T>({
 
   if (!lanes || !laneKey) {
     return (
-      <div ref={root} className={`projects-kanban group-board ${look.className}`} style={look.style}>
+      <div ref={root} className={`projects-kanban group-board${widthClass} ${look.className}`} style={boardStyle}>
         {board.columns.map((column) => {
           const { color, fold, folded } = columnLook(column);
           return (
@@ -353,9 +357,10 @@ export function GroupBoard<T>({
     );
   }
 
-  const template = board.columns.map((column) => (columnLook(column).folded ? "96px" : "minmax(176px, 1fr)")).join(" ");
+  const open = view.boardWidth === "narrow" ? "152px" : view.boardWidth === "wide" ? "minmax(280px, 1fr)" : "minmax(176px, 1fr)";
+  const template = board.columns.map((column) => (columnLook(column).folded ? "96px" : open)).join(" ");
   return (
-    <div ref={root} className={`projects-kanban group-board lanes ${look.className}`} style={{ ...look.style, "--board-columns": template } as CSSProperties}>
+    <div ref={root} className={`projects-kanban group-board lanes${widthClass} ${look.className}`} style={{ ...boardStyle, "--board-columns": template } as CSSProperties}>
       <div className="kanban-row kanban-heads">
         {board.columns.map((column) => {
           const { color, fold, folded } = columnLook(column);

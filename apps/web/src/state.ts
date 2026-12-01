@@ -220,6 +220,14 @@ export function reducer(state: State, action: Action): State {
           const key = `project:${event.workId ?? "*"}`;
           return { ...next, pkm: { ...state.pkm, [key]: (state.pkm[key] ?? 0) + 1 } };
         }
+        case "bots.changed": {
+          // A proposal, team or run changed (0.5.7): one counter for every screen ("bots") and one per project.
+          const key = `bots:${event.workId ?? "*"}`;
+          return { ...next, pkm: { ...state.pkm, bots: (state.pkm.bots ?? 0) + 1, [key]: (state.pkm[key] ?? 0) + 1 } };
+        }
+        case "experts.changed":
+          // An expert, its role note, memory or a mission changed (0.5.7 C4): one counter the expert screens read again on.
+          return { ...next, pkm: { ...state.pkm, experts: (state.pkm.experts ?? 0) + 1 } };
         case "provider.status":
           return { ...next, providers: { ...state.providers, [event.status.provider]: event.status } };
         case "item.upserted":

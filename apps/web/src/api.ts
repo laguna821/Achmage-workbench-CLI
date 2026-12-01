@@ -305,7 +305,8 @@ export class Api {
     const params = new URLSearchParams({ q: query });
     for (const key of ["provider", "folderId", "workId", "scope", "group", "mode"] as const) if (options[key]) params.set(key, options[key]!);
     for (const key of ["offset", "limit", "per"] as const) if (options[key] !== undefined) params.set(key, String(options[key]));
-    for (const key of ["archived", "rerank", "partial"] as const) if (options[key]) params.set(key, "1");
+    for (const key of ["archived", "rerank", "partial", "typing"] as const) if (options[key]) params.set(key, "1");
+    if (options.style === "relevance") params.set("style", "relevance");
     if (options.legacy === false) params.set("legacy", "0");
     if (options.properties?.length) params.set("properties", JSON.stringify(options.properties));
     return params;
@@ -738,8 +739,8 @@ export class Api {
   /** What the app uses now (the readout in the window's bottom line); the gateway reads at most once in 30 s. */
   memory = () => this.request<import("@workbench/contracts").AppMemory>("GET", "/api/memory");
   /** "내 MCP 서버와 훅 불러오기" for an engine (설정 › AI 엔진); the engine's status follows by event. */
-  /** 설정 › AI 엔진 › Gemini (0.5.6). */
-  setGemini = (patch: { googleOptIn?: boolean }) => this.request<ProviderStatus | null>("POST", "/api/providers/gemini/settings", patch);
+  /** 설정 › AI 엔진 › Gemini (0.5.6; `unattended` 0.5.7). */
+  setGemini = (patch: { googleOptIn?: boolean; unattended?: boolean }) => this.request<ProviderStatus | null>("POST", "/api/providers/gemini/settings", patch);
   geminiTerminal = (action: "install" | "login", workId: string | null) => this.request<TerminalSession>("POST", "/api/providers/gemini/terminal", { action, workId });
   setPersonalTools = (provider: Provider, on: boolean) => this.request<ProviderStatus | null>("POST", "/api/providers/personal-tools", { provider, on });
   /** "쉬는 엔진 지금 끄기" (B1): every idle engine closes now; how many. */

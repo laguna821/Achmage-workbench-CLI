@@ -63,6 +63,17 @@ export type EngineCli = { command: string; args: string[]; env: NodeJS.ProcessEn
  * folder overlaps the vault) and leave out the temporary folders (the vault is in one).
  */
 export type ClaudeLaunch = (session: Session & { access: AccessMode }, work: Work) => { append: string | null; hooks: import("@anthropic-ai/claude-agent-sdk").Options["hooks"] | null };
+/**
+ * The approval broker as an adapter sees it (0.5.7 B2, bots/grant-broker.ts). `concerns` false: the adapter does exactly
+ * what 0.5.6 did. `governed`: the conversation works under a grant, so the engine runs where every action reaches the
+ * gateway (Claude: a PreToolUse check of every tool use; Codex: `untrusted` instead of `on-request`; agy: `default`).
+ * `decide`: the broker's answer for one request (recorded, the conversation told, holds folded); `ask` = the card as before.
+ */
+export type PolicyHook = {
+  governed(sessionId: string): boolean;
+  concerns(sessionId: string): boolean;
+  decide(sessionId: string, request: import("@workbench/contracts").PermissionRequest): import("@workbench/contracts").PolicyDecision;
+};
 export type CodexLaunch = (session: Session & { access: AccessMode }, work: Work) => { instructions: string | null; readOnly: boolean; excludeTmp: boolean };
 
 /**

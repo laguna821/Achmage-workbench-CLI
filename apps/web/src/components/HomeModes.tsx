@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ItemIcon } from "./ItemIcon.tsx";
+import { NowTeam } from "../team/NowTeam.tsx";
+import { NowExperts } from "../experts/NowExperts.tsx";
 import { isKeptUnread } from "../kept-unread.ts";
 import { failure } from "../top-notice.ts";
 import Markdown from "react-markdown";
 import { REMARK_BASE } from "../markdown/plugins.ts";
 import {
+  CARD_WIDTH,
   FORMAT_LABEL,
   PROVIDER_LABEL,
   isUnseen,
@@ -47,6 +50,7 @@ import { GroupHead, More, groupStyle, lookProps, toggleFold, usePaint } from "./
 import { WorkCard, useWorkContents } from "./views/ProjectBits.tsx";
 import { useProjectData } from "./views/useProjectData.ts";
 import { ViewHead, ViewTabs, ViewTools, type ShownGroups } from "./views/ViewHead.tsx";
+import { cardGridStyle, useColumnSizer } from "./views/sizes.tsx";
 import "../styles/views.css";
 import "../styles/groups.css";
 import "../styles/now-home.css";
@@ -357,7 +361,7 @@ function NowMode({ api, state, open, views, onViews }: { api: Api; state: State;
   const head = (shown: ShownGroups[]) => (
     <ViewHead
       tabs={<ViewTabs mode="now" views={views} onViews={onViews} />}
-      tools={<ViewTools mode="now" view={view} onView={setView} groupKeys={keyChoices(keys)} sortKeys={sorts.map((entry) => ({ key: entry.key, label: entry.label, dated: entry.key === "activity" }))} groups={shown} filterHint="이름, #태그, 단계:진행중, 폴더:이름" />}
+      tools={<ViewTools mode="now" view={view} onView={setView} groupKeys={keyChoices(keys)} sortKeys={sorts.map((entry) => ({ key: entry.key, label: entry.label, dated: entry.key === "activity" }))} groups={shown} filterHint="이름, #태그, 단계:진행중, 폴더:이름" size={view.layout === "board" ? { board: true } : undefined} />}
     />
   );
 
@@ -571,22 +575,35 @@ function DocThumb({ api, artifact, tools }: { api: Api; artifact: Artifact; tool
   );
 }
 
-function DocTile({ api, state, entry, open }: { api: Api; state: State; entry: DocEntry; open: Open }) {
+function DocTile({ api, state, entry, open, fields, page = true }: { api: Api; state: State; entry: DocEntry; open: Open; fields: string[]; page?: boolean }) {
+  const badge = entry.pending ? <span className="doc-tile-badge">수정안 {entry.pending}</span> : entry.running ? <span className="doc-tile-badge running">수정안 만드는 중</span> : null;
   return (
-    <button type="button" className="doc-tile" data-flip={`d:${entry.artifact.id}`} onClick={() => open.doc(entry.artifact.id)} title={`${entry.artifact.path}, ${FORMAT_LABEL[entry.artifact.format]}`}>
-      <span className="doc-tile-page">
-        <DocThumb api={api} artifact={entry.artifact} tools={state.tools} />
-        {entry.pending ? <span className="doc-tile-badge">수정안 {entry.pending}</span> : entry.running ? <span className="doc-tile-badge running">수정안 만드는 중</span> : null}
-      </span>
+    <button type="button" className={`doc-tile${page ? "" : " text-only"}`} data-flip={`d:${entry.artifact.id}`} onClick={() => open.doc(entry.artifact.id)} title={`${entry.artifact.path}, ${FORMAT_LABEL[entry.artifact.format]}`}>
+      {page ? (
+        <span className="doc-tile-page">
+          <DocThumb api={api} artifact={entry.artifact} tools={state.tools} />
+          {badge}
+        </span>
+      ) : null}
       <span className="doc-tile-name">
         <FormatBadge format={entry.artifact.format} />
         <span>{entry.artifact.name}</span>
       </span>
-      <span className="doc-tile-meta">
-        <span className="doc-tile-work">{entry.work.title}</span>
-        <span className="doc-tile-revision">{entry.artifact.revision}판</span>
-        <time>{ago(entry.artifact.updatedAt)}</time>
-      </span>
+      {/* What the card says under its name: the view's "속성" (the project, the revision and when, by default). */}
+      {fields.length || (!page && badge) ? (
+        <span className="doc-tile-meta">
+          {fields.map((field) =>
+            field === "proposals" ? null : field === "modified" ? (
+              <time key={field}>{ago(entry.artifact.updatedAt)}</time>
+            ) : (
+              <span key={field} className={field === "project" ? "doc-tile-work" : `doc-tile-${field}`}>
+                {docCell(field, entry, state)}
+              </span>
+            ),
+          )}
+          {page ? null : badge}
+        </span>
+      ) : null}
     </button>
   );
 }
@@ -612,14 +629,14 @@ const docCell = (field: string, entry: DocEntry, state: State): ReactNode => {
   }
 };
 
-function DocGrid({ api, state, entries, open, cap }: { api: Api; state: State; entries: DocEntry[]; open: Open; cap: number }) {
+function DocGrid({ api, state, entries, open, cap, fields, view }: { api: Api; state: State; entries: DocEntry[]; open: Open; cap: number; fields: string[]; view: HomeView }) {
   const [all, setAll] = useState(false);
   const shown = all ? entries : entries.slice(0, cap);
   return (
     <>
-      <div className="docs-grid">
+      <div className="docs-grid" style={cardGridStyle(view, "docs")}>
         {shown.map((entry) => (
-          <DocTile key={entry.artifact.id} api={api} state={state} entry={entry} open={open} />
+          <DocTile key={entry.artifact.id} api={api} state={state} entry={entry} open={open} fields={fields} page={view.pictureHeight !== "none"} />
         ))}
       </div>
       <More hidden={entries.length - shown.length} onMore={() => setAll(true)} />
@@ -668,16 +685,16 @@ function DocsMode({ api, state, open, views, onViews }: { api: Api; state: State
   const today = localDay(Date.now());
   const groups = groupDef ? nestGroups(groupItems(ordered, groupDef, view.group, today), subDef, view.subgroup, today) : [{ id: "", label: "", color: null, items: ordered, depth: 0, sub: null }];
   const waiting = entries.reduce((sum, entry) => sum + entry.pending, 0);
-  const fields = view.layout === "cards" ? [] : (view.fields ?? DEFAULT_DOC_FIELDS[view.layout as "list" | "table"]);
+  const fields = view.fields ?? DEFAULT_DOC_FIELDS[view.layout as "cards" | "list" | "table"];
   const subShown: Group<DocEntry>[] = [];
   for (const group of groups) for (const sub of group.sub ?? []) if (!subShown.some((entry) => entry.id === sub.id)) subShown.push(sub);
   const body = (items: DocEntry[], path: string): ReactNode =>
     view.layout === "cards" ? (
-      <DocGrid key={path} api={api} state={state} entries={items} open={open} cap={groupDef ? 24 : 36} />
+      <DocGrid key={path} api={api} state={state} entries={items} open={open} cap={groupDef ? 24 : 36} fields={fields} view={view} />
     ) : view.layout === "list" ? (
       <DocLines key={path} state={state} entries={items} open={open} fields={fields} />
     ) : (
-      <DocTable key={path} state={state} entries={items} open={open} fields={fields} />
+      <DocTable key={path} state={state} entries={items} open={open} fields={fields} view={view} setView={setView} />
     );
   return (
     <div className="docs">
@@ -690,10 +707,11 @@ function DocsMode({ api, state, open, views, onViews }: { api: Api; state: State
             onView={setView}
             groupKeys={keyChoices(keys)}
             sortKeys={sorts.map((entry) => ({ key: entry.key, label: entry.label, dated: entry.key === "modified" }))}
-            fields={view.layout === "cards" ? undefined : DOC_FIELDS}
-            defaultFields={view.layout === "cards" ? undefined : DEFAULT_DOC_FIELDS[view.layout as "list" | "table"]}
+            fields={DOC_FIELDS}
+            defaultFields={DEFAULT_DOC_FIELDS[view.layout as "cards" | "list" | "table"]}
             groups={[...shownOf(groupDef, groups), ...shownOf(subDef, subShown)]}
             filterHint="이름, #태그, 단계:진행중, 폴더:이름"
+            size={view.layout === "cards" ? { cards: CARD_WIDTH.docs, picture: "page" } : view.layout === "table" ? { table: true } : undefined}
           />
         }
       />
@@ -718,19 +736,20 @@ function DocsMode({ api, state, open, views, onViews }: { api: Api; state: State
   );
 }
 
-function DocTable({ state, entries, open, fields }: { state: State; entries: DocEntry[]; open: Open; fields: string[] }) {
-  const label = Object.fromEntries(DOC_FIELDS.map((field) => [field.id, field.label]));
+function DocTable({ state, entries, open, fields, view, setView }: { state: State; entries: DocEntry[]; open: Open; fields: string[]; view: HomeView; setView: (view: HomeView) => void }) {
+  const label: Record<string, string> = { title: "이름", ...Object.fromEntries(DOC_FIELDS.map((field) => [field.id, field.label])) };
+  const table = useRef<HTMLTableElement>(null);
+  const ids = useMemo(() => ["title", ...fields], [fields]);
+  const sizer = useColumnSizer({ table, ids, saved: view.columnWidths, onSave: (columnWidths) => setView({ ...view, columnWidths }) });
   return (
     <div className="projects-table-wrap">
-      <table className="projects-table doc-table">
+      <table ref={table} className={`projects-table doc-table${sizer.sized ? " sized" : ""}`} style={sizer.tableStyle}>
         <thead>
           <tr>
-            <th>
-              <span className="projects-th">이름</span>
-            </th>
-            {fields.map((field) => (
-              <th key={field}>
-                <span className="projects-th">{label[field]}</span>
+            {ids.map((id) => (
+              <th key={id} data-col={id} style={sizer.headStyle(id)} onKeyDown={(event) => sizer.headKeys(event, id)}>
+                <span className="projects-th" tabIndex={0}>{label[id]}</span>
+                {sizer.grip(id, label[id] ?? id)}
               </th>
             ))}
           </tr>
@@ -856,7 +875,12 @@ function NowRow({ api, state, row, open, decision = false, expanded, onExpanded 
           </button>
         </td>
         <td className="now-cell-project">
-          {work ? (
+          {work?.creatorHome ? (
+            // 0.5.7 C4: the expert creator's place is not a project — it reads as the 전문가 list's row does.
+            <button type="button" className="now-project now-creator" data-now-creator="" onClick={() => open.session(session)} title="전문가를 만드는 대화 열기">
+              <span className="now-text">전문가 › <span className="team-badge">만드는 중</span></span>
+            </button>
+          ) : work ? (
             <button type="button" className="now-project" onClick={() => open.work(work)} title={`${work.title} 프로젝트 노트 열기`}>
               <ItemIcon kind="project" size={16} />
               <span className="now-text">{work.title}</span>
@@ -925,7 +949,8 @@ function NowHome({ api, state, open, onMode, grouped, onGrouped }: { api: Api; s
     setMarking(true);
     void Promise.all(unseen.map((session) => api.updateSession(session.id, { seen: true }).catch(() => undefined))).finally(() => setMarking(false));
   };
-  const docs = docEntries(state).slice(0, 3);
+  // The expert creator's place makes no documents of the person's (no author is recorded, so all of its are left out).
+  const docs = docEntries(state).filter((entry) => !state.works[entry.artifact.workId]?.creatorHome).slice(0, 3);
   const moveTab = (event: ReactKeyboardEvent) => {
     const index = NOW_FILTERS.findIndex((entry) => entry.id === filter);
     const next = event.key === "ArrowRight" ? index + 1 : event.key === "ArrowLeft" ? index - 1 : event.key === "Home" ? 0 : event.key === "End" ? NOW_FILTERS.length - 1 : null;
@@ -938,6 +963,10 @@ function NowHome({ api, state, open, onMode, grouped, onGrouped }: { api: Api; s
   const emptyLine = filter === "attention" ? "확인이 필요한 작업이 없습니다." : filter === "running" ? "지금 진행 중인 작업이 없습니다." : filter === "done" ? "아직 끝난 작업이 없습니다." : null;
   return (
     <div className="now-home">
+      {/* 0.5.7: what the project teams wait for (사람 / 회신) and 결과 확인 필요; the 제안 card (unit D2) goes in its `before`. */}
+      <NowTeam api={api} state={state} onOpenSession={(session) => open.session(session)}
+        // 0.5.7 C4: the cases experts offered (one card each) and memory candidates (one line per expert), folded once seen.
+        before={<NowExperts api={api} state={state} onOpenExpert={(work) => open.work(work)} onOpenProject={(work) => open.work(work)} onOpenSession={(session) => open.session(session)} />} />
       <NowFilterRow grouped={grouped} onGrouped={onGrouped}>
         <div className="now-tabs" role="tablist" aria-label="지금 거르기" ref={tabs} onKeyDown={moveTab}>
           {NOW_FILTERS.map((entry) => (

@@ -663,12 +663,17 @@ export function Sidebar({
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
+  // ←/→ move it (Shift: further), Home/End to its bounds, Enter (or a double-click) back to the width it starts with —
+  // the keys of the panes' dividers and of the column beside a document.
+  const resetWidth = () => { const next = clamp(SIDE_WIDTH.reset, SIDE_WIDTH.min, widest); if (next !== width) onWidth(next); };
   const edgeKey = (event: ReactKeyboardEvent) => {
-    const grow = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-    if (!grow) return;
+    const step = event.shiftKey ? 64 : 16;
+    const next = event.key === "ArrowRight" ? width + step : event.key === "ArrowLeft" ? width - step
+      : event.key === "Home" ? SIDE_WIDTH.min : event.key === "End" ? widest : event.key === "Enter" ? SIDE_WIDTH.reset : null;
+    if (next === null) return;
     event.preventDefault();
-    const next = clamp(width + grow * 16, SIDE_WIDTH.min, widest);
-    if (next !== width) onWidth(next);
+    const clamped = clamp(next, SIDE_WIDTH.min, widest);
+    if (clamped !== width) onWidth(clamped);
   };
 
   // ── dialogs ─────────────────────────────────────────────────────────────────────────────
@@ -782,7 +787,9 @@ export function Sidebar({
         aria-valuemin={SIDE_WIDTH.min}
         aria-valuemax={widest}
         aria-valuenow={shownWidth}
+        title="끌어서 너비 조절 · 두 번 누르면 처음 너비"
         onPointerDown={startEdge}
+        onDoubleClick={resetWidth}
         onKeyDown={edgeKey}
       />
       <DragGhost store={store} />

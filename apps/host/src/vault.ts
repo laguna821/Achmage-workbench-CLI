@@ -17,7 +17,7 @@ export const NOTE_EXTENSIONS = new Set([".md", ".canvas", ".base", ".pdf"]);
 export const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".bmp"]);
 
 /** A big vault is still scanned, but never without bound. */
-const MAX_ENTRIES = 60_000;
+export const MAX_ENTRIES = 60_000;
 
 /** Where Obsidian keeps its own list of vaults (Linux, Flatpak, macOS, Windows). */
 function obsidianRegistries() {
@@ -213,10 +213,12 @@ export type VaultIndex = {
   hidden: Set<string>;
   /** A short fingerprint of what was found, to tell a real change from a touch. */
   signature: string;
+  /** 0.5.7: the walk stopped at this many entries (a very large vault); what lies beyond is not listed or found. */
+  capped?: number;
 };
 
 /** Walk the vault: folders (no dot folders, no symlinks), notes and images. */
-export function scanVault(root: string, navigator: NavigatorLook | null): VaultIndex {
+export function scanVault(root: string, navigator: NavigatorLook | null, limit = MAX_ENTRIES): VaultIndex {
   const folders = new Map<string, FolderEntry>();
   const notes = new Map<string, NoteEntry>();
   const images = new Map<string, string>();
@@ -239,7 +241,7 @@ export function scanVault(root: string, navigator: NavigatorLook | null): VaultI
       return;
     }
     for (const entry of entries) {
-      if (++seen > MAX_ENTRIES || entry.name.startsWith(".")) continue;
+      if (++seen > limit || entry.name.startsWith(".")) continue;
       const full = join(dir, entry.name);
       const rel = path ? `${path}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -270,7 +272,7 @@ export function scanVault(root: string, navigator: NavigatorLook | null): VaultI
     mix(`[${path}]`);
   };
   walk(root, "", null, false);
-  return { root, folders, notes, images, imagePaths, hidden, signature: `${folders.size}:${notes.size}:${signature}` };
+  return { root, folders, notes, images, imagePaths, hidden, signature: `${folders.size}:${notes.size}:${signature}`, ...(seen > limit ? { capped: limit } : {}) };
 }
 
 // ── the tree the sidebar draws ─────────────────────────────────────────────────────────────

@@ -31,7 +31,7 @@ import { fillTemplate, localStamp, readTemplates, templateChoices, templateFile,
 import { exportFileName, headingOf, tidyMessage } from "./export-md.ts";
 import { filterItems, groupItems, kindsFor, sessionStatuses, workEngines, workStatuses, type ViewItem } from "./pkm-views.ts";
 import { cleanRules, placementFor } from "./pkm-rules.ts";
-import { claudeWriteGuard, codexSandbox, contextCard, type CardProject } from "./pkm-guard.ts";
+import { claudeWriteGuard, codexSandbox, contextCard, type CardProject, type GuardRoot } from "./pkm-guard.ts";
 import type { ClaudeLaunch, CodexLaunch } from "./providers/types.ts";
 import type { FrontmatterValue } from "./frontmatter.ts";
 
@@ -162,6 +162,9 @@ export class Pkm {
     }
   }
 
+  /** Paths one conversation's engine must not write besides the vault (0.5.7: an expert's role note and memory; bots/experts.ts sets it). */
+  sessionRoots: ((session: Session) => GuardRoot[]) | null = null;
+
   /** The project part of the card (project.ts sets it). */
   projectCard: ((work: Work) => CardProject) | null = null;
   /** A project's stage now (null: none), and what a rule fills in its note (project.ts sets them). */
@@ -187,14 +190,14 @@ export class Pkm {
   }
 
   /** What a new Claude process gets: the card as `systemPrompt.append`, and the PreToolUse guard. */
-  readonly claudeLaunch: ClaudeLaunch = (_session, work) => {
-    const roots = this.protectedRoots();
+  readonly claudeLaunch: ClaudeLaunch = (session, work) => {
+    const roots = [...this.protectedRoots(), ...(this.sessionRoots?.(session) ?? [])];
     return { append: this.cardFor(work), hooks: roots.length ? { PreToolUse: [claudeWriteGuard(roots)] } : null };
   };
 
   /** What a new Codex thread gets: the card as `developerInstructions`, and a sandbox that leaves the vault out. */
   readonly codexLaunch: CodexLaunch = (session, work) => {
-    const sandbox = codexSandbox(session.access, work.cwd, this.protectedRoots());
+    const sandbox = codexSandbox(session.access, work.cwd, [...this.protectedRoots(), ...(this.sessionRoots?.(session) ?? [])]);
     return { instructions: this.cardFor(work), readOnly: sandbox.mode === "read-only", excludeTmp: sandbox.excludeTmp };
   };
 

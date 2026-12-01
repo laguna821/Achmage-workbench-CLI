@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanView, currentView, defaultViews, readHomeViews, resetView, VIEW_LIMITS, type HomeView } from "./home-views.ts";
+import { CARD_WIDTH, COLUMN_WIDTH, cleanView, columnWidths, currentView, defaultViews, readHomeViews, resetView, VIEW_LIMITS, type HomeView } from "./home-views.ts";
 
 describe("home views", () => {
   it("start with today's screens as the default views, plus 마감 × 중요도 and 폴더별 in 프로젝트", () => {
@@ -103,5 +103,53 @@ describe("home views", () => {
     const mine = cleanView("projects", { id: "mine", name: "내 표", layout: "table", filter: "#강의", group: { key: "stage" } })!;
     expect(resetView("projects", mine)).toMatchObject({ id: "mine", name: "내 표", layout: "table", filter: "", group: null });
     expect(resetView("flow", cleanView("flow", { id: "f", name: "강의", layout: "calendar", colorBy: "stage" })!).colorBy).toBe("engine");
+  });
+
+  // 0.5.7 sizes: card width, picture height, board width, table column widths.
+  const SIZE_CASES: [string, Record<string, unknown>, Partial<HomeView>][] = [
+    ["an old saved view (0.5.6) reads as before: no size at all", {}, {}],
+    ["a card width in bounds", { cardWidth: 300 }, { cardWidth: 300 }],
+    ["a card width rounded", { cardWidth: 299.6 }, { cardWidth: 300 }],
+    ["a card width under the least is the least", { cardWidth: 10 }, { cardWidth: CARD_WIDTH.min }],
+    ["a card width over the most is the most", { cardWidth: 99_999 }, { cardWidth: CARD_WIDTH.max }],
+    ["a card width that is not a number is left out", { cardWidth: "300" }, {}],
+    ["a card width NaN is left out", { cardWidth: Number.NaN }, {}],
+    ["picture 글만", { pictureHeight: "none" }, { pictureHeight: "none" }],
+    ["picture 낮게", { pictureHeight: "low" }, { pictureHeight: "low" }],
+    ["picture 높게", { pictureHeight: "high" }, { pictureHeight: "high" }],
+    ["picture of another word is left out", { pictureHeight: "huge" }, {}],
+    ["board 좁게", { boardWidth: "narrow" }, { boardWidth: "narrow" }],
+    ["board 넓게", { boardWidth: "wide" }, { boardWidth: "wide" }],
+    ["board of another word is left out", { boardWidth: 300 }, {}],
+    ["column widths kept, bounded", { columnWidths: { title: 420, stage: 20, tags: 5000 } }, { columnWidths: { title: 420, stage: COLUMN_WIDTH.min, tags: COLUMN_WIDTH.max } }],
+    ["column widths that are not numbers are left out", { columnWidths: { title: "wide", stage: 120 } }, { columnWidths: { stage: 120 } }],
+    ["column widths as a list are left out", { columnWidths: [120, 200] }, {}],
+    ["no column width left: none kept", { columnWidths: { "": 100 } }, {}],
+  ];
+  it.each(SIZE_CASES)("sizes: %s", (_name, patch, expected) => {
+    const view = cleanView("projects", { id: "v", name: "보기", layout: "cards", ...patch })!;
+    for (const key of ["cardWidth", "pictureHeight", "boardWidth", "columnWidths"] as const) expect(view[key]).toEqual(expected[key]);
+    // Absent fields stay absent (a 0.5.6 reader and a saved file look the same as before).
+    for (const key of ["cardWidth", "pictureHeight", "boardWidth", "columnWidths"] as const) if (expected[key] === undefined) expect(Object.hasOwn(view, key)).toBe(false);
+  });
+
+  it("sizes: at most one width per field and the first column; a full view stays small", () => {
+    const many = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`prop:마감${index}`, 200]));
+    expect(Object.keys(columnWidths(many)!)).toHaveLength(VIEW_LIMITS.fields + 1);
+    // A key longer than any field id is left out, not cut short.
+    expect(columnWidths({ [`prop:${"속성".repeat(80)}`]: 200, title: 300 })).toEqual({ title: 300 });
+    // A mode full of views with every size set still fits the screen preferences' 64 KB with the other modes.
+    const fields = Array.from({ length: VIEW_LIMITS.fields }, (_, index) => `prop:마감${index}`);
+    const full = { v: 1, modes: { projects: { current: "v0", views: Array.from({ length: VIEW_LIMITS.views }, (_, index) => ({ id: `v${index}`, layout: "table", fields, cardWidth: 300, pictureHeight: "high", boardWidth: "wide", columnWidths: Object.fromEntries(["title", ...fields].map((field) => [field, 240])) })) } } };
+    expect(JSON.stringify(readHomeViews(full)).length).toBeLessThan(64_000);
+  });
+
+  it("sizes: duplicating keeps them, 기본값으로 drops them", () => {
+    const view = cleanView("projects", { id: "d-cards", layout: "cards", cardWidth: 400, pictureHeight: "none", columnWidths: { title: 300 } })!;
+    expect(cleanView("projects", structuredClone(view))).toEqual(view);
+    const reset = resetView("projects", view);
+    expect(reset.cardWidth).toBeUndefined();
+    expect(reset.pictureHeight).toBeUndefined();
+    expect(reset.columnWidths).toBeUndefined();
   });
 });

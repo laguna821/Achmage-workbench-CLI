@@ -64,7 +64,7 @@ function main() {
     return 1;
   }
   let input = "";
-  if (argv[0] === "start" || argv[0] === "tell") {
+  if (argv[0] === "start" || argv[0] === "tell" || argv[0] === "ask") {
     try { input = process.stdin.isTTY ? "" : readFileSync(0, "utf8"); } catch {}
   }
   const id = Date.now().toString(36) + "-" + randomBytes(4).toString("hex");

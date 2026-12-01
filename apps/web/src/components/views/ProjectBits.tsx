@@ -13,6 +13,7 @@ import { Icon } from "../Icon.tsx";
 import { ProjectThumbnail } from "../project/ProjectThumbnail.tsx";
 import { ProjectSelectionCheckbox } from "../project/ProjectSelection.tsx";
 import type { ProjectRow } from "./keys.ts";
+import type { useColumnSizer } from "./sizes.tsx";
 import { fileValues, propLabel } from "./keys.ts";
 
 // How a project reads in each layout of home "프로젝트": a card with its sessions and documents
@@ -290,6 +291,7 @@ export function tableColumns(fields: string[], stages: ProjectStage[], state: St
             label: propLabel(key),
             sort: field,
             num: type === "number",
+            className: type === "date" || type === "datetime" ? () => "nowrap" : undefined,
             cell: (row) =>
               (property(row, key)?.values ?? [])
                 .filter((value) => value.trim())
@@ -302,18 +304,22 @@ export function tableColumns(fields: string[], stages: ProjectStage[], state: St
   return out;
 }
 
-/** The table's head: a sortable column is a button (press again to turn the order round). */
-export function TableHead({ columns, sort, onSort }: { columns: Column[]; sort: SortRule | null; onSort: (sort: SortRule) => void }) {
+/** What a table head needs from `useColumnSizer` (0.5.7: column widths). */
+export type HeadSizer = Pick<ReturnType<typeof useColumnSizer>, "grip" | "headStyle" | "headKeys">;
+
+/** The table's head: a sortable column is a button (press again to turn the order round); the line at its right edge sizes it. */
+export function TableHead({ columns, sort, onSort, sizer }: { columns: Column[]; sort: SortRule | null; onSort: (sort: SortRule) => void; sizer?: HeadSizer }) {
   const head = (id: string, label: string, key: string | null) => (
-    <th key={id} aria-sort={key && sort?.key === key ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+    <th key={id} data-col={id} style={sizer?.headStyle(id)} aria-sort={key && sort?.key === key ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} onKeyDown={sizer ? (event) => sizer.headKeys(event, id) : undefined}>
       {key ? (
         <button type="button" onClick={() => onSort({ key, dir: sort?.key === key ? (sort.dir === "asc" ? "desc" : "asc") : key === "title" || key === "stage" ? "asc" : "desc" })}>
           {label}
           {sort?.key === key ? <Icon name={sort.dir === "asc" ? "chevronUp" : "chevronDown"} size={11} /> : null}
         </button>
       ) : (
-        <span className="projects-th">{label}</span>
+        <span className="projects-th" tabIndex={sizer ? 0 : undefined}>{label}</span>
       )}
+      {sizer?.grip(id, label)}
     </th>
   );
   return (
@@ -345,12 +351,12 @@ export function TableRow({ row, columns, openProject }: { row: ProjectRow; colum
 }
 
 /** A project as one line of a list: name, stage, its first words, details, when. */
-export function ListRow({ row, fields, stages, openProject }: { row: ProjectRow; fields: string[]; stages: ProjectStage[]; openProject: (work: Work) => void }) {
+export function ListRow({ row, fields, stages, openProject, pictureSlot = false }: { row: ProjectRow; fields: string[]; stages: ProjectStage[]; openProject: (work: Work) => void; pictureSlot?: boolean }) {
   const tags = tagsOf(row);
   return (
     <div className="project-line" data-work={row.work.id} data-flip={`w:${row.work.id}`}>
       <ProjectSelectionCheckbox id={row.work.id} title={row.work.title} disabled={row.archived} />
-      {fields.includes("thumbnail") ? <ProjectThumbnail summary={row.summary} small /> : null}
+      {fields.includes("thumbnail") ? <ProjectThumbnail summary={row.summary} small slot={pictureSlot} /> : null}
       <button type="button" className="project-line-main" onClick={() => openProject(row.work)} title={row.work.cwd}>
         <span className="project-line-title">{row.work.title}</span>
         {fields.includes("preview") && row.summary?.preview ? <span className="project-line-preview">{row.summary.preview}</span> : null}

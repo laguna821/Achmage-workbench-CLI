@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { failure } from "../../top-notice.ts";
 import { FORMAT_LABEL, type CardList, type PkmCard } from "@workbench/contracts";
 import { cardDate, groupCards, obsidianUrl, openObsidian, pictureUrl, thumbPath, type PkmTarget } from "../../pkm.ts";
@@ -9,6 +9,8 @@ import { useEngineChoice } from "../StartView.tsx";
 import type { MenuEntry } from "../ContextMenu.tsx";
 import { CardComposer, type ComposerPlace } from "./CardComposer.tsx";
 import { usePkm } from "./PkmContext.tsx";
+import { Popover } from "../Popover.tsx";
+import { Segments } from "../views/sizes.tsx";
 import { paneDrag, usePaneActions, usePaneDragSlice } from "../../panedrag.ts";
 import type { PaneItem } from "../../panes.ts";
 import "../../styles/pkm.css";
@@ -71,7 +73,9 @@ function CardView({
   onMenu,
   onPointerDown,
   dragging,
+  picture = true,
 }: {
+  picture?: boolean;
   card: PkmCard;
   vaultVersion: number;
   tagColors: Record<string, string>;
@@ -80,7 +84,7 @@ function CardView({
   onPointerDown?: (event: ReactPointerEvent) => void;
   dragging: boolean;
 }) {
-  const thumb = thumbPath(card.thumb, vaultVersion);
+  const thumb = picture ? thumbPath(card.thumb, vaultVersion) : null;
   return (
     <article
       role="listitem"
@@ -138,6 +142,70 @@ function CardView({
   );
 }
 
+// 0.5.7 "크기": the cards' picture (글만 · 작게 · 보통 · 크게) and how many lines of the note they show.
+// These lists have no saved view (a folder of the vault is not one), so the choice is this device's,
+// one for every card list.
+type CardLook = { picture: "none" | "small" | "normal" | "large"; lines: 1 | 2 | 4 };
+const CARD_LOOK_KEY = "workbench.pkmCardSize.v1";
+const PLAIN_LOOK: CardLook = { picture: "normal", lines: 2 };
+const PICTURE_PX = { none: 0, small: 48, normal: 64, large: 104 } as const;
+
+function readCardLook(): CardLook {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CARD_LOOK_KEY) ?? "null") as Partial<CardLook> | null;
+    return {
+      picture: raw?.picture && raw.picture in PICTURE_PX ? raw.picture : PLAIN_LOOK.picture,
+      lines: raw?.lines === 1 || raw?.lines === 4 ? raw.lines : PLAIN_LOOK.lines,
+    };
+  } catch {
+    return PLAIN_LOOK;
+  }
+}
+
+function useCardLook() {
+  const [look, setLook] = useState<CardLook>(readCardLook);
+  const save = useCallback((next: CardLook) => {
+    setLook(next);
+    try {
+      if (next.picture === PLAIN_LOOK.picture && next.lines === PLAIN_LOOK.lines) localStorage.removeItem(CARD_LOOK_KEY);
+      else localStorage.setItem(CARD_LOOK_KEY, JSON.stringify(next));
+    } catch {
+      /* this window only */
+    }
+  }, []);
+  return [look, save] as const;
+}
+
+function CardSizeKey({ look, onLook }: { look: CardLook; onLook: (look: CardLook) => void }) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const changed = look.picture !== PLAIN_LOOK.picture || look.lines !== PLAIN_LOOK.lines;
+  return (
+    <span className="anchor">
+      <button type="button" className={`ghost-button small pkm-size${changed ? " on" : ""}`} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)} title="카드의 그림 크기와 미리보기 줄 수">
+        <Icon name="sort" size={14} /> 크기
+      </button>
+      <Popover open={open} onClose={close} className="view-pop wide view-size-pop">
+        <div className="menu-label">그림 크기</div>
+        <div className="view-pop-options">
+          <Segments label="그림 크기" value={look.picture} options={[{ id: "none", label: "글만" }, { id: "small", label: "작게" }, { id: "normal", label: "보통" }, { id: "large", label: "크게" }]} onChange={(picture) => onLook({ ...look, picture })} />
+        </div>
+        <div className="menu-label">미리보기 줄</div>
+        <div className="view-pop-options">
+          <Segments label="미리보기 줄" value={String(look.lines) as "1" | "2" | "4"} options={[{ id: "1", label: "한 줄" }, { id: "2", label: "두 줄" }, { id: "4", label: "네 줄" }]} onChange={(lines) => onLook({ ...look, lines: Number(lines) as CardLook["lines"] })} />
+        </div>
+        {changed ? (
+          <div className="view-pop-options">
+            <button type="button" className="link small" onClick={() => onLook(PLAIN_LOOK)}>
+              기본 크기로
+            </button>
+          </div>
+        ) : null}
+      </Popover>
+    </span>
+  );
+}
+
 export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "note" }> }) {
   const pkm = usePkm();
   const docs = useDocs();
@@ -146,6 +214,7 @@ export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "n
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<{ path: string; title: string }[]>([]);
   const [engine, setEngine] = useEngineChoice();
+  const [look, setLook] = useCardLook();
   const panes = usePaneActions();
   // The card being dragged (with the pointer: the desktop webview's HTML drag and drop is unreliable).
   const dragging = usePaneDragSlice((drag) => (drag?.own ? JSON.stringify(drag.item) : ""));
@@ -262,6 +331,7 @@ export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "n
           </span>
           {view ? <code className="pkm-query">{view.query}</code> : null}
           <span className="pkm-head-tools">
+            <CardSizeKey look={look} onLook={setLook} />
             {view ? (
               <button type="button" className="ghost-button small" onClick={() => pkm.setDialog({ kind: "view", id: view.id })}>
                 <Icon name="edit" size={14} /> 고치기
@@ -284,7 +354,7 @@ export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "n
         </div>
       </header>
       <div className="pkm-scroll">
-        <div className="column pkm-cards" role="list" aria-label={`${list?.title ?? ""} 카드`}>
+        <div className="column pkm-cards" role="list" aria-label={`${list?.title ?? ""} 카드`} data-picture={look.picture} style={{ "--pkm-thumb": `${PICTURE_PX[look.picture]}px`, "--pkm-lines": look.lines } as CSSProperties}>
           {error ? <div className="notice notice-error">{error}</div> : null}
           {list?.problems?.length ? <div className="notice notice-info">읽지 못한 조건은 빼고 보입니다: {list.problems.join(" ")}</div> : null}
           {list && !list.cards.length ? (
@@ -298,6 +368,7 @@ export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "n
                   key={`${card.kind}:${card.id}`}
                   card={card}
                   vaultVersion={vaultVersion}
+                  picture={look.picture !== "none"}
                   tagColors={pkm.tree?.tagColors ?? {}}
                   dragging={dragging === JSON.stringify(cardItem(card))}
                   onOpen={(event) => open(card, event)}

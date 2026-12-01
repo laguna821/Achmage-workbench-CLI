@@ -7,7 +7,8 @@
 .composer-area.column {
   box-sizing: border-box;
   width: 100%;
-  max-width: 768px;
+  /* 720px of text and its padding; 설정 › 화면 › 대화 폭 widens it (--chat-column, below). */
+  max-width: var(--chat-column, 768px);
   margin-inline: auto;
   padding-inline: var(--space-lg);
 }
@@ -15,7 +16,7 @@
 /* One column edge (Hallmark merge): the input under the record keeps the record's scrollbar gutter on
    its right (Transcript.tsx tells --transcript-gutter), so the transcript, its entries and the
    composer share both edges at every width. */
-.work-view > .composer-area.column { max-width: calc(768px + var(--transcript-gutter, 0px)); padding-right: calc(var(--space-lg) + var(--transcript-gutter, 0px)); }
+.work-view > .composer-area.column { max-width: calc(var(--chat-column, 768px) + var(--transcript-gutter, 0px)); padding-right: calc(var(--space-lg) + var(--transcript-gutter, 0px)); }
 .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .transcript .markdown { font-family: var(--e-font, var(--font-ui)); font-size: var(--e-size, 17px); font-weight: var(--e-weight, 400); line-height: var(--e-line, 1.75); color: var(--text); }
 .transcript .markdown :is(h1,h2,h3,h4) { line-height: 1.4; font-weight: 600; letter-spacing: normal; margin-block: var(--space-lg) var(--space-sm); }
@@ -62,7 +63,7 @@
    is a band above it. The button keeps to the reading column, so it never covers a request's time
    or the words, whatever stands beside the pane. */
 .jump-band { position: absolute; left: 0; right: 0; bottom: 0; z-index: 7; background: var(--bg); animation: pending-arrive var(--dur-fast) var(--ease-out); }
-.jump-band-inner { box-sizing: border-box; display: flex; justify-content: flex-end; width: 100%; max-width: 768px; margin-inline: auto; padding: var(--space-2xs) var(--space-lg); }
+.jump-band-inner { box-sizing: border-box; display: flex; justify-content: flex-end; width: 100%; max-width: var(--chat-column, 768px); margin-inline: auto; padding: var(--space-2xs) var(--space-lg); }
 .jump-end { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: var(--space-2xs) var(--space-sm) var(--space-2xs) 10px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font: 400 var(--text-sm)/20px var(--font-ui); white-space: nowrap; cursor: pointer; }
 .jump-end:hover { border-color: var(--line-strong); }
 @media (prefers-reduced-motion: reduce) { .jump-band { animation: none; } }
@@ -283,3 +284,7 @@
 }
 
 .transcript .turns-earlier { display: flex; justify-content: center; padding-block: var(--space-sm); }
+
+/* 대화 폭 (설정 › 화면 › 대화 글자, theme.ts CHAT_WIDTHS, 0.5.7): a wider reading column and input on a wide window. */
+:root[data-chat-width="wide"] .work-view { --column: 880px; --chat-column: calc(880px + 2 * var(--space-lg)); }
+:root[data-chat-width="wider"] .work-view { --column: 1040px; --chat-column: calc(1040px + 2 * var(--space-lg)); }

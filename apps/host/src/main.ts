@@ -44,6 +44,8 @@ import { Pkm } from "./pkm.ts";
 import { handlePkm } from "./pkm-http.ts";
 import { Projects } from "./project.ts";
 import { handleProject } from "./project-http.ts";
+import { ExpertService } from "./bots/experts.ts";
+import { handleExperts } from "./bots/expert-http.ts";
 import { handleEntry, WorksDir } from "./entry.ts";
 import { BookmarkStore, handleBookmarks } from "./bookmarks.ts";
 import { thisPc } from "./bookmark-import.ts";
@@ -62,6 +64,17 @@ import { EventHub } from "./event-hub.ts";
 import { gatewayChannels } from "./channels/gateway.ts";
 import { RemoteTool } from "./channels/remote-tool.ts";
 import { PeerDesk, PeerTool, peerScrub } from "./peer-read.ts";
+import { gatewayBots } from "./bots/gateway.ts";
+import { GrantBroker } from "./bots/grant-broker.ts";
+import { handleGrants, type GrantRig } from "./bots/grant-http.ts";
+import { homeDenyRoots, inside, type FixedDeny } from "./bots/policy-rules.ts";
+import { MissionService } from "./bots/missions.ts";
+import { clampUsage, hubWaitKeys, usageFull, usageLine, usageUntil } from "./bots/limit-rules.ts";
+import { FolderWatcher } from "./bots/watch-service.ts";
+import { attachCases } from "./bots/case-wire.ts";
+import { attachOffers } from "./bots/offer-wire.ts";
+import { ExpertMaker } from "./bots/expert-provision.ts";
+import { realTarget } from "./providers/gemini-map.ts";
 import { OfficeVault, vaultStatus } from "./office-vault.ts";
 import { CredentialService } from "./credentials/service.ts";
 import { CredentialTool } from "./credentials/tool.ts";
@@ -176,6 +189,9 @@ manager.engineGate = credentials.warmUp();
 const pkm = new Pkm(store, bus, manager, { dataDir });
 // A work as a project note (project.ts): its note file, what its sessions did, what they were told.
 const projects = new Projects(store, bus, manager, pkm);
+// 전문가 (0.5.7, bots/experts.ts): records, their places and folders, role notes and memory; the guard of their two files.
+const experts = new ExpertService({ manager, store: store.experts, dataDir, bus });
+experts.attach(pkm);
 bus.subscribe((event) => {
   if (event.type !== "work.upserted") return;
   const before = archived.get(event.work.id);
@@ -209,8 +225,197 @@ const peerTool = new PeerTool({
     scrub: peerScrub(credentials.scrubber, () => channelCore),
   }),
 });
-const engineHooks = peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks())))));
+// 0.5.7 B1 "팀 꾸리기": proposals and their plans (bots/), the creator's workbench-bot (creator conversations only), /api/bots.
+const bots = gatewayBots({ dataDir, store, bus, manager, projects, scrub: peerScrub(credentials.scrubber, () => channelCore), hide: (id, name, value) => (value ? credentials.scrubber.set(id, name, [value]) : credentials.scrubber.remove(id)), provisionFault: env.WORKBENCH_PROVISION_FAULT || undefined,
+  // 0.5.7 D2: a lent expert's name and state (readiness, the plan's role table).
+  expertOf: (expertId) => { try { const found = experts.get(expertId); return { name: found.name, state: found.state }; } catch { return null; } },
+  // 0.5.7 B5–B7: a lent expert's lesson goes to its memory candidates; "unattended" = nobody looking at the member's conversation.
+  // The grants unit (B2) adds `answerHold` / `readOnlyTurn` here and calls `bots.runs.held` / `bots.runs.unattended` from its broker.
+  runHooks: {
+    offerLesson: (expertId, text, evidence, by) => { experts.offer(expertId, text, evidence, by); return { name: experts.get(expertId).name }; },
+    present: (sessionId) => manager.notifications.visible(sessionId),
+  } });
+const engineHooks = bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks())))))));
 pkm.findInstructions = findToolInstructions;
+
+// 허락 범위 (0.5.7 B2, bots/grant-broker.ts): grants, the conversations under them, the one rule function the three
+// adapters ask before a card. createGrant / readOnlyGrant / bindSession / markUnattended / onHold are for the gateway's
+// own callers (provisioning, teams, experts); /api/grants only reads, pauses, resumes and revokes.
+const fixedDeny = (): FixedDeny => {
+    const ports = [applicationOrigin, editorsOrigin, officeSettingsOrigin, env.WORKBENCH_PORT ? `http://127.0.0.1:${env.WORKBENCH_PORT}` : null]
+      .map((origin) => { try { return origin ? Number(new URL(origin).port) : 0; } catch { return 0; } }).filter((port) => port > 0);
+    return {
+      home: homedir(),
+      gatewayPorts: [...new Set(ports)],
+      // The gateway's token and database named in a command's text (a path the broker could not resolve still names them).
+      needles: ["host-auth", "state.sqlite", "credentials"].map((name) => ({ text: join(dataDir, name), rule: "deny:gateway", reason: "Workbench 자료 폴더" })),
+      roots: [
+        ...homeDenyRoots(homedir(), { claude: env.CLAUDE_CONFIG_DIR ?? null, codex: env.CODEX_HOME ?? null }),
+        // The data folder, except the project folders Workbench makes there (새 프로젝트 폴더 위치 defaults to it);
+        // a conversation's attached files are read from it.
+        // (C3) An expert's own 책상/ too: a mission's run reads it and, as `draft`, writes its drafts there (its 역할.md,
+        // 기억.md and 기억/ sit beside it, not in it, and stay denied below).
+        { path: realTarget(dataDir, "/"), access: "any", rule: "deny:gateway", reason: "Workbench 자료 폴더", readable: [realTarget(attachmentsDir(dataDir), "/")], except: [...new Set([join(dataDir, "works"), worksDir.root(), ...store.experts.list().map(({ expert }) => join(experts.root, expert.slug, "책상"))])].map((folder) => realTarget(folder, "/")) },
+        ...pkm.protectedRoots().map((root) => ({ path: realTarget(root, "/"), access: "write" as const, rule: "deny:vault", reason: "볼트(사람 원본)" })),
+        ...experts.protectedRoots().map((root) => ({ path: realTarget(root.path, "/"), access: "write" as const, rule: "deny:expert", reason: root.reason })),
+      ],
+    };
+};
+const grantBroker = new GrantBroker({
+  store: store.grants,
+  view: (sessionId) => manager.grantView(sessionId),
+  fixed: fixedDeny,
+  scrub: (text) => credentials.scrubber.text(text),
+  notice: (sessionId, item) => manager.sink.upsertItem(sessionId, item),
+  workExists: (workId) => manager.view.works.has(workId),
+  readable: [attachmentsDir(dataDir)],
+  // The MCP servers the gateway hands a conversation (only Gemini takes Workbench's tools as MCP servers; Claude and Codex
+  // run them as commands): a server is Workbench's by this registration, never by its name (fourth look F3).
+  gatewayServers: (sessionId) => {
+    const session = manager.view.sessions.get(sessionId);
+    return session?.provider === "gemini" ? [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)].map((server) => server.name) : [];
+  },
+});
+manager.grantGate = (sessionId) => grantBroker.governed(sessionId);
+// 상시 임무 (0.5.7 C3, bots/missions.ts): missions wake through the schedules and the event hub, look before they run
+// (no model), run under the broker's read-only grant (or their own), and are asked from the messenger remote.
+// A folder the deny list keeps every engine out of is not watched either (its names would reach a request).
+const watchPlaceProblem = (path: string) => {
+  const real = realTarget(path, "/");
+  const root = fixedDeny().roots.find((entry) => entry.access === "any" && inside(entry.path, real) && !(entry.except ?? []).some((folder) => inside(folder, real)));
+  return root ? `이 폴더는 지켜볼 수 없습니다(${root.reason}).` : null;
+};
+const missions = new MissionService({
+  manager, store: store.missions, experts, grants: grantBroker, bus,
+  // 0.5.7 F1: kept wakes, and the engines' 5-hour usage as 세션 잇기 reads it.
+  limits: store.limits, usage: (provider) => manager.engineUsage(provider),
+  placeProblem: watchPlaceProblem,
+});
+missions.attach();
+// 전문가 만들기 (0.5.7 C4, bots/expert-provision.ts): an approved expert plan makes the expert and its missions once, in
+// the provisions table beside the teams' operations (the same id rule; a restart goes on: provisions.resumeAll).
+bots.provisions.experts = new ExpertMaker({
+  bots: store.bots, transaction: (run) => store.transaction(run), publish: (event) => bus.publish(event),
+  hooks: {
+    experts: { exists: (id) => store.experts.get(id) !== null, create: (input, id) => experts.create(input, id).expert, get: (id) => store.experts.get(id)?.expert ?? null },
+    missions: {
+      get: (id) => store.missions.get(id),
+      create: (expertId, input, id) => missions.create(expertId, input, id),
+      schedules: (missionId) => manager.schedules.all().filter((schedule) => schedule.mission?.missionId === missionId),
+      addSchedule: (expertId, missionId, when) => missions.addSchedule(expertId, missionId, { when }),
+      setEnabled: (scheduleId, enabled) => { manager.schedules.update(scheduleId, { enabled }); },
+      attachGrant: (missionId, grantId) => { missions.attachGrant(missionId, grantId); },
+    },
+    createGrant: (draft, subject, workId, hash) => grantBroker.createGrant(draft, subject, workId, hash),
+  },
+});
+// 사안 (0.5.7 D1, bots/case-wire.ts): experts' conversations file cases with workbench-bot; the gateway merges by rule,
+// tells the person by rule, and keeps the person's actions at /api/bots/cases (a phone reads, snoozes, dismisses).
+const caseWire = attachCases({
+  bots, store: store.bots.cases, manager, experts, missions: store.missions, bus, scrub: peerScrub(credentials.scrubber, () => channelCore),
+  // A file the deny list keeps every engine out of is not a source either (its name and hash would reach the person).
+  placeProblem: (path) => {
+    const real = realTarget(path, "/");
+    const root = fixedDeny().roots.find((entry) => entry.access === "any" && inside(entry.path, real) && !(entry.except ?? []).some((folder) => inside(folder, real)));
+    return root ? `이 파일은 근거로 쓸 수 없습니다(${root.reason})` : null;
+  },
+});
+// Provisioning (bots/provision-service.ts) makes a team's grant here and binds every member's conversation to it; a
+// disbanded team's grant is revoked. Both may be called again for the same key after a restart: same id, no error.
+bots.provisions.hooks.createGrant = (draft, subject, workId, revisionHash) => {
+  const grantId = grantBroker.createGrant(draft, subject, workId, revisionHash);
+  if ("teamId" in subject) {
+    for (const member of bots.provisions.teams().find((team) => team.id === subject.teamId)?.members ?? []) {
+      if (member.sessionId && member.state === "active") grantBroker.bindSession(member.sessionId, grantId);
+    }
+  }
+  return grantId;
+};
+bots.provisions.hooks.revokeGrant = (grantId) => {
+  if (grantBroker.get(grantId)?.state !== "revoked") grantBroker.revoke(grantId);
+};
+// A team's run and the broker (bots/run-service.ts ↔ bots/grant-broker.ts):
+//  - a request held outside the grant during a team step → that step waits for the person with ONE card (a hold of a
+//    conversation that is not a team step in flight stays the broker's: its line in the conversation, /api/grants/holds);
+//  - the person's choice on the card goes back to the broker (이번만 허용 / 범위에 추가 / 거절); the held turn was declined,
+//    so the member is told the choice in a new request;
+//  - the 원본 확인 턴 is decided by the read-only rules for that one request;
+//  - budgets: the run asks before every dispatch and reports its use.
+const holdKey = (sessionId: string, requestId: string | null) => `${sessionId}|${requestId ?? ""}`;
+grantBroker.onHold((hold) => {
+  const first = hold.requests[0];
+  if (!first) return;
+  const more = (hold.count ?? hold.requests.length) - 1;
+  void bots.runs.held(hold.sessionId, holdKey(hold.sessionId, hold.requestId), first, {
+    decision: "hold", grantId: hold.grantId, rule: "outside",
+    // What was held, by target (the engines' own prompts name nothing): the first request and how many more of the turn.
+    message: `허락 범위에 없는 요청입니다: ${first.targets.join(", ") || first.title}${more > 0 ? ` 외 ${more}건` : ""}`,
+  }).catch(() => undefined);
+});
+bots.runs.hooks.answerHold = (holdId, choice) => {
+  const at = holdId.indexOf("|");
+  const answered = grantBroker.answerHold(holdId.slice(0, at), holdId.slice(at + 1) || null, choice);
+  return { how: "request", notAdded: answered.notAdded.map((entry) => `${entry.request.targets.join(", ") || entry.request.title}: ${entry.why}`) };
+};
+bots.runs.hooks.readOnlyTurn = ({ sessionId, requestId }) => { grantBroker.readOnlyFor(sessionId, requestId); return true; };
+bots.runs.hooks.budgetRefusal = (grantId) => grantBroker.budgetRefusal(grantId);
+// 0.5.7 F1: the broker is told counts within the budget (the gate before a dispatch enforces it; a request a person let
+// past it once must not make the broker hold that run's every tool request), and a member's engine with its 5-hour
+// usage nearly used does not start a step nobody asked for now (세션 잇기's number).
+bots.runs.hooks.reportUsage = (grantId, usage) => grantBroker.reportUsage(grantId, clampUsage(usage, grantBroker.get(grantId)?.budget));
+bots.runs.hooks.usageFull = (sessionId) => {
+  const session = manager.view.sessions.get(sessionId);
+  const now = Date.now();
+  const full = session ? usageFull(manager.engineUsage(session.provider), now) : null;
+  return full ? { line: usageLine(full, now), until: usageUntil(full, now) } : null;
+};
+// 0.5.7 F3 (bots/watch-service.ts): an active mission's watched folders and the folders team steps wait on, watched the
+// vault mirror's way (one watcher per folder, bounded); a new file wakes the mission ONCE per (real path, content hash)
+// through its limits, or ends the team step's wait. The same place rule as the missions' folders (the deny list).
+const folderWatch = new FolderWatcher({
+  store: store.limits,
+  missions: () => missions.watched(),
+  wake: (missionId, files) => missions.folderWake(missionId, files),
+  notice: (missionId, id, text) => missions.watchNotice(missionId, id, text),
+  teamFolders: () => bots.runs.watchedFolders(),
+  fileAppeared: (absPath) => bots.runs.fileAppeared(absPath),
+  placeProblem: watchPlaceProblem,
+  ...(env.WORKBENCH_WATCH_SETTLE_MS ? { settleMs: Number(env.WORKBENCH_WATCH_SETTLE_MS), burstMs: Number(env.WORKBENCH_WATCH_SETTLE_MS) } : {}),
+});
+missions.watchStates = (missionId) => folderWatch.states(missionId);
+{
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  bus.subscribe((event) => {
+    if (event.type !== "experts.changed" && event.type !== "bots.changed") return;
+    if (soon) clearTimeout(soon);
+    soon = setTimeout(() => { soon = null; void folderWatch.sync(); }, 1_000);
+    soon.unref?.();
+  });
+}
+
+// scripts/grants-check.ts only (WORKBENCH_GRANTS_RIG=1): bind a stand-in conversation to a grant and send it a team's
+// request — what provisioning and the team unit will do — and count the hold callbacks. Absent otherwise (404).
+const grantRig: GrantRig | null = env.WORKBENCH_GRANTS_RIG === "1" ? (() => {
+  let fired = 0;
+  grantBroker.onHold(() => { fired += 1; });
+  return {
+    fired: () => fired,
+    start: async (body: Record<string, unknown>) => {
+      const sessionId = String(body.sessionId ?? "");
+      const session = manager.view.sessions.get(sessionId);
+      if (!session) throw new HttpError(404, "session_missing", "그 대화가 없습니다.");
+      let grantId: string | null = null;
+      if (body.draft !== undefined) {
+        grantId = grantBroker.createGrant(body.draft, { teamId: "rig-team" }, session.workId, String(body.hash ?? "rig-hash"));
+        grantBroker.bindSession(sessionId, grantId);
+      }
+      const requestId = String(body.requestId ?? `rig-${Date.now()}`);
+      if (body.unattended === true) grantBroker.markUnattended(requestId);
+      if (typeof body.text === "string") await manager.send(sessionId, requestId, body.text, [], null, null, "auto", body.actor === "team" ? { actor: { kind: "team", runId: "rig-run", stepId: "rig-step" }, actorName: "시험 팀" } : {});
+      return { grantId, requestId };
+    },
+  };
+})() : null;
 
 // "내 MCP 서버와 훅 불러오기" per engine (설정 › AI 엔진): off unless the person switches it on.
 const enginePrefs = new EnginePrefs(dataDir);
@@ -218,7 +423,7 @@ const claudeIdleMs = env.WORKBENCH_CLAUDE_IDLE_MS ? Number(env.WORKBENCH_CLAUDE_
 // An idle engine of a conversation that is not on screen is closed after this (A11; default 2.5 min).
 const offScreenIdleMs = env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS ? Number(env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS) : undefined;
 manager.registerAdapter(
-  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalTools("claude"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch }),
+  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalTools("claude"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch, policy: grantBroker.hook }),
 );
 manager.registerAdapter(
   new CodexAdapter(manager.sink, {
@@ -230,6 +435,7 @@ manager.registerAdapter(
     personalTools: () => enginePrefs.personalTools("codex"),
     browser: engineHooks,
     launch: pkm.codexLaunch,
+    policy: grantBroker.hook,
   }),
 );
 // Gemini (0.5.6): an ACP client of the person's installed Antigravity CLI (providers/gemini.ts). Subscription login
@@ -240,9 +446,11 @@ manager.registerAdapter(
     // Workbench's own tools reach every engine as commands on its PATH (workbench-find, workbench-peers, …);
     // "이 프로젝트의 다른 대화 읽기" also goes to agy as an MCP server in session/new (list_conversations /
     // read_conversation, peer-read.ts), named for this conversation.
-    mcpServers: (session) => [peerTool.mcpServer(session)],
+    mcpServers: (session) => [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)],
     launch: pkm.codexLaunch,
     protectedRoots: () => pkm.protectedRoots(),
+    sessionRoots: (sessionId) => experts.sessionRoots(manager.view.sessions.get(sessionId)),
+    policy: grantBroker.hook,
     browser: engineHooks,
     idleMs: env.WORKBENCH_GEMINI_IDLE_MS ? Number(env.WORKBENCH_GEMINI_IDLE_MS) : undefined,
     offScreenIdleMs,
@@ -279,9 +487,22 @@ const extensions = new ExtensionService({ dataDir, manager, authorizeWrite: (wor
   if (reason) throw new HttpError(403, "extension_protected_file", reason);
 } });
 const hub: EventHub = new EventHub({ dataDir, store, manager, bus, ingress: () => devices?.hubIngressState() ?? { enabled: false, url: null } });
+// 0.5.7 F3: a team step waiting with a key (`workbench-team wait --key`) ends when a SIGNED event arrives that the key
+// names (limit-rules.ts `hubWaitKeys`) — once per delivery (a connector's retry of the same delivery is not a
+// second signal). The event's words are not passed to the step (only which event it was).
+hub.onDelivered = (event) => {
+  const seenKey = `hub.signal:${event.connectorId}:${event.deliveryId}`;
+  if (store.getMeta(seenKey)) return;
+  store.setMeta(seenKey, String(Date.now()));
+  const note = `${event.kind} 사건: ${event.source} · ${event.eventType}`.slice(0, 300);
+  for (const key of hubWaitKeys(event)) void bots.runs.hubDelivered(key, note).catch(() => 0);
+};
 // "휴대폰 메신저": in the window's gateway and in the background service alike (channels/gateway.ts).
 const channels = gatewayChannels(env, { dataDir, store, manager, bus, vault, projects, credentials, logins, vaultProblem: () => vaultStatus().state === "refused" ? vaultStatus().message : null });
 channelCore = channels?.core ?? null;
+// 0.5.7 D2 (bots/offer-wire.ts): a case → a proposal → ONE messenger message the owner approves with one press (a module
+// joined to the channel core beside the credential store's); lent experts in provisioning; lessons back at a run's end.
+const offerWire = attachOffers({ bots, store, manager, experts, projects, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), channel: channels ?? null });
 const servicePreviews = new ServicePreviews({ store, services: manager.services, localOrigin: () => applicationOrigin, remote: () => devices?.previewEndpointState() ?? { enabled: false, appOrigin: null } });
 const devices: DeviceService | undefined = env.WORKBENCH_CLI_INPUT ? undefined : new DeviceService({ dataDir, manager, bus, localOrigin: () => applicationOrigin, localToken: token, webDir,
   voice, servicePreviews, push: () => push, eventIngress: (req, res) => hub.handleIngress(req, res) });
@@ -337,6 +558,9 @@ const server = createHttpServer(manager, bus, {
   calendar: new CalendarFeeds({ dataDir }),
   pkm: (req, res, url) => handlePkm(pkm, req, res, url),
   projects: (req, res, url) => handleProject(projects, req, res, url),
+  bots: bots.http,
+  grants: (req, res, url) => handleGrants(grantBroker, (grantId) => store.grants.sessionsOf(grantId), req, res, url, grantRig),
+  experts: (req, res, url) => handleExperts(experts, req, res, url, { missions, missionsRig: env.WORKBENCH_MISSIONS_RIG === "1" }),
   entry: (req, res, url) => handleEntry({ view: () => manager.view, worksDir }, req, res, url),
   // The app's own web bookmarks: one small file beside the state database; a browser's are read only when asked.
   bookmarks: (req, res, url) => handleBookmarks({ store: bookmarks, places: thisPc(), tempDir: tmpdir(), icons: bookmarkIcons }, req, res, url),
@@ -393,6 +617,14 @@ listen(editors, env.WORKBENCH_EDITORS_PORT, editorsPortFile, (editorsPort) => {
       if (env.WORKBENCH_IEUM_BOOTSTRAP === "1") void manager.ieumDesktop.bootstrap().catch(() => {});
       // "예약 작업": sends what is due every half minute (checks use a shorter tick).
       manager.schedules.start(Number(env.WORKBENCH_SCHEDULE_TICK_MS) || 30_000);
+      // 0.5.7 B3: provisioning that was running when the gateway stopped goes on (steps found half done are reconciled).
+      void bots.provisions.resumeAll().catch(() => undefined);
+      // 0.5.7 B5: steps that were in flight are marked 결과 확인 필요 (never sent again); dated waits looked at; the journal catches up.
+      void bots.runs.resumeAll().catch(() => undefined);
+      // 0.5.7 F1 / F3: mission wakes kept for later go when their time comes (once, also one that was being sent at the
+      // stop); watched folders are watched.
+      void missions.firePending().catch(() => undefined);
+      void folderWatch.sync().catch(() => undefined);
       // The quiet check: one request for the signed manifest at most once a day, while the switch is on.
       appUpdates?.startDailyCheck();
       maintenance.start();
@@ -434,6 +666,8 @@ async function stop() {
   push?.close();
   devices?.close();
   await hub.close();
+  folderWatch.close();
+  missions.close();
   // Not waiting for the channel's start (engines, answers owed from before): close cancels it.
   await channels?.close();
   voice.close();
@@ -453,6 +687,12 @@ async function stop() {
   credentialTool.close();
   remoteTool.close();
   peerTool.close();
+  bots.tool.close();
+  bots.provisions.close();
+  bots.runs.close();
+  bots.team.close();
+  caseWire.close();
+  offerWire.close();
   credentials.close();
   desktop.close();
   find.close();

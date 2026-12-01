@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { AccessMode, ApprovalDecision, ItemStatus, ModelOption, PlanStep, TranscriptItem } from "@workbench/contracts";
+import type { AccessMode, ApprovalDecision, ItemStatus, ModelOption, PlanStep, PolicyDecision, TranscriptItem } from "@workbench/contracts";
 import { isImage, mentionFiles } from "../attachments.ts";
 import type { AttachedFile } from "./types.ts";
 
@@ -147,20 +147,65 @@ export function effortLabels(options: AcpConfigOption[] | null | undefined): Rec
 }
 
 /**
- * The agy session mode for a Workbench access (§ G rule 5): 묻기 → `default`, 자동 → `accept-edits`,
- * 계획 먼저 → `plan`. There is no 전체 접근 for Gemini (subscription login only): it is treated as 자동, and
- * `--dangerously-skip-permissions` is never used.
+ * The agy session mode for a Workbench access (0.5.7): 묻기 → `default`; 자동 → agy's `auto` when the session offers it,
+ * else `accept-edits`; 전체 접근 → `auto` when offered, else `default` (the gateway then answers each request with allow
+ * once by itself, see `permissionVerdict`); 계획 먼저 → `plan`. `--dangerously-skip-permissions` is never used: with it
+ * the requests would not reach the gateway, and the vault check depends on seeing them.
  */
 export function modeFor(access: AccessMode, plan: boolean, available: string[]): string | null {
-  const want = plan ? "plan" : access === "ask" ? "default" : "accept-edits";
-  if (!available.length) return want;
-  if (available.includes(want)) return want;
+  const wanted = plan ? ["plan"] : access === "ask" ? ["default"] : access === "auto" ? ["auto", "accept-edits"] : ["auto", "default"];
+  if (!available.length) return wanted.at(-1)!;
+  const found = wanted.find((mode) => available.includes(mode));
+  if (found) return found;
   return available.includes("default") ? "default" : null;
 }
 
-/** The access a Gemini conversation actually runs with: never 전체. */
+/** The access a Gemini conversation runs with: as chosen (0.5.6 lowered 전체 to 자동; 0.5.7 does not). */
 export function effectiveAccess(access: AccessMode): AccessMode {
-  return access === "full" ? "auto" : access;
+  return access;
+}
+
+/** The lines said when the gateway answers a request itself (one line each, in the conversation). */
+export const VAULT_DECLINED = "볼트 안의 파일은 바꾸지 않도록 거절했습니다.";
+export const ALWAYS_DECLINED = "agy가 '항상 허용'만 제안해 거절했습니다. Gemini에서는 한 번씩만 허용합니다.";
+
+/** What the gateway does with one `session/request_permission`. */
+export type PermissionVerdict = { answer: "allow" } | { answer: "decline"; line: string; quiet?: boolean } | { answer: "ask" };
+
+/**
+ * The rules for one permission request, in order (pure; the adapter sends what this says):
+ * 1. an edit whose target is in a protected root (the vault, links followed) is declined, whatever the access;
+ * 2. when agy offers "always allow" and no "allow once", it is declined (lasting permission is Workbench's, not agy's);
+ * 3. 전체 접근 (not while planning): allowed once — except, with a vault attached, an edit that names no path and a
+ *    command that names the vault, which are asked of the person (the vault check cannot see them);
+ * 4. 자동 / 전체 with a vault attached: an edit that names where it writes, outside the vault, goes as accept-edits would;
+ * 5. everything else is asked of the person (the approval card).
+ * 0.5.7 B2: when the approval broker has a decision (`grant`: the conversation works under a grant, or nobody is there
+ * to ask): deny / hold → declined first (the broker already said its one line, so `quiet`); otherwise rules 1–2 stand and
+ * the decision replaces 3–5: allow → allowed once; ask → the card. Under a grant 전체 접근's blanket allow (3) never applies.
+ */
+export function permissionVerdict(input: { call: AcpToolCall | undefined; options: AcpPermissionOption[]; access: AccessMode; planning: boolean; vault: boolean; roots: string[]; cwd: string; grant?: PolicyDecision | null }): PermissionVerdict {
+  const { call, options, access, planning, vault, roots, cwd } = input;
+  const edit = Boolean(call?.kind && ["edit", "delete", "move"].includes(call.kind));
+  const targets = edit ? editTargets(call, cwd) : [];
+  // The broker refused (its deny list covers the vault too) and already said its one line.
+  if (input.grant && (input.grant.decision === "deny" || input.grant.decision === "hold")) return { answer: "decline", line: input.grant.message, quiet: true };
+  if (edit && roots.length && targets.some((path) => insideAny(path, roots))) return { answer: "decline", line: VAULT_DECLINED };
+  const once = permissionOption(options, "accept");
+  if (!once && options.some((option) => option.kind === "allow_always")) return { answer: "decline", line: ALWAYS_DECLINED };
+  if (!once) return { answer: "ask" };
+  if (input.grant) return input.grant.decision === "allow" ? { answer: "allow" } : { answer: "ask" };
+  if (access === "full" && !planning) {
+    const unseen = vault && ((edit && !targets.length) || (call?.kind === "execute" && namesAny(commandOf(call) ?? call.title ?? "", roots)));
+    return unseen ? { answer: "ask" } : { answer: "allow" };
+  }
+  if (edit && vault && !planning && targets.length && (access === "auto" || access === "full")) return { answer: "allow" };
+  return { answer: "ask" };
+}
+
+/** A command's text names one of the roots (as written, or with links followed). */
+function namesAny(command: string, roots: string[]): boolean {
+  return roots.some((root) => [root, realTarget(root, "/")].some((path) => path.length > 1 && command.includes(path)));
 }
 
 /**

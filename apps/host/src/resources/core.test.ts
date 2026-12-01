@@ -53,6 +53,13 @@ describe("the line", () => {
     const order = lineOrder([w("old", 1000), w("shown", now - 1000, { shown: true })], now);
     expect(order.map((entry) => entry.requestId)).toEqual(["old", "shown"]);
   });
+  it("(0.5.7 F1) background work (a team step, a mission wake) yields to every request a person waits on, on screen or not, aged or not", () => {
+    const now = AGED_MS + 100_000;
+    const rows: [string, Partial<Waiting>, number][] = [["bg-old", { background: true }, 1], ["bg-shown", { background: true, shown: true }, AGED_MS + 50_000], ["bg", { background: true }, AGED_MS + 40_000],
+      ["p-off", {}, AGED_MS + 90_000], ["p-shown", { shown: true }, AGED_MS + 95_000], ["p-old", {}, 2]];
+    const order = lineOrder(rows.map(([id, extra, at]) => w(id, at, extra)), now);
+    expect(order.map((entry) => entry.requestId)).toEqual(["p-old", "p-shown", "p-off", "bg-old", "bg", "bg-shown"]);
+  });
   it("one conversation's requests keep their own order (only its first one stands in the line)", () => {
     const order = lineOrder([w("x2", 2000, { sessionId: "s-x" }), w("x1", 1000, { sessionId: "s-x" }), w("y", 1500)], 10_000);
     expect(order.map((entry) => entry.requestId)).toEqual(["x1", "y"]);

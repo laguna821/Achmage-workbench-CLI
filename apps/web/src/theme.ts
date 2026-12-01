@@ -83,6 +83,18 @@ export const readUsagePlace = (value: unknown): UsagePlace => (value === "bottom
 /** 메모리 표시 (설정 › 화면, `memoryShown`): 켜기 (the default; old records), 끄기 only when stored so. */
 export const readMemoryShown = (value: unknown): boolean => value !== false;
 
+/** 대화 폭 (설정 › 화면 › 대화 글자, `chatWidth`, 0.5.7): how wide a conversation's reading column and its input are on a
+ * wide window: 보통 720px (the default; old records), 넓게 880px, 아주 넓게 1040px. A narrow pane keeps its own width. */
+export const CHAT_WIDTHS = [{ id: "normal", label: "보통", px: 720 }, { id: "wide", label: "넓게", px: 880 }, { id: "wider", label: "아주 넓게", px: 1040 }] as const;
+export type ChatWidth = (typeof CHAT_WIDTHS)[number]["id"];
+export const readChatWidth = (value: unknown): ChatWidth => (value === "wide" || value === "wider" ? value : "normal");
+/** On the document root, read by the conversation's stylesheet (`[data-chat-width] .work-view`). */
+export const setRootChatWidth = (width: ChatWidth) => {
+  if (typeof document === "undefined") return;
+  if (width === "normal") delete document.documentElement.dataset.chatWidth;
+  else document.documentElement.dataset.chatWidth = width;
+};
+
 /** 글꼴 (설정 › 화면): "pretendard" (the default; old records), "system", or "custom:<family>". */
 export type UiFont = string;
 export const readUiFont = (value: unknown): UiFont =>

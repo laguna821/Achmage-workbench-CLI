@@ -4,7 +4,9 @@
 
 .settings-dialog {
   width: min(960px, calc(100vw - 32px));
-  height: min(680px, calc(100dvh - 32px));
+  /* 0.5.7: on a tall window the sheet takes more of the height (was 680px whatever the window: on 1080 the rows
+     scrolled in two thirds of the screen); 680px on a laptop, at most 920px. */
+  height: min(max(680px, 82dvh), 920px, calc(100dvh - 32px));
   max-width: none;
   max-height: none;
   padding: 0;

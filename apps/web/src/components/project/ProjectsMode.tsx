@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { failure } from "../../top-notice.ts";
 import type { GroupRule, HomeView, ModeViews, Provider, Session, Work } from "@workbench/contracts";
-import { baseMatcher } from "@workbench/contracts";
+import { CARD_WIDTH, baseMatcher } from "@workbench/contracts";
 import type { Api } from "../../api.ts";
 import { useAppearance } from "../../appearance.ts";
 import { boardOf, colorOf, foldKey, groupItems, localDay, moveOf, nestGroups, sortItems, type Group, type KeyDef, type NestedGroup } from "../../groups.ts";
@@ -16,6 +16,7 @@ import { GroupHead, More, groupStyle, lookProps, toggleFold, usePaint } from "..
 import { BoardCardBody, ListRow, TableHead, TableRow, WorkCard, tableColumns, useWorkContents, type OpenThings } from "../views/ProjectBits.tsx";
 import { useProjectData } from "../views/useProjectData.ts";
 import { ViewHead, ViewTabs, ViewTools, type ShownGroups } from "../views/ViewHead.tsx";
+import { cardGridStyle, useColumnSizer } from "../views/sizes.tsx";
 import { Icon } from "../Icon.tsx";
 import { ProjectsGraph } from "./ProjectsGraph.tsx";
 import { StageDialog } from "./StageDialog.tsx";
@@ -123,7 +124,9 @@ export function ProjectsMode({
     archivingRef.current = false; setArchiving(false);
   };
   const today = localDay(Date.now());
-  const fields = view.layout === "graph" ? [] : (view.fields ?? DEFAULT_PROJECT_FIELDS[view.layout as keyof typeof DEFAULT_PROJECT_FIELDS] ?? []);
+  const chosen = view.layout === "graph" ? [] : (view.fields ?? DEFAULT_PROJECT_FIELDS[view.layout as keyof typeof DEFAULT_PROJECT_FIELDS] ?? []);
+  // "크기 › 그림 높이 › 글만": cards and board cards without their picture (the 속성 choice stays as it was).
+  const fields = view.pictureHeight === "none" && (view.layout === "cards" || view.layout === "board") ? chosen.filter((field) => field !== "thumbnail") : chosen;
 
   // ── writes: a stage, a folder, a property; each with a way back ───────────────────────────
   const notice = useCallback((text: string, undo?: () => Promise<unknown>) => pkm?.onToast(undo ? { text, action: { label: "되돌리기", run: () => void undo().then(data.reload).catch((error: Error) => pkm?.onToast(failure(error))) } } : text), [pkm, data.reload]);
@@ -232,6 +235,7 @@ export function ProjectsMode({
           fields={layoutFields}
           defaultFields={DEFAULT_PROJECT_FIELDS[view.layout as keyof typeof DEFAULT_PROJECT_FIELDS]}
           groups={shown}
+          size={view.layout === "cards" && !view.mindmap ? { cards: CARD_WIDTH.projects, picture: "picture" } : view.layout === "board" ? { board: true, picture: "picture" } : view.layout === "table" ? { table: true } : undefined}
         />
       }
     />
@@ -285,6 +289,8 @@ export function ProjectsMode({
   } else if (view.layout === "table") {
     body = <GroupedTable view={view} setView={setView} paint={paint} groups={nested} grouped={Boolean(groupDef)} ruleKey={groupDef?.key ?? ""} subKey={subDef?.key} columns={tableColumns(fields, stages, state, stageMenu, kinds)} openProject={openProject} empty={empty} />;
   } else if (view.layout === "list") {
+    // Rows without a picture keep its place when others in the list have one: the names line up.
+    const pictureSlot = fields.includes("thumbnail") && ordered.some((row) => row.summary?.thumb);
     body = (
       <>
         <GroupSections
@@ -296,7 +302,7 @@ export function ProjectsMode({
           groups={nested}
           heading={Boolean(groupDef)}
           sectionClass="list-section"
-          body={(items, _group, path) => <CappedLines key={path} items={items} cap={LINE_CAP} line={(row) => <ListRow key={row.work.id} row={row} fields={fields} stages={stages} openProject={openProject} />} />}
+          body={(items, _group, path) => <CappedLines key={path} items={items} cap={LINE_CAP} line={(row) => <ListRow key={row.work.id} row={row} fields={fields} stages={stages} openProject={openProject} pictureSlot={pictureSlot} />} />}
         />
         {empty}
       </>
@@ -336,6 +342,7 @@ export function ProjectsMode({
               <CappedCards
                 key={path}
                 items={items}
+                style={cardGridStyle(view, "projects")}
                 card={(row) => (
                   <WorkCard
                     key={row.work.id}
@@ -391,12 +398,12 @@ function groupColorOf(view: HomeView, def: KeyDef<ProjectRow>, row: ProjectRow, 
   return group ? colorOf(view.look, def.key, group) : null;
 }
 
-function CappedCards({ items, card }: { items: ProjectRow[]; card: (row: ProjectRow) => ReactNode }) {
+function CappedCards({ items, card, style }: { items: ProjectRow[]; card: (row: ProjectRow) => ReactNode; style?: CSSProperties }) {
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, CARD_CAP);
   return (
     <>
-      <div className="map-grid">{shown.map(card)}</div>
+      <div className="map-grid" style={style}>{shown.map(card)}</div>
       <More hidden={items.length - shown.length} onMore={() => setAll(true)} />
     </>
   );
@@ -439,11 +446,14 @@ function GroupedTable({
 }) {
   const look = lookProps(view.look);
   const span = columns.length + 1;
-  const head = <TableHead columns={columns} sort={view.sort} onSort={(sort) => setView({ ...view, sort })} />;
+  const table = useRef<HTMLTableElement>(null);
+  const ids = useMemo(() => ["title", ...columns.map((column) => column.id)], [columns]);
+  const sizer = useColumnSizer({ table, ids, saved: view.columnWidths, onSave: (columnWidths) => setView({ ...view, columnWidths }) });
+  const head = <TableHead columns={columns} sort={view.sort} onSort={(sort) => setView({ ...view, sort })} sizer={sizer} />;
   const rows = (items: ProjectRow[]) => items.map((row) => <TableRow key={row.work.id} row={row} columns={columns} openProject={openProject} />);
   return (
     <div className={`projects-table-wrap ${grouped ? look.className : ""}`} style={grouped ? look.style : undefined}>
-      <table className="projects-table">
+      <table ref={table} className={`projects-table${sizer.sized ? " sized" : ""}`} style={sizer.tableStyle}>
         {head}
         {grouped ? (
           groups.map((group) => {

@@ -22,8 +22,8 @@
     {
       "path": "crates/ff10k-core/src/index.rs",
       "upstreamSha256": "c77aa166be17f31915e8282554f09a8b836ff8e2c5ef224a419db20d4eb0fa4c",
-      "sha256": "49500d560f44545c75a858d76bf69425387d00aa0cec1869522cb68a483e18c7",
-      "reason": "typed-field replacement/unindex preservation and CJK gram-to-distinct-token lookup"
+      "sha256": "abf5c889d6306a5ad37f99f1c4227981f7affe1312a535f97e47d377513e497a",
+      "reason": "typed-field replacement/unindex preservation and CJK gram-to-distinct-token lookup; 0.5.7: CJK gram presence check (typing completions) and mean body length (relevance style BM25)"
     },
     {
       "path": "crates/ff10k-core/src/lib.rs",
@@ -34,8 +34,8 @@
     {
       "path": "crates/ff10k-core/src/matcher.rs",
       "upstreamSha256": "d1e25162c1937e7a3b3fe956446440f00bf52062b78b41f72d9b3f9c449f8a84",
-      "sha256": "244d14c719ead73c206d07056135c9dbd53ac36a331ce64ce7bfd54d8cae62f8",
-      "reason": "CJK substring/adjacent split candidates with original field/position/range ownership"
+      "sha256": "05d6abba563a2f8df4c5fda04e8961ff741cba6d924905413ac4c52ebbdf1e5c",
+      "reason": "CJK substring/adjacent split candidates with original field/position/range ownership; 0.5.7: relevance style body typos over the body dictionary range of the first letter, title rules reused"
     },
     {
       "path": "crates/ff10k-core/src/query.rs",
@@ -46,14 +46,14 @@
     {
       "path": "crates/ff10k-core/src/rank.rs",
       "upstreamSha256": "7371aa098306e66e29cf20545bc39f3bff577024f1219240bb63d79e0c5de339",
-      "sha256": "26396489458ce3d5047b2bdf21fab45b5373578b8c1ad436588bff6d09f1c344",
-      "reason": "scope before partial/topN, compact selection before details, CJK raw highlight mapping"
+      "sha256": "32bae36e23aefa3abbe39eddb83a84967695e093c810b106948a8e5e81fbfa37",
+      "reason": "scope before partial/topN, compact selection before details, CJK raw highlight mapping; 0.5.7: SearchOptions typing/relevance; last typed term as beginning and syllable completions; relevance BM25-like score, recency lift, partial last; further excerpts"
     },
     {
       "path": "crates/ff10k-core/src/cjk.rs",
       "upstreamSha256": null,
-      "sha256": "6d8b2b57bae698ecbb1a0fb6c8af37cbdc04033ad44eecfb1edb7f30db844b7e",
-      "reason": "Korean/CJK compatibility and raw grapheme range mapping"
+      "sha256": "ac63c1a4656a8607578db2c63fc17949be025ff30c38f90cc5353439a2095606",
+      "reason": "Korean/CJK compatibility and raw grapheme range mapping; 0.5.7: Hangul completions of a syllable still being typed (open syllable → any final, compound vowels, doubling finals)"
     },
     {
       "path": "crates/ff10k-core/tests/workbench.rs",
@@ -72,6 +72,12 @@
       "upstreamSha256": "290634bd42c7db10d5b757d13b1284e6fcef40d94bbe02268745e0fb0614402c",
       "sha256": "a9a8cf867d6be46f995ab49881161115b4592998c0ee815ad74f5d547d8ae597",
       "reason": "Split Latin/digit–CJK script boundaries while retaining the whole compound and original offsets, so short prompt terms remain searchable after Korean particle removal without widening English prefix matches."
+    },
+    {
+      "path": "crates/ff10k-core/tests/workbench_057.rs",
+      "upstreamSha256": null,
+      "sha256": "5d3982d06528a6713717b1aabdd8a2035e702d8772c8395a5a8d29bcdbc923c1",
+      "reason": "0.5.7: tests of typing completions and the relevance style (ranking table, body beginnings/typos, excerpts)"
     }
   ]
 }

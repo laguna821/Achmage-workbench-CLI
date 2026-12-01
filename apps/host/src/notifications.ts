@@ -144,7 +144,8 @@ export class Notifications {
   private expirePresence() {
     for (const [id, entry] of this.presence) if (this.now() - entry.at >= PRESENCE_TTL) this.presence.delete(id);
   }
-  private visible(sessionId: string) {
+  /** Whether a person is looking at this conversation now (also the project team run's "unattended", 0.5.7 B5). */
+  visible(sessionId: string) {
     this.expirePresence();
     return [...this.presence.values()].some(entry => entry.visible && entry.sessionId === sessionId);
   }
@@ -168,7 +169,8 @@ export class Notifications {
     if (event.type !== "item.upserted") return;
     const session = this.hooks.session(event.sessionId), item = event.item;
     if (!session || session.hostId !== this.hooks.hostId || session.importedHistory?.kind === "archive" || this.hooks.hidden(session.workId, session.id)) return;
-    if (item.kind === "approval" && item.decision !== null) {
+    // A project team step's card (0.5.7 B6, bots/run-service.ts): a notice with `ask` stands for a question like an approval.
+    if ((item.kind === "approval" && item.decision !== null) || (item.kind === "notice" && item.ask === "answered")) {
       let changed = false;
       for (const [id, row] of this.records) if (row.taskRef.sessionId === session.id && row.itemId === item.id && row.resolvedAt === null) {
         this.records.set(id, { ...row, resolvedAt: this.now() }); changed = true;
@@ -176,7 +178,7 @@ export class Notifications {
       if (changed) this.persist();
       return;
     }
-    const kind: AttentionKind | null = item.kind === "approval" && item.decision === null ? "input_needed"
+    const kind: AttentionKind | null = (item.kind === "approval" && item.decision === null) || (item.kind === "notice" && item.ask === "open") ? "input_needed"
       : item.kind === "turnEnd" && item.cause !== "stop" ? item.status === "completed" ? "completed" : "failed" : null;
     if (!kind) return;
     const id = createHash("sha256").update(JSON.stringify([this.hooks.hostId, session.id, item.id, kind])).digest("hex");

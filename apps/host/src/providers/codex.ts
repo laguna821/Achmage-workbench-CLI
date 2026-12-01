@@ -39,7 +39,8 @@ import { billingVarsIn } from "../engine-env.ts";
 import { codexAccountInfo } from "../engine-login.ts";
 import { openUrl } from "../open-url.ts";
 import type { AccountLoginCompletedNotification } from "@workbench/provider-codex/src/generated/v2/AccountLoginCompletedNotification.ts";
-import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type NativeConversation, type ProviderAdapter, type ToolImage } from "./types.ts";
+import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type NativeConversation, type PolicyHook, type ProviderAdapter, type ToolImage } from "./types.ts";
+import { codexApprovalKey, codexChangePaths, codexRequest } from "../bots/policy-request.ts";
 import { isImage, mentionFiles } from "../attachments.ts";
 import type { BrowserEngineHooks } from "../browse.ts";
 import { CodexChildren } from "./codex-children.ts";
@@ -218,7 +219,18 @@ export class CodexAdapter implements ProviderAdapter {
 
   private readonly launch: CodexLaunch | null;
 
-  constructor(sink: AdapterSink, options?: { approvalPolicy?: string; sandbox?: string; idleMs?: number; offScreenIdleMs?: number; browser?: BrowserEngineHooks | null; launch?: CodexLaunch; personalTools?: () => boolean }) {
+  /** The approval broker (0.5.7 B2); absent (tests): exactly 0.5.6. */
+  private readonly policy: PolicyHook | null;
+  /** fileChange item id -> the paths it changes (from `item/started`, which comes before its approval); only with a broker. */
+  private readonly fileChanges = new Map<string, string[]>();
+  /** threadId -> running MCP calls (item id -> server and tool); only with a broker. */
+  private readonly mcpCalls = new Map<string, Map<string, { server: string; tool: string }>>();
+  /** Command approvals already put to the broker (item + approval id): asked again = a retry outside the sandbox. */
+  private readonly askedApprovals = new Set<string>();
+  /** sessionId -> its work folder (relative paths in an approval are taken against it). */
+  private readonly sessionCwd = new Map<string, string>();
+
+  constructor(sink: AdapterSink, options?: { approvalPolicy?: string; sandbox?: string; idleMs?: number; offScreenIdleMs?: number; browser?: BrowserEngineHooks | null; launch?: CodexLaunch; personalTools?: () => boolean; policy?: PolicyHook | null }) {
     this.sink = sink;
     this.personalTools = options?.personalTools ?? (() => false);
     this.current = { ...this.current, personalTools: this.personalTools() };
@@ -228,6 +240,15 @@ export class CodexAdapter implements ProviderAdapter {
     this.offScreenIdleMs = Math.min(this.idleMs, options?.offScreenIdleMs ?? OFF_SCREEN_IDLE_MS);
     this.browser = options?.browser ?? null;
     this.launch = options?.launch ?? null;
+    this.policy = options?.policy ?? null;
+  }
+
+  /**
+   * The access Codex is run with: under a grant (0.5.7 B2) 자동 becomes Codex's `untrusted` policy (as 묻기), so every
+   * command that is not a known read-only one and every patch reaches the gateway, where the broker answers by the grant.
+   */
+  private runAccess(session: Session & { access: AccessMode }): AccessMode {
+    return session.access === "auto" && this.policy?.governed(session.id) ? "ask" : session.access;
   }
 
   /**
@@ -259,8 +280,10 @@ export class CodexAdapter implements ProviderAdapter {
    * A thread's config overrides: with the switch off, each MCP server the effective config names (the
    * person's config.toml and the project's) is turned off for the thread, and hooks too. Null: nothing to pass.
    */
-  private async threadConfig(cwd: string): Promise<Record<string, boolean> | null> {
-    if (this.personalTools()) return null;
+  private async threadConfig(cwd: string, sessionId?: string): Promise<Record<string, boolean> | null> {
+    // 0.5.7 B2 (fourth look F3): a thread started or resumed for a conversation under a grant (or unattended) leaves the
+    // person's own MCP servers and hooks off, whatever the setting says.
+    if (this.personalTools() && !(sessionId && this.policy?.concerns(sessionId))) return null;
     const config = await this.rpc?.request<ConfigReadResponse>("config/read", { cwd }).catch(() => null);
     const servers = (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers;
     const names = servers && typeof servers === "object" ? Object.keys(servers).filter((name) => /^[A-Za-z0-9_-]+$/.test(name)) : [];
@@ -583,7 +606,7 @@ export class CodexAdapter implements ProviderAdapter {
   /** The context card and the vault guard of a session (pkm.ts), and the key that says when its turn policy changed. */
   private guardOf(session: Session & { access: AccessMode }, work: Work) {
     const extras = this.launch?.(session, work) ?? { instructions: null, readOnly: false, excludeTmp: false };
-    return { ...extras, key: `${session.access}|${extras.readOnly}|${extras.excludeTmp}` };
+    return { ...extras, access: this.runAccess(session), key: `${this.runAccess(session)}|${extras.readOnly}|${extras.excludeTmp}` };
   }
 
   /** The session's thread, started or resumed in this app-server with the session's access. */
@@ -591,7 +614,7 @@ export class CodexAdapter implements ProviderAdapter {
     let threadId = session.nativeSessionId;
     const guard = this.guardOf(session, work);
     // The thread starts without the temporary-folder exclusion (a mode cannot say it): the first turn passes it.
-    const startKey = `${session.access}|${guard.readOnly}|false`;
+    const startKey = `${guard.access}|${guard.readOnly}|false`;
     if (!threadId) {
       // Developer instructions given at the start stay in the thread's history (also across resumes).
       const browsing = this.browser?.instructions(session) ?? null;
@@ -600,12 +623,12 @@ export class CodexAdapter implements ProviderAdapter {
       const started = await this.threadRequest("thread/start", {
         cwd: work.cwd,
         model: session.model,
-        ...this.policyFor(session.access, guard.readOnly),
+        ...this.policyFor(guard.access, guard.readOnly),
         serviceName: "achmage_workbench",
         // A new session's context card (pkm.ts: its work, the vault rule, its pinned notes) and the agent
         // browser's instructions.
         ...(instructions ? { developerInstructions: instructions } : {}),
-      }, await this.threadConfig(work.cwd));
+      }, await this.threadConfig(work.cwd, session.id));
       threadId = started.thread.id;
       if (extraTools) this.extraToolInstructions.set(threadId, extraTools);
       if (browsing) {
@@ -616,11 +639,12 @@ export class CodexAdapter implements ProviderAdapter {
       this.loaded.add(threadId);
       this.threadAccess.set(threadId, `${startKey}|`);
     } else if (!this.loaded.has(threadId)) {
-      await this.threadRequest("thread/resume", { threadId, cwd: work.cwd, ...this.policyFor(session.access, guard.readOnly), excludeTurns: true }, await this.threadConfig(work.cwd));
+      await this.threadRequest("thread/resume", { threadId, cwd: work.cwd, ...this.policyFor(guard.access, guard.readOnly), excludeTurns: true }, await this.threadConfig(work.cwd, session.id));
       this.loaded.add(threadId);
       this.threadAccess.set(threadId, `${startKey}|`);
     }
     this.threads.set(threadId, session.id);
+    this.sessionCwd.set(session.id, work.cwd);
     this.sessionAccess.set(session.id, session.access);
     return threadId;
   }
@@ -637,7 +661,7 @@ export class CodexAdapter implements ProviderAdapter {
     // the vault guard may make it read-only or keep /tmp out, and the agent browser adds its spool.
     const guard = this.guardOf(session, work);
     const roots = session.plan ? [] : (this.browser?.writableRoots(session) ?? []);
-    const policy = session.plan ? { approvalPolicy: "never" as AskForApproval, sandbox: "read-only" as SandboxMode } : this.policyFor(session.access, guard.readOnly);
+    const policy = session.plan ? { approvalPolicy: "never" as AskForApproval, sandbox: "read-only" as SandboxMode } : this.policyFor(guard.access, guard.readOnly);
     const key = session.plan ? "plan" : `${guard.key}|${roots.join("\n")}`;
     const changed = this.threadAccess.get(threadId) !== key;
     this.threadAccess.set(threadId, key);
@@ -837,7 +861,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.sessionAccess.set(session.id, session.access);
     await this.children.control(session, work, target, command, cwd => {
       const guard = this.guardOf(session, { ...work, cwd });
-      const policy = this.policyFor(session.access, guard.readOnly);
+      const policy = this.policyFor(guard.access, guard.readOnly);
       return { ...policy, sandboxPolicy: sandboxPolicy(policy.sandbox, [], guard.excludeTmp) };
     });
   }
@@ -930,8 +954,31 @@ export class CodexAdapter implements ProviderAdapter {
       this.rpc?.respondError(request.id, `Achmage Workbench does not handle ${request.method}`);
       return;
     }
+    // 0.5.7 B2: the broker answers first when it has something to say (a grant, or nobody there to ask). A form an MCP
+    // server asks to be filled is not a permission: it is declined below as before.
+    const governed = this.policy?.governed(sessionId) ?? false;
+    if (this.policy && (request.method !== "mcpServer/elicitation/request" || isToolApproval(request.params as McpServerElicitationRequestParams)) && this.policy.concerns(sessionId)) {
+      const asked = codexRequest(request.method, request.params, this.sessionCwd.get(sessionId) ?? "/", {
+        fileChanges: (itemId) => this.fileChanges.get(itemId) ?? null,
+        mcpTool: (threadId, server) => { const calls = [...(this.mcpCalls.get(threadId)?.values() ?? [])].filter((call) => call.server === server); return calls.length === 1 ? calls[0]!.tool : null; },
+        askedBefore: (key) => this.askedApprovals.has(key),
+      });
+      if (request.method === "item/commandExecution/requestApproval") {
+        this.askedApprovals.add(codexApprovalKey(request.params));
+        if (this.askedApprovals.size > 2000) this.askedApprovals.delete(this.askedApprovals.values().next().value!);
+      }
+      const decision = this.policy.decide(sessionId, asked);
+      if (decision.decision !== "ask") {
+        const itemId = `approval:${String(request.id)}`;
+        const pending = { rpcId: request.id, method: request.method, params: request.params, sessionId };
+        this.approvals.set(itemId, pending);
+        // Not shown as a card: allowed by the grant runs as its own step; a refusal is the broker's one line.
+        this.respond(itemId, pending, decision.decision === "allow" ? "accept" : "decline", false);
+        return;
+      }
+    }
     // A bare playwright-cli command: the agent browser asks by the session's access itself.
-    if (request.method === "item/commandExecution/requestApproval") {
+    if (!governed && request.method === "item/commandExecution/requestApproval") {
       const command = (request.params as CommandExecutionRequestApprovalParams).command;
       if (command && this.browser?.allowsCommand(sessionId, command)) {
         this.rpc?.respond(request.id, { decision: "accept" });
@@ -966,6 +1013,24 @@ export class CodexAdapter implements ProviderAdapter {
     const isChild = params.threadId ? this.children.approval(params.threadId, item, true) : false;
     this.sink.upsertItem(sessionId, item);
     if (!isChild) this.sink.updateSession(sessionId, { status: "awaitingApproval", activity: "승인 필요" });
+  }
+
+  /** What the broker needs to know of an item before its approval arrives: a patch's paths, a running MCP call's tool. */
+  private noteForPolicy(threadId: string, item: { type: string; id: string }, started: boolean) {
+    if (item.type === "fileChange") {
+      if (started) {
+        this.fileChanges.set(item.id, codexChangePaths(item));
+        if (this.fileChanges.size > 500) this.fileChanges.delete(this.fileChanges.keys().next().value!);
+      } else this.fileChanges.delete(item.id);
+    } else if (item.type === "mcpToolCall") {
+      const calls = this.mcpCalls.get(threadId) ?? new Map<string, { server: string; tool: string }>();
+      const call = item as unknown as { server?: unknown; tool?: unknown };
+      if (started && typeof call.server === "string" && typeof call.tool === "string") calls.set(item.id, { server: call.server, tool: call.tool });
+      else calls.delete(item.id);
+      if (calls.size > 50) calls.delete(calls.keys().next().value!);
+      if (this.mcpCalls.size > 200 && !this.mcpCalls.has(threadId)) this.mcpCalls.delete(this.mcpCalls.keys().next().value!);
+      if (calls.size) this.mcpCalls.set(threadId, calls); else this.mcpCalls.delete(threadId);
+    }
   }
 
   /** Full access answers what was waiting; the next turns run with the new policy (see send). */
@@ -1052,6 +1117,7 @@ export class CodexAdapter implements ProviderAdapter {
       }
       case "item/started": {
         const { item } = params as ItemStartedNotification;
+        if (this.policy) this.noteForPolicy(threadId, item, true);
         if (item.type === "userMessage") this.tookSteer(threadId, item.clientId);
         const mapped = mapThreadItem(item, Date.now(), true);
         if (mapped) {
@@ -1064,6 +1130,7 @@ export class CodexAdapter implements ProviderAdapter {
       }
       case "item/completed": {
         const { item } = params as ItemCompletedNotification;
+        if (this.policy) this.noteForPolicy(threadId, item, false);
         // A picture from the image tool: the gateway saves it into the work folder (imagegen.ts).
         if (item.type === "imageGeneration") {
           this.sink.image?.(sessionId, { id: item.id, status: item.status, result: item.result || null, savedPath: item.savedPath ?? null, revisedPrompt: item.revisedPrompt, failure: item.failure });

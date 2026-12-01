@@ -72,12 +72,15 @@ export function PdfView({
   api,
   artifactId,
   revision,
+  zoom = 1,
   onSelection,
   onEdit,
 }: {
   api: Api;
   artifactId: string;
   revision: number;
+  /** The page size (page-zoom.ts): 1 fits the page to the tab as before (up to 900px); 2 is twice that. */
+  zoom?: number;
   onSelection: (selection: EditorSelection) => void;
   /** 쪽 편집 (돌리기, 삭제 → a new file): absent on a phone joined to the PC, where the PDF is read only. */
   onEdit?: (edit: { rotate?: { pages: number[]; degrees: number }[]; delete?: number[] }) => Promise<void>;
@@ -87,7 +90,8 @@ export function PdfView({
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(760);
+  const [fitted, setFitted] = useState(760);
+  const width = Math.round(fitted * zoom);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,7 +117,7 @@ export function PdfView({
   useEffect(() => {
     const element = stage.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setWidth(Math.min(900, Math.max(320, element.clientWidth - 64))));
+    const observer = new ResizeObserver(() => setFitted(Math.min(900, Math.max(320, element.clientWidth - 64))));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);

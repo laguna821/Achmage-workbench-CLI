@@ -13,22 +13,25 @@ import { tempDir } from "./test-temp.ts";
 
 // The owner, 2026-11-21: "Gemini 는 구독 로그인만으로 하기로 한거 아닌가?" — Gemini in Workbench is subscription login only,
 // through agy's own sign-in (a personal or a company Google account; agy decides). No API-key kind, no Cloud / ADC
-// route, no 전체 접근, never "always allow"; the opt-in and warning apply to every Gemini sign-in.
+// route, never "always allow"; the opt-in and the notice apply to every Gemini sign-in. 0.5.7: 전체 접근 is given (the
+// gateway answers allow once), and the switch for unattended requests is the one other setting.
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 
 describe("Gemini: subscription login only", () => {
-  it("the settings keep only the opt-in; a stored API-key / Enterprise choice from before is dropped", () => {
+  it("the settings keep only the opt-in and the switch; a stored API-key / Enterprise choice from before is dropped", () => {
     const dir = tempDir("wb-gemini-sub-");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "engine-prefs.json"), JSON.stringify({ personalTools: {}, gemini: { loginKind: "apiKey", googleOptIn: true, apiKeyEntry: "old-key" } }));
     const prefs = new EnginePrefs(dir);
-    expect(prefs.gemini()).toEqual({ googleOptIn: true });
-    expect(prefs.setGemini({ loginKind: "enterprise", apiKeyEntry: "x", googleOptIn: false })).toEqual({ googleOptIn: false });
+    expect(prefs.gemini()).toEqual({ googleOptIn: true, unattended: true });
+    expect(prefs.setGemini({ loginKind: "enterprise", apiKeyEntry: "x", googleOptIn: false })).toEqual({ googleOptIn: false, unattended: true });
+    expect(prefs.setGemini({ unattended: false })).toEqual({ googleOptIn: false, unattended: false });
+    expect(new EnginePrefs(dir).gemini()).toEqual({ googleOptIn: false, unattended: false });
   });
 
-  it("the settings route takes the opt-in and nothing else", async () => {
+  it("the settings route takes the opt-in and the switch, nothing else", async () => {
     const dir = tempDir("wb-gemini-sub-route-");
     const manager = new SessionManager(new Store(join(dir, "state.sqlite")), new EventBus(), { hostId: "h", hostLabel: "노트북", managedWorksDir: join(dir, "works") });
     const enginePrefs = new EnginePrefs(dir);
@@ -40,7 +43,12 @@ describe("Gemini: subscription login only", () => {
       method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ loginKind: "apiKey", apiKeyEntry: "x", googleOptIn: true }),
     });
     expect(response.status).toBe(200);
-    expect(enginePrefs.gemini()).toEqual({ googleOptIn: true });
+    expect(enginePrefs.gemini()).toEqual({ googleOptIn: true, unattended: true });
+    const off = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/providers/gemini/settings`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ unattended: false }),
+    });
+    expect(off.status).toBe(200);
+    expect(enginePrefs.gemini()).toEqual({ googleOptIn: true, unattended: false });
   });
 
   it("agy never gets a key, a Cloud project or ADC: every such variable is scrubbed", () => {
@@ -50,8 +58,8 @@ describe("Gemini: subscription login only", () => {
     expect(strippedAgyVars(base, "linux").sort()).toEqual(["AGY_ADC_AUTH", "CLOUDSDK_CONFIG", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"]);
   });
 
-  it("no 전체 접근 and never 'always allow'", () => {
-    expect(effectiveAccess("full")).toBe("auto");
+  it("전체 접근 is kept as chosen (0.5.7), and never 'always allow'", () => {
+    expect(effectiveAccess("full")).toBe("full");
     const onlyAlways = [{ optionId: "aa", name: "Always allow", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
     expect(permissionOption(onlyAlways, "accept")).toBeNull();
     expect(permissionOption(onlyAlways, "decline")).toBe("r1");

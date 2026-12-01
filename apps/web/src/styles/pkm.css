@@ -386,8 +386,8 @@
 .pkm-card-excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: var(--pkm-lines, 2);
+  line-clamp: var(--pkm-lines, 2);
   overflow: hidden;
   font-size: var(--fs-meta);
   line-height: 1.5;
@@ -444,8 +444,9 @@
 
 .pkm-card-thumb {
   flex: 0 0 auto;
-  width: 64px;
-  height: 64px;
+  /* 0.5.7 "크기 › 그림 크기". */
+  width: var(--pkm-thumb, 64px);
+  height: var(--pkm-thumb, 64px);
   border-radius: var(--r-md);
   overflow: hidden;
   background: var(--surface-muted);

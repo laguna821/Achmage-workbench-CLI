@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { ACCESS_LABEL, PROVIDER_LABEL, isOfficeFormat, type Artifact, type Schedule, type Attachment, type AttentionEvent, type ChannelAuditRow, type ChannelKind, type ChannelPairing, type Provider, type RequestOrigin, type SearchPage, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
+import { ACCESS_LABEL, PROVIDER_LABEL, isOfficeFormat, type Artifact, type Schedule, type Attachment, type AttentionEvent, type ChannelAuditRow, type ChannelKind, type ChannelPairing, type Provider, type RequestActor, type RequestOrigin, type SearchPage, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
 import type { EventBus } from "../bus.ts";
 import { HttpError } from "../errors.ts";
 import { MAX_ATTACHMENT, attachmentsDir } from "../attachments.ts";
@@ -19,6 +19,7 @@ import type { ChannelLog } from "./log.ts";
 import { ChannelMenu, MODE_LABEL, noteSentence, planSentence, type MenuAct, type MenuButton, type Screen } from "./menu.ts";
 import { GEMINI_PHONE, PREAMBLE_VERSION, phonePreamble } from "./preamble.ts";
 import { RemoteDesk, type ToolAnswer } from "./remote.ts";
+import { chainRefusal, nextChain } from "../provider-policy.ts";
 import { choiceLabel, clock, cutAt, parseCommand, shapeAnswer, takeChoices } from "./shape.ts";
 import type { Binding, ButtonRow, ChannelStore, OutboxRow } from "./store.ts";
 import { ChannelSendError, type Button, type ChannelAdapter, type ChannelStatus, type ChatRef, type InFile, type Inbound, type Mark, type Out } from "./types.ts";
@@ -209,8 +210,8 @@ const ENTER_LABEL = "이 대화로 들어가기";
 const BACK_LABEL = "리모콘으로 돌아가기";
 
 
-/** The remote may not hand work to a Gemini conversation (study § G rule 6); the person may enter it. */
-export const GEMINI_REMOTE_REFUSED = "Gemini 대화에는 다른 AI가 일을 넘길 수 없습니다. 메뉴 › 대화 바꾸기로 그 대화에 직접 들어가 보내 주세요.";
+/** 0.5.6's line when the remote may not hand work to a Gemini conversation (now only with Gemini's switch off; provider-policy.ts). */
+export { GEMINI_REMOTE_REFUSED } from "../provider-policy.ts";
 export class ChannelCore {
   private readonly store: Store;
   private readonly channels: ChannelStore;
@@ -372,7 +373,7 @@ export class ChannelCore {
       defaultEngine: (binding) => this.defaultEngine(binding.kind, binding.botId),
       installed: (provider) => Boolean(this.manager.snapshot().providers.find((status) => status.provider === provider)?.installed),
       create: (binding, work, provider, title) => { const session = this.createConversation(binding, work, null, provider, title ?? undefined); this.changed(); return session; },
-      send: (binding, session, requestId, text) => this.remoteSend(binding, session, requestId, text),
+      send: (binding, session, requestId, text, remote) => this.remoteSend(binding, session, requestId, text, remote),
       handed: (binding, remote, session, how, text, requestId, waiting) => this.handed(binding, remote, session, how, text, requestId, waiting),
       stop: async (session) => { if (!busy(session)) return "idle"; await this.manager.interrupt(session.id); return "stopped"; },
       requestId: (binding) => `ch:${binding.kind}:${binding.botId}${REMOTE_REQUEST}${randomBytes(9).toString("base64url")}`,
@@ -1266,7 +1267,7 @@ export class ChannelCore {
    * no conversation is made there by itself (see `newConversation`).
    */
   private recentWork(): Work | null {
-    return [...this.manager.view.works.values()].filter((work) => !this.hidden(work) && !work.messengerHome).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0] ?? null;
+    return [...this.manager.view.works.values()].filter((work) => !this.hidden(work) && !work.messengerHome && !work.expertHome).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0] ?? null;
   }
 
   private providerFor(work: Work): Provider {
@@ -1382,15 +1383,23 @@ export class ChannelCore {
    * conversation: the gates a line passes, the chat's ordinary origin (so its answer is owed to the
    * chat), queued by the conversation's own queue while it works. The chat's pointer does not move.
    */
-  private async remoteSend(binding: Binding, session: Session, requestId: string, text: string): Promise<{ delivery: string; waitingFor?: "slot" } | { refused: string; message: string }> {
+  private async remoteSend(binding: Binding, session: Session, requestId: string, text: string, remote: Session): Promise<{ delivery: string; waitingFor?: "slot" } | { refused: string; message: string }> {
     const fresh = this.channels.binding(binding.id);
     if (!fresh || fresh.revokedAt || fresh.lockedAt || fresh.pausedAt) return { refused: "closed", message: "휴대폰 채널이 멈춰 있거나 잠겨 있습니다." };
     if (!this.admitted()) return { refused: "updating", message: "PC가 업데이트를 준비하고 있어 지금은 새 일을 시작하지 않습니다." };
-    // Another AI handing work over, not the person typing: a Gemini conversation takes none (0.5.6).
-    if (this.manager.personOnly(session)) return { refused: "person_only", message: GEMINI_REMOTE_REFUSED };
+    // Another AI handing work over, not the person typing (0.5.7 actors): a relay from the remote's conversation, one
+    // deeper than the request it is working on. Whether the engine takes it: provider-policy.ts (Gemini with its switch
+    // off takes none, with 0.5.6's line).
+    const actor: RequestActor = { kind: "relay", fromSessionId: remote.id };
+    const refused = this.manager.refusal(session, actor, "remote");
+    if (refused) return { refused: "person_only", message: refused };
+    const asked = this.manager.items(remote.id).items.findLast((item): item is Extract<TranscriptItem, { kind: "user" }> => item.kind === "user" && !item.steered);
+    const chain = nextChain(asked ? { requestId: asked.id.replace(/^user:/, ""), actor: asked.actor ?? null, chain: asked.chain ?? null } : null, requestId);
+    const deep = chainRefusal(chain);
+    if (deep) return { refused: "chain_limit", message: deep };
     const origin: RequestOrigin = { channel: fresh.kind, bindingId: fresh.id, context: PREAMBLE_VERSION };
     try {
-      const result = await this.manager.send(session.id, requestId, text, [], null, null, "queue", { origin, activate: false });
+      const result = await this.manager.send(session.id, requestId, text, [], null, null, "queue", { origin, activate: false, actor, chain, actorName: `「${remote.purpose}」` });
       this.audit(fresh, fresh.kind, "request", { sessionId: session.id, requestId, result: result.delivery });
       return { delivery: result.delivery, ...(result.waitingFor ? { waitingFor: result.waitingFor } : {}) };
     } catch (error) {

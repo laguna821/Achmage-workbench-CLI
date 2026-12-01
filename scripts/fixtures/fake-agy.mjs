@@ -5,7 +5,7 @@
 // and agy's public CHANGELOG describe `agy acp`, so Workbench's ACP client can be developed and checked
 // on a machine where the real CLI must never run.
 //
-//   fake-agy --version                 prints "agy <FAKE_AGY_VERSION or 1.5.13>"
+//   fake-agy --version                 prints "agy <FAKE_AGY_VERSION or 1.5.16>"
 //   fake-agy acp --login               a terminal sign-in stand-in: asks for a code on stdin, then marks
 //                                      <FAKE_ENGINE_AUTH_DIR>/agy as signed in (no address, no network)
 //   fake-agy acp [--disable-telemetry] the ACP server
@@ -19,9 +19,10 @@
 //
 // What a prompt says decides what the stand-in does:
 //   "파일" / "고쳐"   edits <cwd>/<name> (the name after "파일:" or notes.md): a tool_call of kind edit, a
-//                     permission request unless the mode is accept-edits, then a diff on completion
+//                     permission request unless the mode is accept-edits (or auto), then a diff on completion
 //   "명령"            a tool_call of kind execute (`ls`), always asking first ("항상만": offering only allow_always)
 //   "읽어"            a tool_call of kind read with a location
+//   "[[agy-cmd <line>]]"  an execute call of that line, asking unless the mode is auto (grant checks; not run)
 //   "계획"            a plan update (three entries)
 //   "길게"            a long answer (about 10 s of chunks) — for 멈춤 (session/cancel)
 //   "실패해"          the prompt fails with a quota error
@@ -39,7 +40,7 @@ import { createInterface } from "node:readline";
 
 // FAKE_AGY_VERSION_FILE (checks): the version is read from there on each start, so a check can make agy "old" and "new" again.
 const versionFile = (() => { try { return process.env.FAKE_AGY_VERSION_FILE ? readFileSync(process.env.FAKE_AGY_VERSION_FILE, "utf8").trim() : ""; } catch { return ""; } })();
-const VERSION = versionFile || process.env.FAKE_AGY_VERSION || "1.5.13";
+const VERSION = versionFile || process.env.FAKE_AGY_VERSION || "1.5.16";
 const args = process.argv.slice(2);
 const log = (entry) => { if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify({ at: Date.now(), pid: process.pid, ...entry })}\n`); };
 const authDir = process.env.FAKE_ENGINE_AUTH_DIR || null;
@@ -93,6 +94,8 @@ function server() {
     { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: session.mode, options: [
       { value: "default", name: "Default", description: "Ask before edits and commands" },
       { value: "accept-edits", name: "Accept edits", description: "Edit files in the workspace without asking" },
+      // FAKE_AGY_AUTO_MODE: an agy that offers an `auto` mode (edits go without asking; commands still ask here).
+      ...(process.env.FAKE_AGY_AUTO_MODE ? [{ value: "auto", name: "Auto", description: "Decide by itself what to ask (stand-in: edits without asking)" }] : []),
       { value: "plan", name: "Plan", description: "Read and plan only" },
     ] },
     { id: "model", name: "Model", category: "model", type: "select", currentValue: session.model, options: [
@@ -137,7 +140,7 @@ function server() {
     const after = `${before}${before && !before.endsWith("\n") ? "\n" : ""}Gemini 대역이 고친 줄입니다.\n`;
     const toolCallId = `edit-${Date.now()}`;
     update(session.id, { sessionUpdate: "tool_call", toolCallId, title: `Edit ${name}`, kind: "edit", status: "pending", locations: [{ path }], rawInput: { Path: path } });
-    if (session.mode !== "accept-edits") {
+    if (session.mode !== "accept-edits" && session.mode !== "auto") {
       const decision = await permission(session, { toolCallId, title: `Edit ${name}`, kind: "edit", locations: [{ path }] });
       if (decision !== "allow") {
         update(session.id, { sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: decision === "cancelled" ? "cancelled" : "The user rejected this edit." } }] });
@@ -254,6 +257,16 @@ function server() {
     if (/읽어|견본/.test(text)) {
       const path = resolve(session.cwd, "README.md");
       update(session.id, { sessionUpdate: "tool_call", toolCallId: `read-${Date.now()}`, title: "Read README.md", kind: "read", status: "completed", locations: [{ path, line: 1 }] });
+    }
+    // Grant checks (0.5.7 B2): "[[agy-cmd <line>]]" (any number): an execute call that asks unless the mode is auto
+    // (not run; the stand-in reports what was decided).
+    for (const [, line] of text.matchAll(/\[\[agy-cmd ([^\]]+)\]\]/g)) {
+      const toolCallId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      update(session.id, { sessionUpdate: "tool_call", toolCallId, title: line, kind: "execute", status: "pending", rawInput: { command: line } });
+      const decision = session.mode === "auto" ? "allow" : await permission(session, { toolCallId, title: line, kind: "execute", rawInput: { command: line } });
+      update(session.id, { sessionUpdate: "tool_call_update", toolCallId, status: decision === "allow" ? "completed" : "failed" });
+      if (decision === "cancelled" || session.cancelled) return finish("cancelled");
+      await say(`명령 ${line}: ${decision === "allow" ? "실행함" : "거절됨"}\n\n`);
     }
     if (/명령/.test(text)) {
       const toolCallId = `exec-${Date.now()}`;

@@ -30,3 +30,25 @@ same source generation and scope; candidate permissions are checked on every sea
 ## Workbench UI adapters
 
 The pinned `plugin/src/ui/{preview,results,similar}.ts` and `plugin/src/keys.ts` are preserved verbatim. `adapter/ui.ts` extracts the bounded preview line classifier/segmenter, result display helpers and key specification helpers; the React palette replaces only Obsidian DOM calls. UTF-16 display mappings additionally preserve Korean NFC/NFD graphemes and emoji. The host `extractCanvas` operation calls the unchanged original Canvas extractor before chunking; it does not implement a competing parser.
+
+## 0.5.7: search as you type, and the relevance style
+
+Two `SearchOptions` fields, both off by default (the Fast Find style is unchanged when they are off):
+
+- `typing` — the last query term is still being typed. A Latin term of two or more letters matches as a
+  beginning (the short-word rule otherwise needs four), and a Hangul term whose last syllable may still
+  change matches the syllables it can become (`cjk::completions`: an open syllable takes any final and the
+  compound vowels; a doubling final its doubles), as alternatives of the term, particles taken off as for
+  any term (검새 → 검색, 탐구학습으 → 탐구학습). A completion is only tried when its last two characters occur
+  in the index (`Index::has_cjk_gram`).
+- `relevance` ("꼼꼼히 찾기") — every term of two or more letters matches as a beginning; Latin terms of five
+  or more letters also match small typos in the body (`matcher::match_body_fuzzy`: frizbee with the title
+  typo rules, over the body words that share the first letter); one BM25-like score over all fields
+  (title 10 > alias 9 > H1 6 > H2 5 > H3 4 > tags/properties 3 > link/path 2 > body 1; body term frequency
+  saturated with length normalisation, k1 1.2, b 0.75; idf per query word) plus the original proximity,
+  frecency and combo parts, times a recency lift (up to +25 %, half after ~2 months); partial (tier 4) hits
+  stay last; up to two further body excerpts per hit (`Hit::excerpts`). Same index, no second index.
+
+The worker announces both in `status.features` (`["typing", "relevance"]`); the request fields are
+`typing: true` and `style: "relevance"`. A gateway sends them only when the feature is announced.
+Tests: `crates/ff10k-core/tests/workbench_057.rs`, `apps/desktop/search-worker/tests/protocol.rs`.

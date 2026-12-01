@@ -33,6 +33,8 @@ import {
   type ExportMarkdownRequest,
   type QueuedMessage,
   type RequestOrigin,
+  type RequestActor,
+  type ActorChain,
   type ImportCandidate,
   type ForkResult,
   type ImportRequest,
@@ -75,7 +77,8 @@ import { GitHubActions } from "./github-actions.ts";
 import { WorkspaceLayouts } from "./layouts.ts";
 import type { Kordoc } from "./kordoc.ts";
 import type { AdapterSink, LoginStart, ProviderAdapter } from "./providers/types.ts";
-import { GEMINI_PERSON_ONLY } from "./providers/gemini.ts";
+import { CHAIN_REPEAT_ALLOWED, CHAIN_REPEAT_LINE, REPEAT_ALLOWED, REPEAT_LINE, repeats, textKey, type Earlier } from "./bots/limit-rules.ts";
+import { chainRefusal, nextChain, providerRefusal, takesOnlyPeople, type PolicySurface, type ProviderPolicySettings } from "./provider-policy.ts";
 import type { Store } from "./store.ts";
 import { adaptTitle, titleFor } from "./titles.ts";
 import { blankDesign, copyDesignAssets, designProblem, designStem, type DesignPreset } from "./design.ts";
@@ -101,8 +104,10 @@ const LOCAL_MIME: Record<string, string> = { ".txt": "text/plain", ".md": "text/
 import { imagesNamed, keepImage, withImages } from "./tool-images.ts";
 import { captureMessageMedia } from "./media-references.ts";
 import { AgentProfiles } from "./agent-profiles.ts";
-import type { RunSettings } from "@workbench/contracts";
+import type { RunSettings, UsageWindow } from "@workbench/contracts";
 import { MESSENGER_HOME_TITLE, messengerHomeLocked, type ChannelKind } from "@workbench/contracts";
+import { GRANT_NO_FULL } from "./bots/grant-text.ts";
+import { EXPERT_DESK_ONLY, EXPERT_HOME_RENAME, EXPERT_NO_FULL, EXPERT_OWNS_PROFILE, expertHomeLocked } from "./bots/expert-text.ts";
 import { ImageGen } from "./imagegen.ts";
 import { SessionLinks } from "./links.ts";
 import { Schedules } from "./schedules.ts";
@@ -111,7 +116,7 @@ import type { AgentBrowser } from "./browse.ts";
 import { handoffError, heldNotice, provenanceOf, restartTurnEnd, stampTurnEnd } from "./recovery.ts";
 import { Finder, type SearchOptions } from "./search.ts";
 import { EngineInstaller } from "./engine-install.ts";
-import { ResourceManager, type ResourceOptions } from "./resources/manager.ts";
+import { ResourceManager, isBackground, type ResourceOptions } from "./resources/manager.ts";
 import { ItemBatch, mayWait } from "./item-batch.ts";
 
 export { HttpError };
@@ -213,6 +218,37 @@ export type SendOptions = {
   origin?: RequestOrigin;
   /** Typed by the person at this PC's composer (a request from the paired chat is theirs too): a draft while it waits (R6). */
   draft?: boolean;
+  /**
+   * Who sent it (0.5.7, contracts actors.ts), written by the gateway's own callers only — never from an HTTP body, a
+   * tool's arguments or text. Absent: a person at this PC, or (`origin`) the paired chat. Kept on the request record,
+   * on the request while it waits, and on its user item, with its `chain` and the sender's name (`actorName`).
+   */
+  actor?: RequestActor;
+  chain?: ActorChain;
+  actorName?: string;
+  /** The words are the person's own though another conversation carries them (보내기 from the PC): the provider policy judges a person's request. */
+  personTyped?: boolean;
+};
+
+/** The sender written on a request: the caller's, else the paired chat of its origin; null for a person at this PC. */
+export function stampedActor(options: Pick<SendOptions, "actor" | "origin">): RequestActor | null {
+  if (options.actor) return options.actor.kind === "person" ? null : options.actor;
+  return options.origin ? { kind: "messenger", bindingId: options.origin.bindingId } : null;
+}
+
+/**
+ * Who the provider policy judges: the person when the words are theirs (`personTyped`); the sender written on it; and
+ * for a request of an earlier build that carries only 0.5.6's marks (`relay` / `automated`), a sender that is not a person.
+ */
+function policyActor(options: SendOptions): RequestActor | null {
+  if (options.personTyped) return null;
+  return stampedActor(options) ?? (options.relay || options.automated ? { kind: "api" } : null);
+}
+
+/** The sender's fields as they go on a queued entry or a user item. */
+const actorFields = (options: SendOptions) => {
+  const actor = stampedActor(options);
+  return { ...(actor ? { actor } : {}), ...(options.chain ? { chain: options.chain } : {}), ...(options.actorName ? { actorName: options.actorName } : {}) };
 };
 
 type PendingCreate = CreationRecord<CreateTarget>;
@@ -415,6 +451,21 @@ export class SessionManager {
   channelDefer: ((origin: RequestOrigin) => boolean) | null = null;
   /** Set by the messenger channel: why a schedule of that chat may not be turned on (locked, disconnected), or null. */
   channelEnable: ((origin: RequestOrigin) => string | null) | null = null;
+  /**
+   * 0.5.7 experts (bots/experts.ts sets these): the run settings of an expert's conversation (its role note and
+   * memory, fixed at admission), why a request to it is not admitted now (retired), and which expert owns a role.
+   */
+  expertSettings: ((session: Session, access: AccessMode) => RunSettings) | null = null;
+  expertGate: ((session: Session) => string | null) | null = null;
+  profileOwner: ((profileId: string) => string | null) | null = null;
+  /**
+   * 0.5.7 C3 (bots/missions.ts sets it): standing missions — a mission schedule's precheck and wake, why one may not be
+   * turned on or a mission's request may not go now, the expert's name on its requests, the experts the remote asks.
+   */
+  missions: import("./bots/missions.ts").MissionHooks | null = null;
+  /** 0.5.7 B2 (bots/grant-broker.ts sets it): the conversation works under a grant — never 전체 접근 (the engine would not ask). */
+  grantGate: ((sessionId: string) => boolean) | null = null;
+
   /** Hides stored credential values in what conversations keep and show (credentials/scrubber.ts). */
   scrubber: import("./credentials/scrubber.ts").TranscriptScrubber | null = null;
   /**
@@ -616,6 +667,7 @@ export class SessionManager {
         }
       },
       proposals: () => this.documents.listProposals(),
+      documentText: (id) => this.documents.searchTextNow(id),
       items: (id) => this.loadItems(id),
       hidden: (workId, sessionId) => this.hidden(workId, sessionId ?? null),
     });
@@ -676,7 +728,7 @@ export class SessionManager {
       session: (id) => this.sessions.get(id),
       work: (id) => this.works.get(id),
       items: (id) => this.loadItems(id),
-      send: (id, requestId, text, relay) => this.send(id, requestId, text, [], null, null, "auto", { relay }),
+      send: (id, requestId, text, relay, by) => this.send(id, requestId, text, [], null, null, "auto", { relay, ...by }),
       interrupt: (id) => this.interrupt(id),
       note: (id, item) => this.sink.upsertItem(id, item),
       usage: (provider) => this.adapters.get(provider)?.status().usage ?? [],
@@ -690,10 +742,16 @@ export class SessionManager {
       getMeta: (key) => store.getMeta(key),
       setMeta: (key, value) => store.setMeta(key, value),
       sessionExists: (id) => this.sessions.has(id),
-      refuse: (id) => this.personOnly(this.sessions.get(id)),
+      refuse: (id) => this.refusal(this.sessions.get(id), { kind: "schedule", scheduleId: "new" }),
       transaction: run => store.transaction(run),
       receipt: commandId => this.tasks.receipt(commandId),
+      precheck: (schedule) => (schedule.mission && this.missions ? this.missions.precheck(schedule) : Promise.resolve(null)),
       send: async (schedule, requestId) => {
+        // A standing mission's schedule wakes the mission (its request, its conversation, actor `expert`; bots/missions.ts).
+        if (schedule.mission) {
+          if (!this.missions) throw new HttpError(409, "mission_off", "상시 임무를 깨울 수 없습니다.");
+          return this.missions.wake(schedule, requestId);
+        }
         let target = this.requireSession(schedule.sessionId);
         if (target.archivedAt) throw new HttpError(409, "archived", "보관한 대화에는 예약 요청을 보내지 않습니다.");
         // Made from a messenger chat: it runs only when the channel says that chat is open now. With
@@ -703,15 +761,15 @@ export class SessionManager {
         if (schedule.policy?.mode === "new_run") target = this.createSession(target.workId, { provider: target.provider, workspaceId: target.workspaceId,
           purpose: `${target.purpose} · 예약`, model: target.model, effort: target.effort, access: target.access, profileId: target.profileId }, false);
         // Waits for a running turn ("끝나면 보내기"); the screen stays where the user is.
-        return this.tasks.submit({ commandId: requestId, hostId: target.hostId, workspaceId: target.workspaceId!, sessionId: target.id, text: schedule.text, mode: "queue" }, "schedule", schedule.origin);
+        return this.tasks.submit({ commandId: requestId, hostId: target.hostId, workspaceId: target.workspaceId!, sessionId: target.id, text: schedule.text, mode: "queue" }, "schedule", schedule.origin, { kind: "schedule", scheduleId: schedule.id });
       },
       changed: (schedules) => this.bus.publish({ type: "schedules.changed", schedules }),
       defer: (schedule) => Boolean(schedule.origin && this.channelDefer?.(schedule.origin)),
-      mayEnable: (schedule) => (schedule.origin ? this.channelEnable?.(schedule.origin) ?? null : null),
+      mayEnable: (schedule) => (schedule.origin ? this.channelEnable?.(schedule.origin) ?? null : null) ?? this.expertGateOf(schedule.sessionId) ?? (schedule.mission ? this.missions?.mayEnable(schedule) ?? null : null),
     });
     this.profiles = new AgentProfiles(store);
     this.tasks = new TaskService(store, bus, {
-      submit: (input, source, origin) => this.send(input.sessionId, input.commandId, input.text, [], null, null, input.mode ?? "auto", { profileId: input.profileId, activate: false, scheduled: source === "schedule", automated: true, ...(origin ? { origin } : {}) }),
+      submit: (input, source, origin, actor) => this.send(input.sessionId, input.commandId, input.text, [], null, null, input.mode ?? "auto", { profileId: input.profileId, activate: false, scheduled: source === "schedule", automated: true, actor, ...(actor?.kind === "expert" && this.missions?.name(actor.expertId) ? { actorName: this.missions.name(actor.expertId)! } : {}), ...(origin ? { origin } : {}) }),
       sessions: () => [...this.sessions.values()], items: id => this.loadItems(id),
       canSteer: session => Boolean(this.adapters.get(session.provider)?.steer),
       nativeTasks: session => this.adapters.get(session.provider)?.nativeTasks?.(session) ?? [],
@@ -727,7 +785,7 @@ export class SessionManager {
         if (!adapter?.nativeTaskHistory) throw new HttpError(409, "native_history_unavailable", "이 공급자는 하위 작업 기록을 지원하지 않습니다.");
         return adapter.nativeTaskHistory(session, this.engineWork(session, this.requireWork(session.workId)), target);
       },
-      refuse: session => this.personOnly(session),
+      refuse: (session, actor) => this.refusal(session, actor),
       stop: id => this.interrupt(id), approve: (id, itemId, decision) => this.answerApproval(id, itemId, decision),
       cancelQueue: (id, queuedId) => this.cancelQueued(id, queuedId), sendQueue: (id, queuedId) => this.sendQueued(id, queuedId),
     });
@@ -904,6 +962,9 @@ export class SessionManager {
       ...(entry.item?.runSettings ? { runSettings: entry.item.runSettings } : {}),
       ...(entry.attachments.length ? { attachments: entry.attachments } : {}),
       ...(entry.item?.origin ? { origin: entry.item.origin } : {}),
+      ...(entry.item?.actor ? { actor: entry.item.actor } : {}),
+      ...(entry.item?.chain ? { chain: entry.item.chain } : {}),
+      ...(entry.item?.actorName ? { actorName: entry.item.actorName } : {}),
       ...(entry.draft ? { draft: true } : {}),
     }));
     this.saveSession({ ...this.requireSession(sessionId), queued: [...again, ...this.requireSession(sessionId).queued] });
@@ -1046,8 +1107,10 @@ export class SessionManager {
    * written to the conversation (`sendPrepared` takes it out at that moment): a failure before then
    * leaves it waiting as it was, and after it the request is in the conversation, never in both.
    */
+  // An automated request (a schedule, a hub event, the API, a project team's step) never brings its conversation to the
+  // screen — sent at once it does not (tasks.submit), and waiting first does not change that (0.5.7 B5, AC-19).
   private sendWaiting(sessionId: string, entry: QueuedMessage): Promise<SendResult> {
-    return this.send(sessionId, entry.id, entry.text, entry.refs, null, entry.create, entry.plan ? "queue" : "steer", { attachments: entry.attachments ?? [], plan: entry.plan === true, notes: entry.notes ?? [], runSettings: entry.runSettings, waiting: true, ...(entry.origin ? { origin: entry.origin } : {}), ...(entry.automated ? { automated: true } : {}) });
+    return this.send(sessionId, entry.id, entry.text, entry.refs, null, entry.create, entry.plan ? "queue" : "steer", { attachments: entry.attachments ?? [], plan: entry.plan === true, notes: entry.notes ?? [], runSettings: entry.runSettings, waiting: true, ...(entry.origin ? { origin: entry.origin } : {}), ...(entry.automated ? { automated: true, activate: false } : {}), ...(entry.actor ? { actor: entry.actor } : {}), ...(entry.chain ? { chain: entry.chain } : {}), ...(entry.actorName ? { actorName: entry.actorName } : {}) });
   }
 
   /** The turn ended normally: the oldest request not kept back becomes the next turn. */
@@ -1180,6 +1243,10 @@ export class SessionManager {
       ...(this.options.browse ? { browser: this.options.browse.status() } : {}),
       schedules: this.shownSchedules(this.schedules.all()),
       resources: this.resources.state(),
+      ...(this.teamsView ? { teams: this.teamsView() } : {}),
+      ...(this.runsView ? { runs: this.runsView() } : {}),
+      ...(this.casesView ? { cases: this.casesView() } : {}),
+      ...(this.offersView ? { offers: this.offersView() } : {}),
     };
   }
 
@@ -1438,11 +1505,20 @@ export class SessionManager {
     return false;
   }
 
-  createWork(request: CreateWorkRequest): Work {
+  /**
+   * `fixedId` (0.5.7 B3, provisioning only — never from an HTTP body): the id decided and recorded before the work is
+   * made, so a repeated or resumed creation makes this one work and never another; the work with that id when it exists.
+   */
+  createWork(request: CreateWorkRequest, fixedId?: string): Work {
+    if (fixedId !== undefined) {
+      if (!/^[A-Za-z0-9-]{8,80}$/.test(fixedId)) throw new HttpError(400, "work_id", "정해 둔 작업 id가 올바르지 않습니다.");
+      const existing = this.works.get(fixedId);
+      if (existing) return existing;
+    }
     const title = request.title.trim() || "새 작업";
     const folderId = request.folderId ?? null;
     if (folderId && !this.folders.has(folderId)) throw new HttpError(404, "folder_not_found", "폴더가 없습니다.");
-    const id = randomUUID();
+    const id = fixedId ?? randomUUID();
     let cwd = request.cwd?.trim() || null;
     const cwdManaged = !cwd;
     if (!cwd) {
@@ -1520,8 +1596,46 @@ export class SessionManager {
     }
   }
 
+  /** An expert's own place (`Work.expertHome`, 0.5.7): made with the expert in its folder's desk (bots/experts.ts). */
+  ensureExpertHome(expertId: string, title: string, cwd: string): Work {
+    const found = [...this.works.values()].find((work) => work.expertHome?.expertId === expertId);
+    if (found) return found;
+    const work = this.createWork({ title, titleSource: "user", cwd });
+    this.saveWork({ ...work, expertHome: { expertId } });
+    return this.requireWork(work.id);
+  }
+
+  /**
+   * (0.5.7 C4) The managed place where 「전문가 만들기」 conversations live (`Work.creatorHome`): not a project of the
+   * person's (the list column shows its conversations under 전문가, never as a project row); made when first needed in
+   * the default place for new projects, as 「새 프로젝트」 would; an archived one is left and a new one made.
+   */
+  ensureCreatorHome(): Work {
+    const found = [...this.works.values()].filter((work) => work.creatorHome && !work.archivedAt).sort((a, b) => a.createdAt - b.createdAt)[0];
+    if (found) return found;
+    const work = this.createWork({ title: "전문가 만들기", titleSource: "user" });
+    this.saveWork({ ...work, creatorHome: { kind: "expert" } });
+    return this.requireWork(work.id);
+  }
+
+  /** The expert was renamed: its place follows (the only way an expert's place is renamed). */
+  renameExpertHome(workId: string, title: string): Work {
+    const work = this.requireWork(workId);
+    if (!work.expertHome) throw new HttpError(409, "not_expert_home", "전문가의 자리가 아닙니다.");
+    this.saveWork({ ...work, title: title.slice(0, 80), titleSource: "user" });
+    return this.requireWork(workId);
+  }
+
+  private expertGateOf(sessionId: string): string | null {
+    const session = this.sessions.get(sessionId);
+    return session && this.expertGate ? this.expertGate(session) : null;
+  }
+
   updateWork(workId: string, patch: UpdateWorkRequest): Work {
     const work = this.requireWork(workId);
+    // An expert's place stays where it is and is renamed with the expert; it closes only by retiring the expert.
+    if (work.expertHome && (patch.archived === true || (patch.folderId !== undefined && (patch.folderId ?? null) !== work.folderId))) throw new HttpError(409, "expert_home", expertHomeLocked(work.title));
+    if (work.expertHome && patch.title !== undefined && patch.title.trim() !== work.title) throw new HttpError(409, "expert_home", EXPERT_HOME_RENAME);
     // A home is renamed as a project is; its place (no folder, not archived) is kept while its messenger is registered.
     if (work.messengerHome?.registered && (patch.archived === true || (patch.folderId !== undefined && (patch.folderId ?? null) !== work.folderId))) {
       throw new HttpError(409, "messenger_home", messengerHomeLocked(work.messengerHome.kind, work.title));
@@ -1562,6 +1676,7 @@ export class SessionManager {
   deleteWork(workId: string) {
     const work = this.requireWork(workId);
     if (work.messengerHome?.registered) throw new HttpError(409, "messenger_home", messengerHomeLocked(work.messengerHome.kind, work.title));
+    if (work.expertHome) throw new HttpError(409, "expert_home", expertHomeLocked(work.title));
     for (const workspace of this.workspaces.list().filter(space => space.workId === workId)) this.assertWorkspaceIdle(workspace);
     const sessions = [...this.sessions.values()].filter(session => session.workId === workId), ids = new Set(sessions.map(session => session.id));
     if (sessions.some(session => this.office.busy(session.id)) || this.links.list().some(link => link.state !== "ended" && link.participants.some(id => ids.has(id)))) throw new HttpError(409, "project_busy", "프로젝트의 AI 작업·세션 연결을 마치거나 멈춘 뒤 삭제해 주세요.");
@@ -1826,6 +1941,9 @@ export class SessionManager {
     }
     const now = Date.now();
     if (request.profileId) this.profiles.get(request.profileId, request.provider);
+    // Every conversation in an expert's place is that expert's (the desk, a schedule's new run, a fork): never 전체 접근.
+    const expertHome = work.expertHome;
+    if (expertHome && request.access === "full") throw new HttpError(409, "expert_access", EXPERT_NO_FULL);
     const count = [...this.sessions.values()].filter((session) => session.workId === workId).length;
     const session: Session = {
       id: randomUUID(),
@@ -1856,6 +1974,7 @@ export class SessionManager {
       access: isAccessMode(request.access) ? request.access : null,
       context: null,
       ...(request.browser === true ? { browser: true } : {}),
+      ...(expertHome ? { expert: { expertId: expertHome.expertId } } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -2019,6 +2138,7 @@ export class SessionManager {
     const session = this.requireSession(sessionId);
     const work = this.requireWork(session.workId);
     if (session.documentAgent || session.pageAgent) throw new HttpError(409, "session_folder_agent", "문서 AI와 웹 AI는 문서·웹 탭의 작업 폴더에서 일합니다.");
+    if (session.expert) throw new HttpError(409, "expert_desk", EXPERT_DESK_ONLY);
     const workspace = this.workspaces.requireActive(this.workspaces.create(work, { cwd }).id, work.id);
     if (workspace.id === session.workspaceId) return { session, moved: true };
     const engineAlive = this.adapters.get(session.provider)?.engineProcesses?.().some((entry) => entry.sessionIds.includes(session.id)) ?? false;
@@ -2052,7 +2172,24 @@ export class SessionManager {
 
   /** The access a session runs with (its own, else the one last picked for its engine, else the engine's). */
   accessOf(session: Session): AccessMode {
-    return accessFor(session.provider, session.access, this.prefs(), this.adapters.get(session.provider)?.status().configuredAccess);
+    const access = accessFor(session.provider, session.access, this.prefs(), this.adapters.get(session.provider)?.status().configuredAccess);
+    // An expert's conversation goes no further than 자동, whatever was picked last for its engine; nor does one under a
+    // grant (0.5.7 B2): in 전체 접근 Claude and Codex ask nothing, so nothing would reach the broker.
+    return access === "full" && (session.expert || this.grantGate?.(session.id)) ? "auto" : access;
+  }
+
+  /**
+   * What the approval broker reads of a conversation (0.5.7 B2): its engine, work and the folder the engine works in,
+   * and the request its running turn answers with that request's sender as the gateway recorded it.
+   */
+  grantView(sessionId: string): { provider: Session["provider"]; workId: string; cwd: string; requestId: string | null; actor: RequestActor | null } | null {
+    const session = this.sessions.get(sessionId);
+    const work = session ? this.works.get(session.workId) : undefined;
+    if (!session || !work) return null;
+    let cwd = work.cwd;
+    try { cwd = this.engineWork(session, work).cwd; } catch { /* a removed workspace: the work folder */ }
+    const requestId = this.turnRequest.get(sessionId) ?? null;
+    return { provider: session.provider, workId: session.workId, cwd, requestId, actor: requestId ? this.store.requestSender(requestId).actor ?? null : null };
   }
 
   /**
@@ -2097,6 +2234,8 @@ export class SessionManager {
     if (patch.effort !== undefined) next.effort = patch.effort || null;
     if (patch.access !== undefined) {
       if (patch.access !== null && !isAccessMode(patch.access)) throw new HttpError(400, "invalid_access", "알 수 없는 권한입니다.");
+      if (patch.access === "full" && session.expert) throw new HttpError(409, "expert_access", EXPERT_NO_FULL);
+      if (patch.access === "full" && this.grantGate?.(sessionId)) throw new HttpError(409, "grant_access", GRANT_NO_FULL);
       next.access = patch.access;
     }
     // The engine is told from its next turn (browse.ts and the adapters).
@@ -2251,6 +2390,49 @@ export class SessionManager {
     return this.sendGate.run(sessionId, requestId, identity, (release) => this.sendPrepared(sessionId, requestId, text, refs, from, create, mode, options, release));
   }
 
+  /** 0.5.7 F1: per chain root, how often each request text was handed over (bounded; a restart forgets, the depth limit still holds). */
+  private readonly chainTexts = new Map<string, Map<string, number>>();
+
+  /**
+   * 0.5.7 F1 — the repeat guard (bots/limit-rules.ts). For a sender that is not a person and has no guard of its own
+   * (a hand-over between conversations, an outside event, the automation API, an expert asked by name — NOT a schedule,
+   * which the person set to repeat, nor a team step or a mission wake, which run-service.ts / missions.ts guard):
+   *  - the same text already came REPEAT_ALLOWED times into this conversation within REPEAT_WINDOW_MS → refused;
+   *  - inside one chain (same root) the same text was handed over CHAIN_REPEAT_ALLOWED times → refused (a ping-pong
+   *    below the depth limit).
+   * The sender's conversation is told once (one line, updated, not repeated).
+   */
+  private repeatRefusal(session: Session, text: string, options: SendOptions): string | null {
+    const actor = options.personTyped ? null : stampedActor(options);
+    if (!actor || actor.kind === "messenger" || actor.kind === "schedule" || actor.kind === "team" || (actor.kind === "expert" && actor.missionId)) return null;
+    const now = Date.now();
+    const isPerson = (sender: RequestActor | undefined) => !sender || sender.kind === "person" || sender.kind === "messenger";
+    const earlier: Earlier[] = [
+      ...this.loadItems(session.id).flatMap((item) => item.kind === "user" ? [{ text: item.text, at: item.at, person: isPerson(item.actor) }] : []),
+      ...session.queued.map((entry) => ({ text: entry.text, at: entry.at, person: isPerson(entry.actor) })),
+    ];
+    let line: string | null = repeats(earlier, text, now) >= REPEAT_ALLOWED ? REPEAT_LINE : null;
+    const root = options.chain?.rootId;
+    if (!line && root) {
+      const key = textKey(text);
+      const counts = this.chainTexts.get(root) ?? new Map<string, number>();
+      if ((counts.get(key) ?? 0) >= CHAIN_REPEAT_ALLOWED) line = CHAIN_REPEAT_LINE;
+      else {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        this.chainTexts.delete(root);
+        this.chainTexts.set(root, counts);
+        while (this.chainTexts.size > 500) this.chainTexts.delete(this.chainTexts.keys().next().value!);
+      }
+    }
+    if (line && actor.kind === "relay" && this.sessions.has(actor.fromSessionId)) {
+      this.sink.upsertItem(actor.fromSessionId, { kind: "notice", id: `repeat:${session.id}:${textKey(text)}`, level: "info", text: `${line} (받는 대화: ${session.purpose})`, at: now });
+    }
+    return line;
+  }
+
+  /** The plan windows an engine last reported (the 5-hour usage; 0.5.7 F1 reads it as 세션 잇기 does). */
+  engineUsage(provider: Provider): UsageWindow[] { return this.adapters.get(provider)?.status().usage ?? []; }
+
   private sameRunSettings(sessionId: string, next: RunSettings): boolean {
     const active = this.loadItems(sessionId).findLast(item => item.kind === "user");
     const previous = active?.kind === "user" ? active.runSettings : null;
@@ -2260,6 +2442,8 @@ export class SessionManager {
   }
 
   removeAgentProfile(id: string, expectedRevision: number) {
+    const owner = this.profileOwner?.(id);
+    if (owner) throw new HttpError(409, "profile_expert", EXPERT_OWNS_PROFILE(owner));
     const result = this.profiles.remove(id, expectedRevision);
     for (const session of this.sessions.values()) if (session.profileId === id) this.saveSession({ ...session, profileId: null });
     return result;
@@ -2274,13 +2458,26 @@ export class SessionManager {
     // An archived conversation is read-only (it is shown from 보관함 and the right sidebar's 연결):
     // nothing is sent or queued until it is brought back.
     if (session.archivedAt) throw archivedRefusal();
+    const expertClosed = this.expertGate?.(session) ?? null;
+    if (expertClosed) throw new HttpError(409, "expert_retired", expertClosed);
+    // A mission's request (also one that waited in the queue): not while the mission or its expert is off.
+    const missionClosed = options.actor?.kind === "expert" && options.actor.missionId ? this.missions?.gate(options.actor) ?? null : null;
+    if (missionClosed) throw new HttpError(409, "mission_off", missionClosed);
+    const released = (options.relay || options.automated) && session.teamMember ? this.releasedMember?.(session) ?? null : null;
+    if (released) throw new HttpError(409, "member_released", released);
     const attachments = options.attachments ?? [];
     const plan = options.plan === true;
     const relay = options.relay ?? null;
-    // Another conversation handing work over ("세션 잇기") is not a person typing, nor is a request a schedule, the
-    // automation API or a hub event left waiting (checked again here: the sign-in may have changed since it arrived).
-    const personOnly = relay || options.automated ? this.personOnly(session) : null;
-    if (personOnly) throw new HttpError(409, "person_only", personOnly);
+    // Whether this engine takes a request from this sender (provider-policy.ts), checked again here for a request that
+    // waited: the setting may have changed since it arrived. And a hand-over too deep in a chain goes no further.
+    const refused = this.refusal(session, policyActor(options));
+    if (refused) throw new HttpError(409, "person_only", refused);
+    const deep = chainRefusal(options.chain);
+    if (deep) throw new HttpError(409, "chain_limit", deep);
+    // 0.5.7 F1: the same request again and again from something that is not a person (a rule on the text, no model).
+    const looped = options.waiting === true ? null : this.repeatRefusal(session, text, options);
+    if (looped) throw new HttpError(409, "repeat_limit", looped);
+    const sender = actorFields(options);
     const notes = options.notes ?? [];
     const origin = options.origin ?? null;
     const draft = options.draft === true || Boolean(origin);
@@ -2332,7 +2529,8 @@ export class SessionManager {
         return { duplicate: true, delivery: "queued" };
       }
     }
-    const settings = options.runSettings ?? this.profiles.resolve(session, this.accessOf(session), options.profileId === undefined ? session.profileId : options.profileId);
+    const settings = options.runSettings ?? (session.expert && this.expertSettings ? this.expertSettings(session, this.accessOf(session))
+      : this.profiles.resolve(session, this.accessOf(session), options.profileId === undefined ? session.profileId : options.profileId));
     // A request from the phone is told so, also when it waited in the queue first (its origin went with it).
     const channelText = origin ? (this.channelHook?.(origin, { session, settings }) ?? null) : null;
     const channelContext = channelText ? `${channelText}\n\n` : "";
@@ -2371,7 +2569,7 @@ export class SessionManager {
         this.steering.set(sessionId, steering.set(requestId, entry));
         const steered = await adapter.steer!(session, this.engineWork(session, work), steerText, requestId, files).catch(() => false);
         if (steered) {
-          if (!seen) this.store.saveRequest(requestId, sessionId, fingerprint, origin);
+          if (!seen) this.store.saveRequest(requestId, sessionId, fingerprint, origin, sender);
           entry.item = {
             kind: "user",
             id: `user:${requestId}`,
@@ -2383,6 +2581,7 @@ export class SessionManager {
             ...(attachments.length ? { attachments } : {}),
             ...(read?.refs.length ? { notes: read.refs } : {}),
             ...(origin ? { origin } : {}),
+            ...sender,
           };
           this.sink.upsertItem(sessionId, entry.item);
           // The engine has it and the conversation shows it: it waits no longer. An edit made while
@@ -2418,6 +2617,7 @@ export class SessionManager {
           ...(origin ? { origin } : {}),
           ...(draft ? { draft: true } : {}),
           ...(options.automated ? { automated: true } : {}),
+          ...sender,
         };
         this.saveSession({ ...current, queued: [...current.queued, later] });
         return { duplicate: false, delivery: "queued" };
@@ -2434,7 +2634,7 @@ export class SessionManager {
       // A conversation's own waiting requests stay ahead of a new one.
       const behind = !waiting && !forced && fresh.queued.some((item) => item.slot && !item.held);
       const asked = waiting ? fresh.queued.find((item) => item.id === requestId)?.at : undefined;
-      if (behind || !this.resources.admit(sessionId, requestId, { forced, ...(asked ? { at: asked } : {}) })) {
+      if (behind || !this.resources.admit(sessionId, requestId, { forced, ...(asked ? { at: asked } : {}), ...(isBackground(options.actor) ? { background: true } : {}) })) {
         const now = this.requireSession(sessionId);
         if (waiting) {
           if (!stillWaiting()) throw new HttpError(404, "queued_not_found", "보낼 예정인 요청이 없습니다.");
@@ -2449,7 +2649,7 @@ export class SessionManager {
             ...(origin ? { origin } : {}),
             ...(draft ? { draft: true } : {}),
             ...(options.automated ? { automated: true } : {}),
-          ...(options.automated ? { automated: true } : {}),
+            ...sender,
           };
           this.saveSession({ ...now, queued: [...now.queued, later] });
         }
@@ -2488,11 +2688,12 @@ export class SessionManager {
       // What changed in the project since this session's last request (people's edits, other
       // sessions' revisions, the note), before the request; relays and drawings carry their own.
       const change = told ? (this.changeHook?.(session, work, options.omitChanges ?? []) ?? null) : null;
-      const roleText = settings.instructions ? `이 요청에 선택한 역할: ${settings.profileName}\n${settings.instructions}\n\n` : "";
       // Gemini gets the person's request and the context it needs (documents, attachments, notes, the chosen role),
       // not Workbench's status dumps of other conversations or "what changed" (study § H+: agy may notice a foreign
-      // agent's large prompt). The other engines keep theirs.
+      // agent's large prompt). The other engines keep theirs. Its role goes to the adapter (`role` below), which puts it
+      // where agy takes client instructions, or before the request when agy offers no such place (0.5.7 A2).
       const lean = session.provider === "gemini";
+      const roleText = settings.instructions && !lean ? `이 요청에 선택한 역할: ${settings.profileName}\n${settings.instructions}\n\n` : "";
       engineText = channelContext + roleText + (lean ? "" : officeContext.text + browserContext) + (change && !lean ? `${change}\n\n${baseText}` : baseText);
       mustStillGo();
       if (created) this.creations.update(requestId, { state: "sent" });
@@ -2520,6 +2721,7 @@ export class SessionManager {
         ...(relay ? { link: relay.hop } : {}),
         ...(options.scheduled ? { scheduled: true } : {}),
         ...(origin ? { origin } : {}),
+        ...sender,
         ...(waitedMs ? { waitedMs } : {}),
       });
     } catch (error) {
@@ -2542,7 +2744,7 @@ export class SessionManager {
     // is said on it there.
     try {
       if (waiting) leaveQueue();
-      if (!seen) this.store.saveRequest(requestId, sessionId, fingerprint, origin);
+      if (!seen) this.store.saveRequest(requestId, sessionId, fingerprint, origin, sender);
       this.turnStarted.set(sessionId, Date.now());
       this.turnRequest.set(sessionId, requestId);
       if (plan) this.planning.set(sessionId, requestId);
@@ -2556,7 +2758,8 @@ export class SessionManager {
       this.saveWork({ ...work, activeSessionId: options.activate === false || relay || session.pageAgent ? work.activeSessionId : sessionId, updatedAt: Date.now() });
       releasePreparation();
       const current = this.requireSession(sessionId);
-      await this.adapter(session.provider).send({ ...current, model: settings.model, effort: settings.effort, access: settings.access, plan }, this.engineWork(current, work), engineText, requestId, files);
+      const role = session.provider === "gemini" && settings.instructions ? { role: { name: settings.profileName, instructions: settings.instructions } } : {};
+      await this.adapter(session.provider).send({ ...current, model: settings.model, effort: settings.effort, access: settings.access, plan, ...role }, this.engineWork(current, work), engineText, requestId, files);
       officeContext.accept();
       if (told) this.toldHook?.(current);
     } catch (error) {
@@ -3017,19 +3220,25 @@ export class SessionManager {
     };
     this.saveHandoff(handoff);
     this.sink.upsertItem(source.id, { kind: "handoff", id: `handoff:${handoff.id}`, handoffId: handoff.id, at: handoff.createdAt });
+    const label = `${sourceWork.title} · ${source.purpose} (${PROVIDER_LABEL[source.provider]})`;
     try {
       await this.send(
         target.id,
         request.requestId,
         request.text,
         refs,
-        {
-          sessionId: source.id,
-          label: `${sourceWork.title} · ${source.purpose} (${PROVIDER_LABEL[source.provider]})`,
-        },
+        { sessionId: source.id, label },
         null,
         "auto",
-        { attachments: request.attachments ?? [] },
+        {
+          attachments: request.attachments ?? [],
+          // 0.5.7: handed over from the source conversation (one hand-over from the person who posted it). The words are
+          // the person's when posted at the PC (`draft`), so the provider policy judges a person's request (as 0.5.6 did).
+          actor: { kind: "relay", fromSessionId: source.id },
+          chain: nextChain(null, request.requestId),
+          actorName: label,
+          ...(request.draft ? { personTyped: true } : {}),
+        },
       );
     } catch (error) {
       this.saveHandoff({ ...handoff, status: "failed", error: error instanceof Error ? error.message : String(error) });
@@ -3198,19 +3407,25 @@ export class SessionManager {
     return this.engineSetup.decorate(adapter.status());
   }
 
-  /**
-   * Gemini runs only what a person sends (study § G rule 6; subscription login only): schedules, the
-   * automation API, webhook events and hand-overs between conversations are refused with this line.
-   */
-  personOnly(session: Pick<Session, "provider"> | undefined): string | null {
-    return session && this.enginePersonOnly(session.provider) ? GEMINI_PERSON_ONLY : null;
+  /** What the provider policy reads (provider-policy.ts): Gemini's switch, as its adapter reports it. */
+  policySettings(): ProviderPolicySettings {
+    const adapter = this.adapters.get("gemini") as (ProviderAdapter & { personOnly?: () => boolean }) | undefined;
+    return { geminiUnattended: !adapter?.personOnly?.() };
   }
 
-  /** The engine takes only what a person sends (Gemini). */
+  /** Why this conversation takes no request from `actor` (provider-policy.ts; absent = a person here); null: it does. */
+  refusal(session: Pick<Session, "provider"> | undefined, actor: RequestActor | null | undefined, surface: PolicySurface = "request"): string | null {
+    return session ? providerRefusal(session.provider, actor, this.policySettings(), surface) : null;
+  }
+
+  /** Whether this conversation refuses what a person did not send (0.5.6's question): the line, or null. */
+  personOnly(session: Pick<Session, "provider"> | undefined): string | null {
+    return this.refusal(session, { kind: "api" });
+  }
+
+  /** The engine takes only what a person sends under the present settings (Gemini with its switch off). */
   enginePersonOnly(provider: Provider): boolean {
-    if (provider !== "gemini") return false;
-    const adapter = this.adapters.get("gemini") as (ProviderAdapter & { personOnly?: () => boolean }) | undefined;
-    return Boolean(adapter?.personOnly?.());
+    return takesOnlyPeople(provider, this.policySettings());
   }
 
   /**
@@ -3221,7 +3436,7 @@ export class SessionManager {
     const adapter = this.adapters.get("gemini") as (ProviderAdapter & { terminalLaunch?: (action: "install" | "login") => { shell: string; args: string[]; environment: Record<string, string>; label: string } | null }) | undefined;
     const launch = adapter?.terminalLaunch?.(action) ?? null;
     if (!launch) throw new HttpError(409, "gemini_not_found", "먼저 Antigravity CLI를 설치하고 다시 확인을 눌러 주세요.");
-    const usable = (work: Work | undefined) => Boolean(work && !work.archivedAt && !work.messengerHome);
+    const usable = (work: Work | undefined) => Boolean(work && !work.archivedAt && !work.messengerHome && !work.expertHome && !work.creatorHome);
     const work = (workId ? this.works.get(workId) : undefined) ?? [...this.works.values()].filter(usable).sort((a, b) => b.updatedAt - a.updatedAt)[0];
     if (!work || !usable(work)) throw new HttpError(409, "no_project", "터미널을 열 프로젝트가 없습니다. 먼저 프로젝트를 하나 만들어 주세요.");
     const workspaceId = work.defaultWorkspaceId ?? this.workspaces.list().find((entry) => entry.workId === work.id && !entry.archivedAt && !entry.removedAt)?.id;
@@ -3448,6 +3663,38 @@ export class SessionManager {
     this.bus.publish({ type: "session.upserted", session });
     this.options.browse?.sessionChanged(session);
     this.resources?.sessionChanged(session);
+  }
+
+  /** 0.5.7 B1: marks a conversation as a proposal's creator (bots/service.ts), so its tool and lines reach it and the list can tell it apart. */
+  markCreator(sessionId: string, proposalId: string): Session {
+    const session = { ...this.requireSession(sessionId), creator: { proposalId } };
+    this.saveSession(session);
+    return session;
+  }
+
+  /** 0.5.7 B4: marks a conversation as a project team member's (bots/provision-service.ts). */
+  markTeamMember(sessionId: string, teamMember: { teamId: string; memberId: string }, expertId?: string): Session {
+    // 0.5.7 D2: an expert lent to the team — the member's conversation is that expert's too (its role and memory per
+    // request, its two files protected, never 전체 접근), working in the project under the team's grant.
+    const session = { ...this.requireSession(sessionId), teamMember: { teamId: teamMember.teamId, memberId: teamMember.memberId }, ...(expertId ? { expert: { expertId } } : {}) };
+    this.saveSession(session);
+    return session;
+  }
+
+  /** 0.5.7 B4: why a team member's conversation takes no automated or relayed request (its team was disbanded); null: it may. */
+  releasedMember?: (session: Session) => string | null;
+  /** 0.5.7 B4: the project teams the snapshot carries (bots/gateway.ts sets it). */
+  teamsView?: () => import("@workbench/contracts").Team[];
+  /** 0.5.7 B5: the workflow runs the snapshot carries (bots/gateway.ts sets it). */
+  runsView?: () => import("@workbench/contracts").WorkflowRun[];
+  /** 0.5.7 D1: the open cases the snapshot carries (bots/case-wire.ts sets it). */
+  casesView?: () => import("@workbench/contracts").Case[];
+  /** 0.5.7 D2: the messenger switch of the proposals from cases the snapshot carries (bots/offer-wire.ts sets it). */
+  offersView?: () => { messenger: boolean };
+
+  /** 0.5.7 B1 readiness: one engine's status as it is now (installed, signed in); null when there is no adapter for it. */
+  engineStatus(provider: Provider) {
+    return this.adapters.get(provider)?.status() ?? null;
   }
 
   /** The folder a work runs in (images pasted into its documents are kept under it). */

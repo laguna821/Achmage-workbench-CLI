@@ -5,9 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AccessMode, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
-import { GeminiAdapter, GEMINI_CLIENT_NAME, GEMINI_SUSPENDED, type GeminiSettings } from "./gemini.ts";
+import { GeminiAdapter, GEMINI_CLIENT_NAME, GEMINI_SUSPENDED, roleText, type GeminiSettings } from "./gemini.ts";
 import { AGY_RECOMMENDED_VERSION, agyEnv, agyVersionOk, strippedAgyVars } from "./gemini-locate.ts";
-import { suspensionOf, diffText, effectiveAccess, mapToolCall, modeFor, modelsFromConfig, permissionOption } from "./gemini-map.ts";
+import { ALWAYS_DECLINED, VAULT_DECLINED, type AcpToolCall, suspensionOf, diffText, effectiveAccess, mapToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict } from "./gemini-map.ts";
 import type { AdapterSink } from "./types.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -83,18 +83,62 @@ afterEach(async () => {
 });
 
 describe("Gemini ACP client — pure mapping", () => {
-  it("maps access to agy modes and never to a skip-permissions mode", () => {
+  it("maps access to agy modes and never to a skip-permissions mode (0.5.7: 자동 → auto when offered; 전체 → auto, else default)", () => {
     const modes = ["default", "accept-edits", "plan"];
     expect(modeFor("ask", false, modes)).toBe("default");
     expect(modeFor("auto", false, modes)).toBe("accept-edits");
-    expect(modeFor("full", false, modes)).toBe("accept-edits");
+    expect(modeFor("full", false, modes)).toBe("default");
     expect(modeFor("auto", true, modes)).toBe("plan");
+    const withAuto = ["default", "auto", "accept-edits", "plan"];
+    expect(modeFor("ask", false, withAuto)).toBe("default");
+    expect(modeFor("auto", false, withAuto)).toBe("auto");
+    expect(modeFor("full", false, withAuto)).toBe("auto");
+    expect(modeFor("full", true, withAuto)).toBe("plan");
+    // Modes not advertised: the plain fallbacks.
+    expect(modeFor("auto", false, [])).toBe("accept-edits");
+    expect(modeFor("full", false, [])).toBe("default");
   });
-  it("permission mapping: no 전체 접근 for Gemini; accept is allow once", () => {
-    expect(effectiveAccess("full")).toBe("auto");
+  it("permission mapping: 전체 접근 kept (0.5.7); accept is allow once", () => {
+    expect(effectiveAccess("full")).toBe("full");
     const options = [{ optionId: "a1", name: "Allow once", kind: "allow_once" }, { optionId: "a2", name: "Always", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
     expect(permissionOption(options, "accept")).toBe("a1");
     expect(permissionOption(options, "decline")).toBe("r1");
+  });
+  it("permission verdicts (0.5.7): generated table of access × request kind × vault", () => {
+    const vault = join(dir, "vault");
+    mkdirSync(vault, { recursive: true });
+    const cwd = work().cwd;
+    const once = [{ optionId: "a1", name: "Allow once", kind: "allow_once" }, { optionId: "a2", name: "Always", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
+    const onlyAlways = [{ optionId: "a2", name: "Always", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
+    const calls = {
+      editOut: { toolCallId: "e", kind: "edit", locations: [{ path: join(cwd, "a.md") }] },
+      editVault: { toolCallId: "v", kind: "edit", locations: [{ path: join(vault, "n.md") }] },
+      editNoPath: { toolCallId: "n", kind: "edit" },
+      command: { toolCallId: "c", kind: "execute", rawInput: { command: "ls" } },
+      commandVault: { toolCallId: "cv", kind: "execute", rawInput: { command: `rm ${vault}/n.md` } },
+      fetch: { toolCallId: "f", kind: "fetch", title: "https://example.org" },
+    } satisfies Record<string, AcpToolCall>;
+    type Want = "allow" | "ask" | "vault" | "always";
+    const want = (access: AccessMode, call: keyof typeof calls, withVault: boolean, planning: boolean, only: boolean): Want => {
+      if (withVault && call === "editVault") return "vault";
+      if (only) return "always";
+      if (access === "full" && !planning) return withVault && (call === "editNoPath" || call === "commandVault") ? "ask" : "allow";
+      if (withVault && !planning && (access === "auto" || access === "full") && (call === "editOut" || call === "editVault")) return "allow";
+      return "ask";
+    };
+    const rows: string[] = [];
+    for (const access of ["ask", "auto", "full"] as AccessMode[]) for (const call of Object.keys(calls) as (keyof typeof calls)[]) for (const withVault of [false, true]) for (const planning of [false, true]) for (const only of [false, true]) {
+      const verdict = permissionVerdict({ call: calls[call], options: only ? onlyAlways : once, access, planning, vault: withVault, roots: withVault ? [vault] : [], cwd });
+      const got: Want = verdict.answer === "decline" ? (verdict.line === VAULT_DECLINED ? "vault" : verdict.line === ALWAYS_DECLINED ? "always" : "ask") : verdict.answer;
+      const expected = want(access, call, withVault, planning, only);
+      if (got !== expected) rows.push(`${access} ${call} vault=${withVault} plan=${planning} onlyAlways=${only}: ${got} ≠ ${expected}`);
+    }
+    expect(rows).toEqual([]);
+  });
+  it("the role (역할) as Gemini is told it", () => {
+    expect(roleText(null)).toBe("");
+    expect(roleText({ name: "검토", instructions: "  " })).toBe("");
+    expect(roleText({ name: "검토", instructions: "근거를 확인합니다." })).toBe("이 요청에 선택한 역할: 검토\n근거를 확인합니다.");
   });
   it("draws edits as file changes with their diff, reads and commands like the other engines", () => {
     const edit = mapToolCall({ toolCallId: "t", kind: "edit", status: "completed", content: [{ type: "diff", path: "/p/a.md", oldText: "x\n", newText: "x\ny\n" }] }, "/p", 1);
@@ -114,9 +158,10 @@ describe("Gemini ACP client — pure mapping", () => {
       { id: "m2", label: "Two", description: null, efforts: ["low", "high"], defaultEffort: "high", isDefault: true },
     ]);
   });
-  it("1.5.12 or later is recommended (1.5.2 stays the minimum)", () => {
-    expect(agyVersionOk("1.5.11", AGY_RECOMMENDED_VERSION)).toBe(false);
-    expect(agyVersionOk("1.5.12", AGY_RECOMMENDED_VERSION)).toBe(true);
+  it("1.5.16 or later is recommended (1.5.2 stays the minimum)", () => {
+    expect(AGY_RECOMMENDED_VERSION).toBe("1.5.16");
+    expect(agyVersionOk("1.5.15", AGY_RECOMMENDED_VERSION)).toBe(false);
+    expect(agyVersionOk("1.5.16", AGY_RECOMMENDED_VERSION)).toBe(true);
     expect(agyVersionOk("1.5.5")).toBe(true);
   });
   it("version gate ≥ 1.5.2", () => {
@@ -171,11 +216,46 @@ describe("Gemini ACP client — against the stand-in agy", () => {
     expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
   }, 60_000);
 
-  it("전체 is treated as 자동 (accept-edits) and a command still asks", async () => {
+  it("전체 접근 (0.5.7): agy in its default mode, and the gateway answers allow once by itself — no card, no extra line", async () => {
     const adapter = make();
+    await adapter.send(session({ access: "full" }), work(), "명령 실행하고 파일: notes.md 고쳐", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const modes = log().filter((entry) => entry.method === "session/set_config_option" && entry.params?.configId === "mode").map((entry) => entry.params?.value);
+    expect(modes).not.toContain("accept-edits");
+    const answers = log().filter((entry) => entry.event === "permission-answer").map((entry) => entry.answer?.outcome);
+    expect(answers).toEqual([{ outcome: "selected", optionId: "allow-once" }, { outcome: "selected", optionId: "allow-once" }]);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(items.get("s1")!.some((item) => item.kind === "notice")).toBe(false);
+    expect(items.get("s1")!.filter((item) => item.kind === "tool").map((item) => item.kind === "tool" && item.tool)).toEqual(["command", "fileChange"]);
+    expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
+    // Never the flag that would hide the requests from the gateway.
+    expect(log().filter((entry) => entry.event === "start").every((entry) => !entry.argv?.includes("--dangerously-skip-permissions"))).toBe(true);
+  }, 60_000);
+
+  it("전체 접근 with agy's auto mode offered: auto, and what agy still asks is allowed once", async () => {
+    const adapter = make({}, { FAKE_AGY_AUTO_MODE: "1" });
     await adapter.send(session({ access: "full" }), work(), "명령 실행", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const modes = log().filter((entry) => entry.method === "session/set_config_option" && entry.params?.configId === "mode").map((entry) => entry.params?.value);
+    expect(modes).toContain("auto");
+    expect(log().find((entry) => entry.event === "permission-answer")?.answer?.outcome).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+  }, 60_000);
+
+  it("자동 with agy's auto mode offered: auto; a command it asks about is still a card", async () => {
+    const adapter = make({}, { FAKE_AGY_AUTO_MODE: "1" });
+    await adapter.send(session({ access: "auto" }), work(), "명령 실행", "k1");
     expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "approval"))).toBe(true);
-    expect(log().filter((entry) => entry.method === "session/set_config_option").map((entry) => entry.params?.value)).toContain("accept-edits");
+    expect(log().filter((entry) => entry.method === "session/set_config_option").map((entry) => entry.params?.value)).toContain("auto");
+    const card = items.get("s1")!.find((item) => item.kind === "approval")!;
+    await adapter.answerApproval(session(), card.id, "decline");
+    expect(await until(() => ended().length === 1)).toBe(true);
+  }, 60_000);
+
+  it("묻기 still asks about a command with a card (unchanged)", async () => {
+    const adapter = make();
+    await adapter.send(session({ access: "ask" }), work(), "명령 실행", "k1");
+    expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "approval"))).toBe(true);
     const card = items.get("s1")!.find((item) => item.kind === "approval")!;
     await adapter.answerApproval(session(), card.id, "decline");
     expect(await until(() => ended().length === 1)).toBe(true);
@@ -303,6 +383,31 @@ describe("Gemini: what a prompt carries (only the person's request and minimal c
     expect(log().find((entry) => entry.event === "prompt")?.text).toBe("안녕");
   }, 60_000);
 
+  it("a chosen role goes where agy takes client instructions, not in the prompt; another role reopens the conversation with it (0.5.7 A2)", async () => {
+    const adapter = make();
+    await adapter.send({ ...session(), role: { name: "검토", instructions: "근거를 확인합니다." } }, work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const append = (entry: Log | undefined) => ((entry?.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined)?.antigravity?.systemPrompt?.append) ?? "";
+    expect(append(log().find((entry) => entry.method === "session/new"))).toContain("이 요청에 선택한 역할: 검토\n근거를 확인합니다.");
+    expect(log().filter((entry) => entry.event === "prompt").at(-1)?.text).toBe("안녕");
+    // Same role: the running agy is reused.
+    await adapter.send({ ...session({ nativeSessionId: sessions.get("s1")!.nativeSessionId! }), role: { name: "검토", instructions: "근거를 확인합니다." } }, work(), "또", "k2");
+    expect(await until(() => ended().length === 2)).toBe(true);
+    expect(log().filter((entry) => entry.method === "initialize")).toHaveLength(1);
+    // Another role: reopened (session/load keeps the conversation) with the new instructions.
+    await adapter.send({ ...session({ nativeSessionId: sessions.get("s1")!.nativeSessionId! }), role: { name: "작성", instructions: "짧게 씁니다." } }, work(), "셋째", "k3");
+    expect(await until(() => ended().length === 3)).toBe(true);
+    expect(append(log().filter((entry) => entry.method === "session/load").at(-1))).toContain("이 요청에 선택한 역할: 작성");
+    expect(log().filter((entry) => entry.event === "prompt").at(-1)?.text).toBe("셋째");
+  }, 60_000);
+
+  it("agy without that place gets the role before the request text, as 0.5.6 sent it", async () => {
+    const adapter = make({}, { FAKE_AGY_NO_APPEND: "1" });
+    await adapter.send({ ...session(), role: { name: "검토", instructions: "근거를 확인합니다." } }, work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(log().find((entry) => entry.event === "prompt")?.text).toBe("이 요청에 선택한 역할: 검토\n근거를 확인합니다.\n\n안녕");
+  }, 60_000);
+
   it("agy without such a place gets nothing but the person's text in the prompt", async () => {
     const adapter = make({}, { FAKE_AGY_NO_APPEND: "1" }, { launch: () => big, browser });
     await adapter.send(session({ browser: true }), work(), "안녕", "k1");
@@ -414,6 +519,22 @@ describe("Gemini and the vault (security review 2)", () => {
     const adapter = make({}, {}, { protectedRoots: () => [vault] });
     await adapter.send(session({ access: "auto" }), work(), "파일: notes.md 고쳐", "k1");
     expect(await until(() => ended().length === 1)).toBe(true);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
+  }, 60_000);
+
+  it("전체 접근 with a vault: agy in default, an edit into the vault declined with the line, one outside allowed without a card (AC-13)", async () => {
+    const vault = vaultSetup();
+    const adapter = make({}, { FAKE_AGY_AUTO_MODE: "1" }, { protectedRoots: () => [vault] });
+    await adapter.send(session({ access: "full" }), work(), "파일: vault-link/note.md 고쳐", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const modes = log().filter((entry) => entry.method === "session/set_config_option" && entry.params?.configId === "mode").map((entry) => entry.params?.value);
+    expect(modes.filter((mode) => mode === "auto" || mode === "accept-edits")).toEqual([]);
+    expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
+    expect(log().find((entry) => entry.event === "permission-answer")?.answer?.outcome).toEqual({ outcome: "selected", optionId: "reject-once" });
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트 안의 파일은 바꾸지 않도록 거절했습니다."]);
+    await adapter.send(session({ access: "full", nativeSessionId: sessions.get("s1")!.nativeSessionId! }), work(), "파일: notes.md 고쳐", "k2");
+    expect(await until(() => ended().length === 2)).toBe(true);
     expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
     expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
   }, 60_000);

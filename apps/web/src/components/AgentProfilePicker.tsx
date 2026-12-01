@@ -27,6 +27,8 @@ function ProfileEditor({ profile, provider, models, onRefreshModels, onSave, onD
   const mounted = useRef(true), composing = useRef(false);
   const titleId = useId(), modelListId = useId(), effortListId = useId();
   const engine = draft.provider ?? provider;
+  // Gemini (0.5.7) where this PC has it (the caller passes its models), or the role already names it.
+  const engines: Provider[] = ["claude", "codex", ...(models.gemini !== undefined || provider === "gemini" || draft.provider === "gemini" ? ["gemini" as const] : [])];
   const discovered = models[engine] ?? [];
   const known = discovered.find(model => model.id === draft.model);
   const efforts = known?.efforts ?? [...new Set(discovered.flatMap(model => model.efforts))];
@@ -54,7 +56,7 @@ function ProfileEditor({ profile, provider, models, onRefreshModels, onSave, onD
         <label>역할 이름<input autoFocus required value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
         <div className="profile-field-pair">
           <label>사용할 엔진<Select label="사용할 엔진" value={draft.provider ?? ""} onChange={value => setDraft({ ...draft, provider: (value || null) as Provider | null })}
-            options={[{ value: "", label: "대화의 엔진 따르기" }, ...(["claude", "codex"] as const).map(value => ({ value, label: PROVIDER_LABEL[value] }))]} /></label>
+            options={[{ value: "", label: "대화의 엔진 따르기" }, ...engines.map(value => ({ value, label: PROVIDER_LABEL[value] }))]} /></label>
           <label>기본 권한<Select label="기본 권한" value={draft.access ?? ""} onChange={value => setDraft({ ...draft, access: (value || null) as AgentProfileInput["access"] })}
             options={[{ value: "", label: "대화 기본값" }, ...ACCESS_MODES.map(value => ({ value, label: ACCESS_LABEL[value] }))]} /></label>
         </div>

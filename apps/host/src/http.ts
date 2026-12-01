@@ -161,6 +161,12 @@ export type HttpOptions = {
   pkm?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
   /** `/api/projects/*` (project-http.ts): a work as a project note; true when it answered. */
   projects?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
+  /** `/api/bots/*` (bots/http.ts): proposals and their plans (0.5.7 B1); the PC screen's only; true when it answered. */
+  bots?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
+  /** `/api/grants…`, `/api/policy/audit` (bots/grant-http.ts, 0.5.7 B2): grants read, paused, resumed, revoked; true when it answered. */
+  grants?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
+  /** `/api/experts…` (bots/expert-http.ts, 0.5.7): experts, their role notes and memory; true when it answered. */
+  experts?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
   /** `/api/entry/*` (entry.ts): the live work of a folder, the location of new project folders. */
   entry?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
   /** `GET /api/memory` (app-memory.ts): what the app uses now; read only when asked, at most once in 30 s. */
@@ -579,7 +585,10 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       if (await userSkills(req, res, url)) return;
       if (path.startsWith("/api/pkm/") && options.pkm && (await options.pkm(req, res, url))) return;
       if (path.startsWith("/api/projects/") && options.projects && (await options.projects(req, res, url))) return;
+      if ((path === "/api/experts" || path.startsWith("/api/experts/")) && options.experts && (await options.experts(req, res, url))) return;
       if (path.startsWith("/api/entry/") && options.entry && (await options.entry(req, res, url))) return;
+      if ((path === "/api/bots" || path.startsWith("/api/bots/")) && options.bots && (await options.bots(req, res, url))) return;
+      if ((path === "/api/grants" || path.startsWith("/api/grants/") || path === "/api/policy/audit") && options.grants && (await options.grants(req, res, url))) return;
       if ((path === "/api/bookmarks" || path.startsWith("/api/bookmarks/")) && options.bookmarks && (await options.bookmarks(req, res, url))) return;
       if (method === "GET" && path === "/api/events") {
         return streamEvents(req, res, bus, Number(url.searchParams.get("since") ?? bus.currentSeq), url.searchParams.get("epoch") ?? undefined);
@@ -624,6 +633,8 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
             folderId: url.searchParams.get("folderId"), scope: parseSearchScope(url.searchParams.get("scope")),
             offset: number("offset"), limit: number("limit"), per: number("per"),
             group: url.searchParams.get("group"), legacy: url.searchParams.get("legacy") !== "0",
+            typing: url.searchParams.get("typing") === "1",
+            style: url.searchParams.get("style") === "relevance" ? "relevance" : "fast",
           };
           const key = url.searchParams.get("key") ?? "";
           if (path === "/api/search/preview") return sendJson(res, 200, await manager.finder.preview(key, searchOptions, number("chunkOffset"), number("line")));
@@ -1400,13 +1411,15 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
           return sendJson(res, 200, links.exportMarkdown(linkId, { target, path: typeof body.path === "string" ? body.path : undefined }));
         }
       }
-      // 설정 › AI 엔진 › Gemini: the sign-in kind, the opt-in and the API key entry; 설치 / 로그인 in a terminal tab.
+      // 설정 › AI 엔진 › Gemini: the opt-in and the switch for unattended requests; 설치 / 로그인 in a terminal tab.
       if (method === "POST" && path === "/api/providers/gemini/settings") {
         if (!options.enginePrefs) throw new HttpError(404, "not_found", "이 게이트웨이에서는 바꿀 수 없습니다.");
         const body = await readJson(req);
         const patch: Record<string, unknown> = {};
         // Subscription login only (the owner, 2026-11-21): the opt-in is the one setting; anything else is ignored.
         if ("googleOptIn" in body) patch.googleOptIn = body.googleOptIn === true;
+        // 0.5.7: 예약 · 자동 실행 · 다른 대화가 넘기는 일에도 쓰기 (provider-policy.ts).
+        if ("unattended" in body) patch.unattended = body.unattended !== false;
         options.enginePrefs.setGemini(patch);
         return sendJson(res, 200, await manager.geminiSettingsChanged());
       }

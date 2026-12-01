@@ -19,7 +19,7 @@ use crate::doc::{Doc, Field, Weights};
 use crate::frecency::frecency_score;
 use crate::markdown::extract;
 use crate::index::{DocId, Index};
-use crate::matcher::{body_docs, match_term, match_term_scoped, DocSet, FuzzyLevel, MatchKind, Scope, TermHit};
+use crate::matcher::{body_docs, match_body_fuzzy, match_term, match_term_scoped, DocSet, FuzzyLevel, MatchKind, Scope, TermHit};
 use crate::normalize::{is_whitespace_like, normalize, strip_symbols};
 use crate::query::{FileKind, Query, Term};
 use crate::tokenize::tokenize_query_term;
@@ -149,11 +149,20 @@ pub struct SearchOptions {
     pub limit: usize,
     pub now_secs: f64,
     pub debug: bool,
+    /// Workbench 0.5.7: the last term is still being typed. It matches as a beginning (Latin from
+    /// two letters) and, Hangul, with the syllables its last one may still become (검새 → 검색).
+    #[serde(default)]
+    pub typing: bool,
+    /// Workbench 0.5.7, the relevance style ("꼼꼼히 찾기"): every term matches as a beginning
+    /// and with small typos in the body too; one BM25-like score over all fields replaces the
+    /// tiers (partial matches still last); a recency lift; several excerpts per hit.
+    #[serde(default)]
+    pub relevance: bool,
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false }
+        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false, typing: false, relevance: false }
     }
 }
 
@@ -194,6 +203,9 @@ pub struct Hit {
     pub title_ranges: Vec<(u32, u32)>,
     pub heading: Option<HeadingHit>,
     pub excerpt: Option<Excerpt>,
+    /// Workbench relevance style: further body excerpts (other places of the same hit), at most two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excerpts: Vec<Excerpt>,
     pub line: Option<u32>,
     pub is_ghost: bool,
     pub ghost_refs: u32,
@@ -461,7 +473,34 @@ fn phrase_hits(index: &Index, words: &[String], multi: bool) -> Vec<TermHit> {
     out
 }
 
-fn build_units(index: &Index, query: &Query, cfg: &Config, files_only: bool) -> Vec<Unit> {
+/// Workbench 0.5.7 modes of one search (see `SearchOptions::typing` / `relevance`).
+#[derive(Clone, Copy, Default)]
+struct Modes {
+    typing: bool,
+    relevance: bool,
+}
+
+/// The words the last, still-typed Hangul term may become: each completion of its last syllable
+/// after the same head (검새 → 검색, 검생 …), particles taken off as for any term (탐구학습으 →
+/// 탐구학습을 → 탐구학습). Only completions whose last two characters occur in the index.
+fn typing_words(index: &Index, norm: &str) -> Vec<String> {
+    let chars: Vec<char> = norm.chars().collect();
+    let [.., prev, last] = chars.as_slice() else { return Vec::new() };
+    let (prev, last) = (*prev, *last);
+    if !crate::cjk::paired(last) { return Vec::new(); }
+    let head: String = chars[..chars.len() - 1].iter().collect();
+    let mut out: Vec<String> = Vec::new();
+    for c in crate::cjk::completions(last).into_iter().skip(1) {
+        let gram = if crate::cjk::paired(prev) { format!("{prev}{c}") } else { c.to_string() };
+        if !index.has_cjk_gram(&gram) { continue; }
+        let word = format!("{head}{c}");
+        let stem = crate::cjk::strip_josa(&word).to_string();
+        if stem != norm && !out.contains(&stem) { out.push(stem); }
+    }
+    out
+}
+
+fn build_units(index: &Index, query: &Query, cfg: &Config, files_only: bool, modes: Modes) -> Vec<Unit> {
     let optional: Vec<bool> = {
         let list: HashSet<String> = cfg.optional_terms.iter().map(|w| normalize(w.trim())).collect();
         let marked: Vec<bool> = query.terms.iter().map(|t| list.contains(&t.norm)).collect();
@@ -474,19 +513,50 @@ fn build_units(index: &Index, query: &Query, cfg: &Config, files_only: bool) -> 
     let required_terms = optional.iter().filter(|&&o| !o).count();
     let n_words = required_terms + query.phrases.iter().map(Vec::len).sum::<usize>();
     let multi = n_words > 1;
+    // Per term: whether its beginning may match (the short-term rule, widened for the word still
+    // being typed and in the relevance style; Latin terms from two letters).
+    let last = query.terms.len().checked_sub(1).filter(|_| modes.typing);
+    let wide: Vec<bool> = query.terms.iter().enumerate().map(|(i, t)| {
+        let latin = !crate::cjk::has_paired(&t.norm) && t.parts.first().is_some_and(|p| p.chars().count() >= 2);
+        multi || (latin && (modes.relevance || Some(i) == last))
+    }).collect();
     // A field weighted 0 in the settings is not searched at all (not merely scored 0).
     let keep = |h: &TermHit| (!files_only || class(h.field) == 1) && cfg.weights.get(h.field) > 0.0;
     // Body hits are filtered out by `keep` here, or (several units) computed last, only for
     // docs that can still get a tier: see `tierable`.
     let body_kept = !files_only && cfg.weights.body > 0.0;
-    let body_later = body_kept && query.terms.len() + query.phrases.len() > 1;
+    // The relevance style matches every body (typos included) at once: no tier can be ruled out early.
+    let body_later = body_kept && !modes.relevance && query.terms.len() + query.phrases.len() > 1;
     let scope = if body_kept && !body_later { Scope::All } else { Scope::NoBody };
     let groups = cfg.groups();
     let mut units = Vec::new();
-    for (t, &optional) in query.terms.iter().zip(&optional) {
+    for (i, (t, &optional)) in query.terms.iter().zip(&optional).enumerate() {
+        let multi = wide[i];
         let mut words: Vec<(String, bool)> = t.parts.iter().map(|p| (p.clone(), prefix_ok(p, multi))).collect();
         let mut hits: Vec<TermHit> = match_term_scoped(index, t, multi, cfg.fuzzy, scope).into_iter().filter(keep).collect();
         let mut alt_terms = Vec::new();
+        // The syllable still being typed: its completions match as if typed (like abbreviations).
+        if Some(i) == last && crate::cjk::has_paired(&t.norm) {
+            for word in typing_words(index, &t.norm) {
+                if let Some(at) = synth_term(&word) {
+                    hits.extend(match_term_scoped(index, &at, multi, NO_FUZZY, scope).into_iter().filter(keep));
+                    words.extend(at.parts.iter().map(|p| (p.clone(), prefix_ok(p, multi))));
+                    alt_terms.push(at);
+                }
+            }
+            dedupe_hits(&mut hits);
+        }
+        // Relevance style: small typos in the body (docs without an exact/beginning body match).
+        if modes.relevance && body_kept {
+            let mut exact = DocSet::default();
+            hits.iter().filter(|h| h.field == Field::Body).for_each(|h| exact.insert(h.doc));
+            let (fuzzy, matched) = match_body_fuzzy(index, t, &exact);
+            if !fuzzy.is_empty() {
+                hits.extend(fuzzy);
+                words.extend(matched.into_iter().map(|w| (w, false)));
+                dedupe_hits(&mut hits);
+            }
+        }
         // Abbreviations: the other members of the term's groups match as if typed too. Single
         // words follow the term rules without fuzzy (the owner spelled them), several words the
         // phrase rules (adjacent; phrase hits include Body for every doc, as phrase units do).
@@ -522,12 +592,14 @@ fn build_units(index: &Index, query: &Query, cfg: &Config, files_only: bool) -> 
         });
     }
     if body_later {
-        let allowed = tierable(index, query, &units, multi);
-        for (u, t) in units.iter_mut().zip(&query.terms) {
+        let allowed = tierable(index, query, &units, &wide);
+        for (i, (u, t)) in units.iter_mut().zip(&query.terms).enumerate() {
+            let multi = wide[i];
             let mut body = match_term_scoped(index, t, multi, NO_FUZZY, Scope::BodyOnly(&allowed));
+            let typed = Some(i) == last;
             for at in &u.alt_terms {
                 body.extend(match_term_scoped(index, at, multi, NO_FUZZY, Scope::BodyOnly(&allowed)).into_iter().map(|mut h| {
-                    h.expanded = true;
+                    h.expanded = !typed;
                     h
                 }));
             }
@@ -544,10 +616,11 @@ fn build_units(index: &Index, query: &Query, cfg: &Config, files_only: bool) -> 
 /// units complete): every required unit hits the doc somewhere (counting any Body token of a
 /// term), or some required unit hits its Title/Alias (partial tier). Body hits of other docs
 /// cannot change any result, so they are never built.
-fn tierable(index: &Index, query: &Query, units: &[Unit], multi: bool) -> DocSet {
+fn tierable(index: &Index, query: &Query, units: &[Unit], wide: &[bool]) -> DocSet {
     let mut titled = DocSet::default();
     let mut all: Option<DocSet> = None;
     for (i, u) in units.iter().enumerate().filter(|(_, u)| !u.optional) {
+        let multi = wide.get(i).copied().unwrap_or(true);
         let mut docs = query.terms.get(i).map_or_else(DocSet::default, |t| body_docs(index, t, multi));
         for at in &u.alt_terms {
             docs.union_with(&body_docs(index, at, multi));
@@ -851,6 +924,67 @@ fn score<'a>(
     }
 }
 
+/// Relevance style field weights (title first, then headings, tags / properties, body).
+fn relevance_weight(f: Field) -> f32 {
+    match f {
+        Field::Title => 10.0,
+        Field::Alias => 9.0,
+        Field::H1 => 6.0,
+        Field::H2 => 5.0,
+        Field::H3 => 4.0,
+        Field::Tag | Field::Property => 3.0,
+        Field::Link | Field::Path => 2.0,
+        Field::Body => 1.0,
+    }
+}
+
+const BM25_K1: f32 = 1.2;
+const BM25_B: f32 = 0.75;
+/// Recency lift: up to +25 % for a document changed today, half of it after about two months.
+const RECENCY_LIFT: f32 = 0.25;
+const RECENCY_DAYS: f64 = 90.0;
+
+/// Workbench relevance style (0.5.7): one BM25-like score over all fields. Per unit: its idf ×
+/// Σ over the fields it hits of weight × match quality (exact 1, beginning = typed share, typo
+/// 0.9 × closeness) × saturated term frequency (body: BM25 with length normalisation). Plus the
+/// proximity bonus, frecency and the open-again combo of the Fast Find style, times a recency lift
+/// and the downranked-folder / short-note factors. Tiers do not order; partial (tier 4) stays last.
+#[allow(clippy::too_many_arguments)]
+fn relevance_score(index: &Index, s: &Scored, units: &[Unit], idf: &[f32], mean_words: f32, cfg: &Config, folders: &[String], query: &Query, extras: &Extras, now_secs: f64) -> f32 {
+    let length = s.doc.word_count as f32;
+    let mut fields = 0.0;
+    for (i, (u, &slot)) in units.iter().zip(&s.slots).enumerate() {
+        let weight = if u.optional { 0.5 } else { 1.0 };
+        let mut unit = 0.0;
+        for h in unit_hits(u, slot) {
+            let tf = h.positions.len().max(1) as f32;
+            let saturated = if h.field == Field::Body {
+                tf * (BM25_K1 + 1.0) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * length / mean_words))
+            } else { 1.0 };
+            unit += relevance_weight(h.field) * h.quality.max(0.0) * saturated;
+        }
+        fields += weight * idf.get(i).copied().unwrap_or(1.0) * unit;
+    }
+    let prox = if s.tier <= 3 { proximity(units, &s.slots) * 0.1 } else { 0.0 };
+    let frecency = extras.frecency(&s.doc.path, now_secs) * 2.0;
+    let combo = if extras.combo_count(&query.normalized, &s.doc.path) >= COMBO_MIN_COUNT { 100.0 } else { 0.0 };
+    let age_days = ((now_secs - s.doc.mtime) / 86_400.0).max(0.0);
+    let recency = 1.0 + RECENCY_LIFT * (-age_days / RECENCY_DAYS).exp() as f32;
+    let mut penalty = 1.0;
+    if downranked(index.path_norm(s.id).unwrap_or(""), folders) { penalty *= cfg.downrank_factor; }
+    (fields + prox + frecency + combo) * recency * penalty
+}
+
+/// Relevance order: complete matches before partial ones, then the score.
+fn cmp_relevance(a: &Scored, b: &Scored) -> Ordering {
+    (a.tier == 4)
+        .cmp(&(b.tier == 4))
+        .then(b.score.total_cmp(&a.score))
+        .then(a.ghost.is_some().cmp(&b.ghost.is_some()))
+        .then(b.doc.mtime.total_cmp(&a.doc.mtime))
+        .then_with(|| a.doc.path.cmp(&b.doc.path))
+}
+
 fn cmp_scored(a: &Scored, b: &Scored) -> Ordering {
     a.tier
         .cmp(&b.tier)
@@ -897,7 +1031,8 @@ fn rank_inner(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
 
 /// `rank` for one parsed query; the flag says whether any candidate reached tiers 1–3.
 fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, extras: &Extras, selection: Option<&mut Selection<'_>>) -> (Ranked, bool) {
-    let units = build_units(index, query, cfg, opts.mode == Mode::FilesOnly);
+    let modes = Modes { typing: opts.typing, relevance: opts.relevance };
+    let units = build_units(index, query, cfg, opts.mode == Mode::FilesOnly, modes);
     if units.is_empty() && !query.has_filters() {
         return (Ranked { hits: Vec::new(), candidates: 0 }, false);
     }
@@ -922,10 +1057,23 @@ fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
     // Ghosts are tier-1 candidates; `ghost_units` index into the ghost set's private index.
     let mut ghost_units: Vec<Unit> = Vec::new();
     if let Some(gs) = extras.ghosts.filter(|_| ghosts_apply(query, &units)) {
-        ghost_units = build_units(&gs.index, query, cfg, true);
+        ghost_units = build_units(&gs.index, query, cfg, true, modes);
         let ctx = (cfg, &folders[..], query, extras, opts.now_secs);
         scored.extend(ghost_scored(index, gs, &ghost_units, ctx).into_iter().filter(|h| selection.as_ref().is_none_or(|s| (s.allow)(h.doc))));
     }
+    if opts.relevance {
+        let docs = index.ids().count().max(1) as f32;
+        let mean = index.mean_words();
+        // BM25's idf of each unit: how rare the documents it hits are.
+        let idf: Vec<f32> = units.iter().map(|u| {
+            let n = u.hits.iter().map(|h| h.doc).collect::<HashSet<_>>().len() as f32;
+            (1.0 + (docs - n + 0.5) / (n + 0.5)).ln().max(0.05)
+        }).collect();
+        for s in scored.iter_mut().filter(|s| s.ghost.is_none()) {
+            s.score = relevance_score(index, s, &units, &idf, mean, cfg, &folders, query, extras, opts.now_secs);
+        }
+    }
+    let cmp = if opts.relevance { cmp_relevance } else { cmp_scored };
     let total = scored.len();
     let any_full = scored.iter().any(|s| s.tier <= 3);
 
@@ -940,7 +1088,7 @@ fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
 
     if let Some(selection) = selection {
         let total = scored.len(); // exact count after scope and partial rules, before paging
-        scored.sort_by(cmp_scored);
+        scored.sort_by(cmp);
         let compact: Vec<_> = scored.iter().map(|s| Candidate { doc: s.doc, tier: s.tier, score: s.score }).collect();
         let mut seen = HashSet::new();
         let hits = (selection.choose)(&compact).into_iter().filter(|i| seen.insert(*i))
@@ -956,10 +1104,10 @@ fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
         return (Ranked { hits: Vec::new(), candidates: total }, any_full);
     }
     if scored.len() > opts.limit {
-        scored.select_nth_unstable_by(opts.limit - 1, cmp_scored);
+        scored.select_nth_unstable_by(opts.limit - 1, cmp);
         scored.truncate(opts.limit);
     }
-    scored.sort_by(cmp_scored);
+    scored.sort_by(cmp);
     let hits = scored
         .iter()
         .map(|s| match (s.ghost, extras.ghosts) {
@@ -1047,6 +1195,7 @@ fn recent(index: &Index, opts: &SearchOptions, extras: &Extras, selection: Optio
             title_ranges: Vec::new(),
             heading: None,
             excerpt: None,
+            excerpts: Vec::new(),
             line: None,
             is_ghost: false,
             ghost_refs: 0,
@@ -1120,6 +1269,29 @@ fn body_context(index: &Index, s: &Scored, units: &[Unit]) -> Option<(Excerpt, u
         let h = unit_hits(u, sl).iter().find(|h| h.field == Field::Body)?;
         Some((i, *h.positions.first()?))
     })?;
+    body_context_at(index, s, units, ui, pos)
+}
+
+/// Workbench relevance style: up to `max` further excerpts, at body positions at least
+/// `EXCERPT_GAP` words after the first excerpt's and after each other (any unit's body hits).
+const EXCERPT_GAP: u32 = 40;
+fn more_excerpts(index: &Index, s: &Scored, units: &[Unit], max: usize) -> Vec<Excerpt> {
+    let mut at: Vec<(u32, usize)> = units.iter().zip(&s.slots).enumerate().flat_map(|(i, (u, &sl))| {
+        unit_hits(u, sl).iter().filter(|h| h.field == Field::Body).flat_map(move |h| h.positions.iter().map(move |&p| (p, i)))
+    }).collect();
+    at.sort_unstable();
+    let Some(&(first, _)) = at.first() else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut last = first;
+    for (pos, ui) in at {
+        if out.len() >= max { break; }
+        if pos < last + EXCERPT_GAP { continue; }
+        if let Some((excerpt, _)) = body_context_at(index, s, units, ui, pos) { out.push(excerpt); last = pos; }
+    }
+    out
+}
+
+fn body_context_at(index: &Index, s: &Scored, units: &[Unit], ui: usize, pos: u32) -> Option<(Excerpt, u32)> {
     let w = index.body_window(s.id, pos, EXCERPT_RADIUS + 4)?;
     let (body, toks) = (&w.text, &w.tokens);
     let at = toks.iter().filter(|t| t.pos == pos);
@@ -1219,6 +1391,7 @@ fn page_hit(index: &Index, s: &Scored, units: &[Unit], cfg: &Config, opts: &Sear
         title_ranges,
         heading,
         excerpt: property.or_else(|| context.map(|c| c.0)),
+        excerpts: if opts.relevance && s.ghost.is_none() { more_excerpts(index, s, units, 2) } else { Vec::new() },
         line,
         is_ghost: s.ghost.is_some(),
         ghost_refs: s.ghost.map_or(0, |g| g.refs),

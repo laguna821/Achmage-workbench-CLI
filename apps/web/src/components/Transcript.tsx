@@ -4,7 +4,8 @@ import { renderToString } from "react-dom/server";
 import type { State } from "../state.ts";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import { REMARK_BASE } from "../markdown/plugins.ts";
-import { PROVIDER_LABEL, isOfficeFormat, turnEndText, type MessageMedia, type Provider, type TranscriptItem } from "@workbench/contracts";
+import { expertSenderLine } from "../experts/expert-words.ts";
+import { PROVIDER_LABEL, actorLine, isOfficeFormat, turnEndText, type MessageMedia, type Provider, type TranscriptItem } from "@workbench/contracts";
 import { DocContext, FileCard, HandoffCard, ProposalCard, RefChips, useDocs, type DocActions } from "./DocCards.tsx";
 import { CREATE_LABEL } from "@workbench/contracts";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -418,10 +419,14 @@ const PIN_HEIGHT = 46;
  */
 const RequestBlock = memo(function RequestBlock({ index, user, reveal, onFork, onOpenSession }: { index: number; user: Item<"user">; reveal: number; onFork?: (itemId: string) => void; onOpenSession: (sessionId: string) => void }) {
   const kind = user.link ? (user.link.fromSessionId ? "받은 답" : "목표") : user.peer ? "받은 메시지" : "요청";
+  // 0.5.7: who sent a request not typed here, in one muted line ("예약이 보냄", "「대화」에서 넘어옴"), unless a
+  // badge above already says it (보내기, 세션 잇기, another Claude session) or the 휴대폰 tag does (the paired chat).
+  const sentBy = user.from || user.link || user.peer || user.actor?.kind === "messenger" ? null : expertSenderLine(user.actor, user.actorName) ?? actorLine(user.actor, user.actorName);
   return (
     <article className={`turn-request${user.link || user.peer ? " received" : ""}`} aria-label={`${kind} ${index}`} data-item-id={user.id} data-reading-id={user.id}>
       <span className="turn-no" aria-hidden>{index}</span>
       <div className="request-main">
+        {sentBy ? <span className="request-sender">{sentBy}</span> : null}
         {user.from ? (
           <button type="button" className="from-badge" onClick={() => user.from && onOpenSession(user.from.sessionId)}>
             <Icon name="arrowLeft" size={12} /> {user.from.label}에서 온 요청
@@ -756,6 +761,7 @@ export function Transcript({
   onPosition,
   head,
   band,
+  foot,
   readOnly = false,
   emptyNote,
 }: {
@@ -767,6 +773,8 @@ export function Transcript({
   head?: ReactNode;
   /** While the head is out of view, the pinned band says the title (when no request is pinned) and carries `tail` at its end. */
   band?: { title: string; tail: ReactNode };
+  /** After the last turn: what the conversation's place adds (0.5.7: a team member's step cards). */
+  foot?: ReactNode;
   position?: ChatPosition;
   onPosition?: (position: ChatPosition) => void;
   sessionId: string;
@@ -1304,6 +1312,7 @@ export function Transcript({
             </div>
           ) : null}
           {turnGroups}
+          {foot}
         </div>
       </div>
       {/* Back to the newest output: a band of its own under the conversation, the button inside the

@@ -55,14 +55,17 @@ export type EngineLoginState = {
  * Gemini (0.5.6): Workbench's ACP client of the person's installed Antigravity CLI (`agy acp`). Subscription login
  * only (the owner, 2026-11-21): agy signs itself in with a Google account — personal or company, agy decides — in a
  * visible terminal (`agy acp --login`). No API key, no Cloud / ADC route; every Gemini sign-in is behind the
- * explicit opt-in with Google's terms named, and Gemini conversations take only what a person sends.
+ * explicit opt-in with Google's terms named. 0.5.7: Gemini takes schedules, automation and hand-overs too, unless
+ * the person switched `unattended` off (Google's terms § 6 of 2026-12-01).
  */
 export type GeminiSetup = {
-  /** The person accepted the plain warning (§ G rule 11). */
+  /** The person accepted the plain notice (§ G rule 11). */
   googleOptIn: boolean;
+  /** 0.5.7: "예약 · 자동 실행 · 다른 대화가 넘기는 일에도 쓰기" (default on; off = 0.5.6's person-only rule). Absent from older gateways. */
+  unattended?: boolean;
   /** agy's version is at least `minVersion` (null: not found, or its version unreadable). */
   versionOk: boolean | null;
-  /** agy's version is also at least the recommended one (1.5.12); null when unknown. */
+  /** agy's version is also at least the recommended one (1.5.16 from 0.5.7); null when unknown. */
   versionRecommended?: boolean | null;
   minVersion: string;
   /** Sign-in methods agy offered over ACP (ids and names, as it said them), from the last initialize. */

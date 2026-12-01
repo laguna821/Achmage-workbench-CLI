@@ -5,16 +5,16 @@
 // it into place, a stand-in terminal worker, the repository's stand-in Claude/Codex, a stand-in keyring,
 // a stand-in Telegram Bot API on 127.0.0.1. Steps:
 //   1. 설정 › AI 엔진 › Gemini: missing → "Antigravity CLI 설치" runs the (stand-in) installer in a terminal
-//      tab → 다시 확인: found; an old version → "업데이트 필요" and its line; Google account → the warning and
+//      tab → 다시 확인: found; an old version → "업데이트 필요" and its line; Google account → the notice and
 //      the opt-in; signed out → "Google 계정으로 로그인" opens a terminal tab running `agy acp --login`, the person
 //      types the code into agy there → 다시 확인: 로그인됨
 //   2. A Gemini conversation in a project: streamed answer, a plan, a read, a file edit asked with an approval
-//      card (no "앞으로 묻지 않기") → 허용 → the file card → its document tab; the model picker filled from the
+//      card (with "앞으로 묻지 않기" from 0.5.7) → 허용 → the file card → its document tab; the model picker filled from the
 //      ACP session; 멈춤 (session/cancel); a picture attached; reopen after the engine closed = session/load;
-//      the access picker without 전체 접근 and its line
+//      the access picker with 전체 접근 (0.5.7)
 //   3. The same conversation on a phone-sized window (390×844), light and dark
 //   4. A messenger (stand-in Telegram) whose default engine is Gemini drives a Gemini conversation
-//   5. A schedule and the automation API refuse a Gemini conversation with the line
+//   5. A schedule and the automation API are taken by a Gemini conversation (0.5.7; scripts/gemini-057-check.ts has the rest)
 //   7. An account Google blocked: one line in the conversation and the card, Google's appeal address, nothing retried
 //   6. 이 프로젝트의 다른 대화 읽기: the stand-in Gemini gets the workbench-peers MCP server in session/new and reads
 //      the project's Codex conversation with read_conversation; a Claude stand-in reads a Gemini conversation
@@ -135,19 +135,19 @@ try {
   await shot(page, "1440-light-03-settings-old");
   writeFileSync(versionFile, "1.5.5");
   await card.getByRole("button", { name: "다시 확인" }).click();
-  check("1c' 1.5.5 works, with one line recommending 1.5.12 or later", await wait(async () => (await cardText()).includes("1.5.12 이상으로 올리면 연결이 더 안정적입니다") && !(await cardText()).includes("업데이트 필요")), await cardText());
+  check("1c' 1.5.5 works, with one line recommending 1.5.16 or later", await wait(async () => (await cardText()).includes("1.5.16 이상으로 올리면 연결이 더 안정적입니다") && !(await cardText()).includes("업데이트 필요")), await cardText());
   await shot(page, "1440-light-03b-settings-recommend");
-  writeFileSync(versionFile, "1.5.13");
+  writeFileSync(versionFile, "1.5.16");
   // Waiting for the opt-in the card has no key of its own: the section's 상태 다시 확인 looks again.
   await page.getByRole("button", { name: "상태 다시 확인" }).click();
   check("1d one way in: no API-key or Enterprise choice (subscription login only)", !(await cardText()).includes("Gemini API 키") && !(await cardText()).includes("Gemini Enterprise") && (await card.getByRole("radio").count()) === 0, await cardText());
-  check("1d a Google account: the warning and the opt-in first", await wait(async () => (await cardText()).includes("동의 필요") && (await cardText()).includes("계정이 정지될 수 있다고")), await cardText());
+  check("1d a Google account: the notice and the opt-in first", await wait(async () => (await cardText()).includes("동의 필요") && (await cardText()).includes("정지될 수 있고(이의 제기 가능)")), await cardText());
   check("1d no 로그인 key before the opt-in", (await card.getByRole("button", { name: "Google 계정으로 로그인" }).count()) === 0);
-  await card.getByRole("switch").scrollIntoViewIfNeeded();
+  await card.getByRole("switch", { name: "위 내용을 읽었고 내 Google 계정으로 씁니다" }).scrollIntoViewIfNeeded();
   await shot(page, "1440-light-04-settings-optin");
   await card.getByRole("switch", { name: "위 내용을 읽었고 내 Google 계정으로 씁니다" }).click();
   check("1e signed out: 로그인 필요 and the 로그인 key", await wait(async () => (await cardText()).includes("로그인 필요") && (await card.getByRole("button", { name: "Google 계정으로 로그인" }).count()) === 1, 30_000), await cardText());
-  await card.getByRole("switch").scrollIntoViewIfNeeded();
+  await card.getByRole("switch", { name: "위 내용을 읽었고 내 Google 계정으로 씁니다" }).scrollIntoViewIfNeeded();
   await shot(page, "1440-light-05-settings-signed-out");
   await card.getByRole("button", { name: "Google 계정으로 로그인" }).click();
   check("1f 로그인 opens a terminal tab", await wait(async () => (await page.locator(".terminal-view").count()) > 0, 20_000));
@@ -182,7 +182,7 @@ try {
 
   await send("견본 보여 줘");
   check("2a the file edit is asked with an approval card", await wait(async () => (await page.locator('.approval-card[data-state="waiting"]').count()) > 0, 30_000));
-  check("2a no 앞으로 묻지 않기 for Gemini", (await page.locator(".approval-trust").count()) === 0);
+  check("2a 앞으로 묻지 않기 (전체 접근) is offered for Gemini too (0.5.7)", (await page.locator(".approval-trust").count()) > 0);
   await shot(page, "1440-light-08-approval");
   await page.locator('.approval-card[data-state="waiting"]').getByRole("button", { name: /허용/ }).click();
   check("2b the turn ends", await wait(async () => (await ends(session.id)).length === 1, 30_000));
@@ -242,11 +242,11 @@ try {
   await send("이 그림 봐 줘");
   check("2f the picture reached agy as ACP image content", await wait(async () => (await items(session.id)).some((item) => item.kind === "assistant" && item.text.includes("받은 그림 1장")), 30_000));
 
-  // The access picker: no 전체 접근, one line.
+  // The access picker: 전체 접근 too (0.5.7), saying what it does for Gemini.
   await openTools();
   await page.locator(".work-view .access-select").first().click();
   const accessMenu = page.locator(".access-menu");
-  check("2g the access picker has no 전체 접근 and says why", await wait(async () => (await accessMenu.innerText().catch(() => "")).includes("전체 접근을 쓰지 않습니다") && (await accessMenu.locator(".access-full").count()) === 0, 5_000));
+  check("2g the access picker offers 전체 접근 for Gemini (0.5.7)", await wait(async () => (await accessMenu.locator(".access-full").count()) === 1 && (await accessMenu.innerText().catch(() => "")).includes("볼트 안의 파일 수정은 거절합니다"), 5_000));
   await shot(page, "1440-light-12-access-picker");
   await page.keyboard.press("Escape");
 
@@ -304,11 +304,12 @@ try {
   const phoneSession = (await snapshot()).sessions.find((entry) => entry.provider === "gemini" && entry.id !== session.id);
   check("4 the messenger conversation is a Gemini one", Boolean(phoneSession));
 
-  // ── 5. where Gemini is refused ───────────────────────────────────────────
+  // ── 5. schedules and automation (0.5.7: taken; with the switch off, refused — scripts/gemini-057-check.ts) ──
   const schedule = await call("POST", "/api/schedules", { sessionId: session.id, text: "매일 정리", when: { kind: "daily", time: "09:00" } });
-  check("5 a schedule is refused with the line", schedule.status === 409 && JSON.stringify(schedule.json).includes("사람이 직접 보내는 요청에만"), `${schedule.status} ${JSON.stringify(schedule.json).slice(0, 160)}`);
+  check("5 a schedule is taken (0.5.7)", schedule.status === 201, `${schedule.status} ${JSON.stringify(schedule.json).slice(0, 160)}`);
   const automation = await call("POST", "/api/automation/submit", { commandId: "gemini-auto-1", hostId: session.hostId, workspaceId: session.workspaceId, sessionId: session.id, text: "자동 요청" });
-  check("5 the automation API is refused with the line", automation.status === 409 && JSON.stringify(automation.json).includes("사람이 직접 보내는 요청에만"), `${automation.status}`);
+  check("5 the automation API is taken (0.5.7)", automation.status === 202 && (automation.json as { status?: string }).status !== "rejected", `${automation.status} ${JSON.stringify(automation.json).slice(0, 160)}`);
+  await wait(async () => (await snapshot()).sessions.find((entry) => entry.id === session.id)?.status === "idle", 30_000);
 
   // ── 6. 이 프로젝트의 다른 대화 읽기 (peer-read), both ways ───────────────────────────────────
   const textOf = async (id: string) => (await items(id)).filter((item) => item.kind === "assistant").map((item) => (item.kind === "assistant" ? item.text : "")).join("\n");

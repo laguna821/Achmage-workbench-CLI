@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { thumbPath } from "../../pkm.ts";
 import { Picture } from "../pkm/CardListView.tsx";
 
-export function ProjectThumbnail({ summary, small = false }: { summary?: ProjectSummary; small?: boolean }) {
+/** `slot`: without a picture, an empty box of the same size (a list whose other rows have one stays aligned). */
+export function ProjectThumbnail({ summary, small = false, slot = false }: { summary?: ProjectSummary; small?: boolean; slot?: boolean }) {
   const path = thumbPath(summary?.thumb ?? null, summary?.thumbUpdatedAt ?? summary?.noteUpdatedAt ?? 0);
   const box = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -16,5 +17,6 @@ export function ProjectThumbnail({ summary, small = false }: { summary?: Project
     observer.observe(box.current);
     return () => observer.disconnect();
   }, [path, visible]);
-  return path ? <span ref={box} className={`project-thumbnail${small ? " small" : ""}`} aria-hidden>{visible ? <Picture path={path} alt="" /> : null}</span> : null;
+  if (!path) return slot ? <span className={`project-thumbnail${small ? " small" : ""} empty`} aria-hidden /> : null;
+  return <span ref={box} className={`project-thumbnail${small ? " small" : ""}`} aria-hidden>{visible ? <Picture path={path} alt="" /> : null}</span>;
 }

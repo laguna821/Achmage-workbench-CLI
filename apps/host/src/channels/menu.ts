@@ -483,7 +483,7 @@ export class ChannelMenu {
       label: `${session.id === current ? "✓ " : ""}${this.clip(session.purpose, 20)} · ${ago(session.updatedAt, now)}`,
       act: { a: "pick", sessionId: session.id, ...(move ? { move } : {}) },
     }]);
-    rows.push([{ label: work.messengerHome ? "여기에 새 대화" : "이 프로젝트에 새 대화", act: { a: "newin", workId: work.id, ...(move ? { move } : {}) } }]);
+    rows.push([{ label: work.messengerHome || work.expertHome ? "여기에 새 대화" : "이 프로젝트에 새 대화", act: { a: "newin", workId: work.id, ...(move ? { move } : {}) } }]);
     rows.push([{ label: "다른 프로젝트…", act: { a: "works", ...(move ? { move } : {}) } }, BACK]);
     return { text: `「${work.title}」의 최근 대화${move ? "\n보낼 대화를 고르세요." : ""}`, buttons: rows };
   }
@@ -499,7 +499,7 @@ export class ChannelMenu {
     // The place by the name the person gave it (made with "텔레그램 대화" / "Slack 대화"; not made before its first use).
     const home = this.manager.messengerHome(binding.kind)?.title ?? MESSENGER_HOME_TITLE[binding.kind], atHome = !here || here.messengerHome?.kind === binding.kind;
     // A messenger's place is not a project to go to (the other messenger's neither).
-    const works = [...this.manager.view.works.values()].filter((work) => !this.core.hidden(work) && !work.messengerHome).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt).slice(0, 6);
+    const works = [...this.manager.view.works.values()].filter((work) => !this.core.hidden(work) && !work.messengerHome && !work.expertHome).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt).slice(0, 6);
     const rows: MenuButton[][] = [
       ...(move ? [] : this.backRow(binding)),
       [{ label: `${atHome ? "✓ " : ""}${home}`, act: { a: "home", ...(move ? { move } : {}) } }],

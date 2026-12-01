@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { CommandReceipt, ReceiptObservation, RequestOrigin, SendResult, Session, SubmitCommand, TaskCommand, TaskSnapshot, TaskSummary, TranscriptItem, TaskRef, NativeTaskSnapshot, NativeTaskIdentity, NativeTaskControl, NativeTaskDetail } from "@workbench/contracts";
+import type { CommandReceipt, ReceiptObservation, RequestActor, RequestOrigin, SendResult, Session, SubmitCommand, TaskCommand, TaskSnapshot, TaskSummary, TranscriptItem, TaskRef, NativeTaskSnapshot, NativeTaskIdentity, NativeTaskControl, NativeTaskDetail } from "@workbench/contracts";
 import { HttpError } from "./errors.ts";
 import type { Store } from "./store.ts";
 import type { EventBus } from "./bus.ts";
@@ -19,7 +19,7 @@ export function reconcileReceipt(current: CommandReceipt, observed: ReceiptObser
 }
 
 type Hooks = {
-  submit?(input: SubmitCommand, source?: "schedule", origin?: RequestOrigin): Promise<SendResult>;
+  submit?(input: SubmitCommand, source: "schedule" | undefined, origin: RequestOrigin | undefined, actor: RequestActor): Promise<SendResult>;
   nativeTasks?(session: Session): NativeTaskSnapshot[];
   refreshNative?(session: Session): Promise<NativeTaskSnapshot[]>;
   controlNative?(session: Session, target: NativeTaskIdentity, command: NativeTaskControl): Promise<void>;
@@ -27,8 +27,8 @@ type Hooks = {
   sessions(): Session[]; items(sessionId: string): TranscriptItem[]; canSteer(session: Session): boolean;
   stop(sessionId: string): Promise<void>; approve(sessionId: string, itemId: string, decision: "accept" | "decline"): Promise<void>;
   cancelQueue(sessionId: string, queuedId: string): unknown; sendQueue(sessionId: string, queuedId: string): Promise<unknown>;
-  /** Why a conversation takes no request from automation (Gemini: a person only); null: it may. */
-  refuse?(session: Session): string | null;
+  /** Why a conversation takes no request from this sender (provider-policy.ts); null: it may. */
+  refuse?(session: Session, actor: RequestActor): string | null;
 };
 
 /** A projection of the existing sessions/transcripts. Only command receipts and parent bindings
@@ -189,8 +189,12 @@ export class TaskService {
   private save(receipt: CommandReceipt) { this.store.setMeta(receiptKey(receipt.commandId), JSON.stringify(receipt)); return receipt; }
 
   /** CLI, MCP and UI automation share the existing session send gate and request journal. */
-  /** `origin`: a schedule made from a paired messenger chat (the gateway's own caller only). */
-  async submit(input: SubmitCommand, source?: "schedule", origin?: RequestOrigin): Promise<CommandReceipt> {
+  /**
+   * `origin`: a schedule made from a paired messenger chat (the gateway's own caller only). `actor` (0.5.7): who sent
+   * it, given by the gateway's own caller (a schedule, a hub workflow); the automation API's route gives none and is
+   * `api` — never read from the body.
+   */
+  async submit(input: SubmitCommand, source?: "schedule", origin?: RequestOrigin, actor: RequestActor = { kind: "api" }): Promise<CommandReceipt> {
     if (!input || typeof input.commandId !== "string" || !/^[\w.-]{1,160}$/.test(input.commandId) || typeof input.text !== "string" || !input.text.trim() || input.text.length > 100_000)
       throw new HttpError(400, "task_submit_invalid", "명령 ID와 요청 본문이 필요합니다.");
     if (input.mode !== undefined && !["auto", "queue", "steer"].includes(input.mode)) throw new HttpError(400, "task_mode", "지원하지 않는 전송 방식입니다.");
@@ -203,7 +207,7 @@ export class TaskService {
     }
     const session = this.hooks.sessions().find(entry => entry.id === input.sessionId && !entry.archivedAt);
     if (!session || session.hostId !== input.hostId || session.workspaceId !== input.workspaceId) throw new HttpError(409, "task_target_mismatch", "다른 호스트 또는 작업공간의 세션입니다.");
-    const refused = this.hooks.refuse?.(session);
+    const refused = this.hooks.refuse?.(session, actor);
     if (refused) throw new HttpError(409, "person_only", refused);
     this.admitNewWork?.();
     if (!this.hooks.submit) throw new HttpError(409, "task_submit_unavailable", "이 호스트는 공통 입력을 지원하지 않습니다.");
@@ -212,7 +216,7 @@ export class TaskService {
       status: "accepted", resultRef: null, detail: null, createdAt: now, updatedAt: now };
     this.save(receipt);
     try {
-      const result = await this.hooks.submit(input, source, origin);
+      const result = await this.hooks.submit(input, source, origin, actor);
       receipt = { ...reconcileReceipt(receipt, { kind: "observed", status: "completed", detail: result.delivery === "queued" ? "다음 요청으로 대기합니다." : result.delivery === "steered" ? "진행 중인 작업에 전달했습니다." : "요청을 전달했습니다." }), resultRef: runKey(session.id, input.commandId) };
     } catch (error) {
       receipt = { ...receipt, status: error instanceof HttpError && error.status < 500 ? "rejected" : "outcome_unknown", detail: error instanceof Error ? error.message : String(error), updatedAt: Date.now() };

@@ -12,6 +12,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, Read, Write};
 
 pub const PROTOCOL: u8 = 1;
+/// Additions within protocol 1, announced by `status` (0.5.7). A gateway sends a field below only
+/// when its name is listed here: an older worker refuses unknown request fields.
+/// - `typing`: a search request may say its last word is still being typed (`typing: true`).
+/// - `relevance`: a search request may ask for the relevance style (`style: "relevance"`); hits
+///   may then carry `excerpts` (further body excerpts).
+pub const FEATURES: &[&str] = &["typing", "relevance"];
 const MAX_FRAME: u64 = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_BATCH: usize = 500;
@@ -128,13 +134,25 @@ pub struct Search {
     /// Detail only identities chosen after the host's document/reply join. This is not a scope
     /// restriction: partial-match thresholds and counts still see the entire allowed corpus.
     pub detail_keys: Option<HashSet<String>>,
+    /// 0.5.7 (feature `typing`): the last word is still being typed.
+    pub typing: bool,
+    /// 0.5.7 (feature `relevance`): "fast" (tiers, the default) or "relevance".
+    pub style: Style,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum Style {
+    #[default]
+    Fast,
+    Relevance,
 }
 
 impl Default for Search {
     fn default() -> Self {
         Self { query: String::new(), scope: Scope::default(), mode: Mode::All, offset: 0,
             limit: limit(), group: Group::None, per_group: per_group(), now_secs: 0.0,
-            debug: false, include_candidates: false, detail_keys: None }
+            debug: false, include_candidates: false, detail_keys: None, typing: false, style: Style::Fast }
     }
 }
 
@@ -248,7 +266,7 @@ impl Worker {
                 self.engine.clear(); self.metadata.clear(); self.revisions.clear(); self.generation += 1;
                 Ok(json!({"generation": self.generation}))
             }
-            Request::Status => Ok(json!({"protocol": PROTOCOL, "upstream": UPSTREAM,
+            Request::Status => Ok(json!({"protocol": PROTOCOL, "upstream": UPSTREAM, "features": FEATURES,
                 "documents": self.engine.doc_count(), "generation": self.generation})),
             Request::Shutdown => Ok(json!({"stopped": true})),
         }
@@ -294,7 +312,7 @@ impl Worker {
         };
         let opts = SearchOptions { mode: search.mode,
             limit: if search.group == Group::None { search.limit } else { search.limit.saturating_mul(search.per_group).min(500) },
-            now_secs: search.now_secs, debug: search.debug };
+            now_secs: search.now_secs, debug: search.debug, typing: search.typing, relevance: search.style == Style::Relevance };
         let count = self.scope_counts.iter().find(|(generation, scope, _)| *generation == self.generation && *scope == search.scope).map(|(_, _, count)| *count);
         let mut result = self.engine.search_selected_counted(&search.query, &opts, &mut Selection { allow: &allow, choose: &mut choose }, count);
         if count.is_none() {
@@ -306,6 +324,7 @@ impl Worker {
         for hit in &mut result.hits {
             to_utf16_ranges(&hit.title_norm, &mut hit.title_ranges);
             if let Some(excerpt) = &mut hit.excerpt { to_utf16_ranges(&excerpt.text, &mut excerpt.ranges); }
+            for excerpt in &mut hit.excerpts { to_utf16_ranges(&excerpt.text, &mut excerpt.ranges); }
         }
         let group_counts: Vec<_> = groups.into_iter().map(|(key, hits)| json!({"key": key, "total": hits.len()})).collect();
         Ok(json!({"hits": result.hits, "total": total, "counts": counts, "groups": group_counts,

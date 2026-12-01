@@ -11,7 +11,7 @@ import { useOfficePage, useOfficePages, type PageSource } from "../../office.ts"
 function PageImage({ source, page, width, label }: { source: PageSource; page: number; width: number; label: string }) {
   const image = useOfficePage(source, page);
   return (
-    <figure className="office-page" style={{ maxWidth: Math.min(1000, Math.round(width * 0.66)) }}>
+    <figure className="office-page" style={{ width: `calc(min(100%, ${Math.min(1000, Math.round(width * 0.66))}px) * var(--page-zoom, 1))` }}>
       {image.url ? <img src={image.url} alt={label} loading="lazy" /> : <div className="office-page-wait">{image.error ?? "그리는 중…"}</div>}
       <figcaption>{label}</figcaption>
     </figure>

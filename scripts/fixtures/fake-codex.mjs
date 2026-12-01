@@ -54,12 +54,14 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { crc32, deflateSync } from "node:zlib";
 import { pagePng } from "./png.mjs";
+import { teamTurn } from "./fake-team.mjs";
+import { casesTurn } from "./fake-cases.mjs";
 import { SAMPLE_COMMAND, SAMPLE_FILE, SAMPLE_FILE_TEXT, SAMPLE_OUTPUT, SAMPLE_PLAN, SAMPLE_REPLY, SAMPLE_THINKING } from "./sample-reply.mjs";
 
 if (process.argv.includes("--version")) {
@@ -139,7 +141,7 @@ function findCommand(text) {
 const waiting = new Map(); // server request id -> resolve
 let counter = 0;
 let serverRequestId = 1000;
-let rateUsed = 23;
+let rateUsed = Number(process.env.FAKE_CODEX_RATE_USED) || 23;
 
 const rateLimits = () => ({
   limitId: "codex",
@@ -351,6 +353,48 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
     const result = decision === "accept" ? await runCommand(line, thread.cwd, threadId) : { code: null, output: null };
     notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
   }
+  // Grant checks (0.5.7 B2): "[[codex-cmd <line>]]" and "[[codex-patch <path>]]" (any number, in order) the way Codex asks.
+  // A command asks unless the policy is "never", or "on-request" (Codex's 자동 runs it in the sandbox without asking);
+  // a patch is announced by item/started with its paths first and asks only under "untrusted". Commands are NOT run
+  // (the stand-in reports what was decided); an accepted patch writes its file. One message says what happened.
+  // "[[codex-esc <line>]]": the model asks to run it outside the sandbox (a reason with the ask); "[[codex-retry <line>]]":
+  // the sandboxed run failed and Codex asks again for the same item to run it without the sandbox.
+  const steps = [...text.matchAll(/\[\[codex-(cmd|patch|esc|retry) ([^\]]+)\]\]/g)];
+  if (steps.length) {
+    const said = [];
+    for (const [, what, arg] of steps) {
+      const itemId = `${what}_${++counter}`;
+      if (what === "cmd" || what === "esc" || what === "retry") {
+        let decision = "accept";
+        if (thread.approvalPolicy === "untrusted" || thread.approvalPolicy === "on-failure" || what === "esc") {
+          const reason = what === "esc" ? "이 명령은 샌드박스 밖에서 실행해야 합니다" : null;
+          const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId, startedAtMs: Date.now(), environmentId: null, reason, command: arg, cwd: thread.cwd });
+          decision = answer?.decision ?? "decline";
+        }
+        if (what === "retry" && decision === "accept") {
+          const again = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId, startedAtMs: Date.now(), environmentId: null, reason: null, command: arg, cwd: thread.cwd });
+          decision = again?.decision === "accept" ? "accept" : "sandboxed-only";
+        }
+        said.push(`명령 ${arg}: ${decision === "accept" ? "실행함" : decision === "sandboxed-only" ? "샌드박스 밖 재실행 거절됨" : "거절됨"}`);
+      } else {
+        const path = isAbsolute(arg) ? arg : join(thread.cwd, arg);
+        const change = { type: "fileChange", id: itemId, changes: [{ path, kind: { type: "add" }, diff: "+grant" }], status: "inProgress" };
+        notify("item/started", { threadId, turnId, item: change });
+        let decision = "accept";
+        if (thread.approvalPolicy === "untrusted") {
+          const answer = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId, startedAtMs: Date.now(), reason: null, grantRoot: null });
+          decision = answer?.decision ?? "decline";
+        }
+        if (decision === "accept") { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, "grant\n"); }
+        notify("item/completed", { threadId, turnId, item: { ...change, status: decision === "accept" ? "completed" : "declined" } });
+        said.push(`파일 ${arg}: ${decision === "accept" ? "고침" : "거절됨"}`);
+      }
+    }
+    const id = `msg_${++counter}`;
+    notify("item/started", { threadId, turnId, item: { type: "agentMessage", id, text: "", phase: null, memoryCitation: null } });
+    notify("item/agentMessage/delta", { threadId, turnId, itemId: id, delta: `${said.join("\n")} (정책 ${thread.approvalPolicy})\n\n` });
+    notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id, text: `${said.join("\n")} (정책 ${thread.approvalPolicy})\n\n`, phase: null, memoryCitation: null } });
+  }
   if (text.startsWith("[Achmage Workbench · 그림]")) {
     // A drawing: the picture, then one sentence about it.
     const said = await draw(threadId, thread, turnId, text);
@@ -433,6 +477,36 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
     notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
     findLine = decision === "accept" ? `workbench-find 결과 (${sandbox.note}, 종료 코드 ${result.code}):\n\n\`\`\`text\n${result.output.trimEnd()}\n\`\`\`` : "workbench-find: 거절됨";
   }
+  // A project team member (fake-team.mjs, 0.5.7 B5): workbench-team through the thread's sandbox.
+  const teamLine = text.includes("[프로젝트 팀 단계") ? await teamTurn(text, async (line) => {
+    const itemId = `cmd_${++counter}`;
+    let decision = "accept";
+    if (thread.approvalPolicy === "untrusted") {
+      const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId, startedAtMs: Date.now(), environmentId: null, reason: null, command: line, cwd: thread.cwd });
+      decision = answer?.decision ?? "decline";
+    }
+    const command = { type: "commandExecution", id: itemId, command: line, cwd: thread.cwd, processId: null, source: "agent", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+    notify("item/started", { threadId, turnId, item: command });
+    const sandbox = decision === "accept" ? sandboxed(line, thread, threadId) : null;
+    const result = sandbox ? await sandbox.run : { code: 1, output: "declined" };
+    notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
+    return { code: result.code ?? 1, output: result.output ?? "" };
+  }, thread.cwd) : null;
+  // An expert (fake-cases.mjs, 0.5.7 D1): workbench-bot case file / remember through the thread's sandbox, as a team member's tool.
+  const casesLine = !teamLine ? await casesTurn(text, async (line) => {
+    const itemId = `cmd_${++counter}`;
+    let decision = "accept";
+    if (thread.approvalPolicy === "untrusted") {
+      const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId, startedAtMs: Date.now(), environmentId: null, reason: null, command: line, cwd: thread.cwd });
+      decision = answer?.decision ?? "decline";
+    }
+    const command = { type: "commandExecution", id: itemId, command: line, cwd: thread.cwd, processId: null, source: "agent", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+    notify("item/started", { threadId, turnId, item: command });
+    const sandbox = decision === "accept" ? sandboxed(line, thread, threadId) : null;
+    const result = sandbox ? await sandbox.run : { code: 1, output: "declined" };
+    notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
+    return { code: result.code ?? 1, output: result.output ?? "" };
+  }) : null;
   if (text.includes("명령")) {
     const itemId = `cmd_${++counter}`;
     let decision = "accept";
@@ -499,6 +573,14 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
   if (findLine) {
     full += `${findLine}\n\n`;
     notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${findLine}\n\n` });
+  }
+  if (teamLine) {
+    full += `${teamLine}\n`;
+    notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${teamLine}\n` });
+  }
+  if (casesLine) {
+    full += `${casesLine}\n`;
+    notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${casesLine}\n` });
   }
   const skill = text.match(/\[스킬 ([^ ]+) · ([^\]]+)\]/);
   if (skill) {

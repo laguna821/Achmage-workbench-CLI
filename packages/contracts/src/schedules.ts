@@ -20,8 +20,16 @@ export type Schedule = {
   draft?: boolean;
   /** Made from a paired messenger chat: its request carries this origin, so the result goes back to that chat. */
   origin?: import("./channels.ts").RequestOrigin;
-  /** Turned off because the chat that made it was locked or disconnected (shown at the PC; cleared when turned on). */
-  offReason?: "locked" | "disconnected";
+  /** Turned off because the chat that made it was locked or disconnected (shown at the PC; cleared when turned on);
+   *  `retired` (0.5.7 C1): its conversation is in the place of an expert that was retired;
+   *  `team_disbanded` (0.5.7 B4): its conversation belonged to a project team member and the team was disbanded. */
+  offReason?: "locked" | "disconnected" | "retired" | "team_disbanded" | "mission_paused" | "mission_ended" | "expert_paused";
+  /**
+   * (0.5.7 C3) A standing mission's schedule: it wakes that mission (its precheck, its request, actor `expert`), not a
+   * request of `text`. Written by the gateway only (the mission's route), never read from a schedule body.
+   * `mission_paused` / `mission_ended` / `expert_paused` above: turned off because of it; turned on only by a person.
+   */
+  mission?: { expertId: string; missionId: string };
 };
 
 export type SchedulePolicy = {

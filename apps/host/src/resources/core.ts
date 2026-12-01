@@ -70,13 +70,18 @@ export function pressureAfter(before: boolean, facts: MachineFacts): boolean {
   return before ? facts.availableBytes < low + PRESSURE_MARGIN : facts.availableBytes < low;
 }
 
-/** A request waiting for a slot: its conversation, its id, when it was asked, whether its conversation is on screen. */
-export type Waiting = { sessionId: string; requestId: string; at: number; shown: boolean };
+/**
+ * A request waiting for a slot: its conversation, its id, when it was asked, whether its conversation is on screen.
+ * `background` (0.5.7 F1): work nobody is waiting on at the keyboard — a project team's step, a standing mission's wake.
+ */
+export type Waiting = { sessionId: string; requestId: string; at: number; shown: boolean; background?: boolean };
 
 /**
  * The line: one entry per conversation (its oldest waiting request — a conversation's own requests keep
  * their order), then: waited ≥ AGED_MS first (oldest first), then conversations on screen, then the rest,
- * each in the order asked.
+ * each in the order asked. (0.5.7 F1) Background work yields: every request a person is waiting on — in ANY
+ * conversation, on screen or not — goes before it; among themselves background requests keep the same order
+ * (waited ≥ AGED_MS first). Nothing running is stopped.
  */
 export function lineOrder<T extends Waiting>(entries: readonly T[], now: number): T[] {
   const first = new Map<string, T>();
@@ -84,7 +89,7 @@ export function lineOrder<T extends Waiting>(entries: readonly T[], now: number)
     const known = first.get(entry.sessionId);
     if (!known || entry.at < known.at) first.set(entry.sessionId, entry);
   }
-  const rank = (entry: T) => (now - entry.at >= AGED_MS ? 0 : entry.shown ? 1 : 2);
+  const rank = (entry: T) => (entry.background ? 3 : 0) + (now - entry.at >= AGED_MS ? 0 : entry.shown && !entry.background ? 1 : 2);
   // Stable: two asked in the same millisecond keep the order they came in.
   return [...first.values()].sort((a, b) => rank(a) - rank(b) || a.at - b.at);
 }

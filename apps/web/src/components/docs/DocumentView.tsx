@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ensureEditorAiShown, hasEditorAi } from "../../editor-ai.ts";
 import { failure, type Notify } from "../../top-notice.ts";
 import { diagramComponents } from "../Diagram.tsx";
@@ -23,6 +23,8 @@ import { DiffView } from "./DiffView.tsx";
 import { HtmlView } from "./HtmlView.tsx";
 import { MarkdownEditor, type EditorSelection } from "./MarkdownEditor.tsx";
 import { PdfView } from "./PdfView.tsx";
+import { PageZoomControl } from "./PageZoom.tsx";
+import { pageZoomKey, stepPageZoom, usePageZoom } from "../../page-zoom.ts";
 import { HwpxView } from "./HwpxView.tsx";
 import { DesignView, type DesignHandle, type DesignStatus } from "./DesignView.tsx";
 import { DesignCompare } from "./DesignCompare.tsx";
@@ -869,6 +871,43 @@ export default function DocumentView({
   // Where the document was read comes back when this view returns from another mode.
   const bodyRef = useRef<HTMLDivElement>(null);
   useKeptPosition(bodyRef, `doc:${artifactId}`, { initial: uiState?.reading, onChange: (reading) => onUiState?.({ reading }) });
+  // 0.5.7: pages shown as pictures (PDF, 쪽 보기) are made smaller or larger with Ctrl + wheel, Ctrl + / − / 0 or the
+  // control at the bottom right; the size is kept per document (page-zoom.ts). `pageZoomOn` says the body shows such pages.
+  const [pageZoom, setPageZoom] = usePageZoom(artifactId);
+  const pageZoomOn = useRef(false);
+  const pageZoomNow = useRef(pageZoom);
+  pageZoomNow.current = pageZoom;
+  const hasArtifact = Boolean(artifact);
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    let wheeled = 0;
+    const onWheel = (event: WheelEvent) => {
+      if (!pageZoomOn.current || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      // A touchpad's pinch sends many small steps: one zoom step per notch's worth.
+      wheeled += event.deltaMode === 0 ? event.deltaY : event.deltaY * 40;
+      if (Math.abs(wheeled) < 40) return;
+      setPageZoom(stepPageZoom(pageZoomNow.current, wheeled < 0 ? 1 : -1));
+      wheeled = 0;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!pageZoomOn.current || event.defaultPrevented || event.isComposing) return;
+      const asked = pageZoomKey(event);
+      if (asked === null || !body.getClientRects().length) return;
+      // Only the document in front: the focused pane's tab, no dialog over it, not while typing in a field.
+      const pane = body.closest(".pane");
+      if (pane && pane.getAttribute("data-pane-active") !== "true") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=textbox]")) return;
+      if ([...document.querySelectorAll("[aria-modal='true']")].some((modal) => !modal.contains(body))) return;
+      event.preventDefault();
+      setPageZoom(asked === 0 ? 1 : stepPageZoom(pageZoomNow.current, asked));
+    };
+    body.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKey);
+    return () => { body.removeEventListener("wheel", onWheel); window.removeEventListener("keydown", onKey); };
+  }, [setPageZoom, hasArtifact]);
   // The right sidebar's outline of this document jumps to a heading: the editor's line when the
   // source is shown, else the heading drawn in the preview.
   const editorAt = useRef(editorView);
@@ -941,6 +980,9 @@ export default function DocumentView({
   // 쪽 보기 first (or the person went to 쪽 보기): pictures of the pages; the first wish to edit starts the editor.
   const readingFirst = !hosted && wordEditor && !(compare || viewing) && (mode === "pages" || (artifact.format === "pdf" && mode === "preview" && docOpen === "pages"));
   const editIntent = () => { setPagesAsked(false); void changeMode("edit"); };
+  // Pages as pictures in the body (not an editor, not a comparison): the page size control and keys apply.
+  const pageView = !compare && !viewing && !(officeEditing && everWriter.current) && (artifact.format === "pdf" || (hangul && mode === "pages") || (office && mode === "pages" && !pagesAsked));
+  pageZoomOn.current = pageView;
   const stoodIn = narrowView(artifact.format);
   // After a conflict: my edits become the next revision; the other one stays in the history.
   const keepMine = async () => {
@@ -1146,6 +1188,7 @@ export default function DocumentView({
           api={api}
           artifactId={artifactId}
           revision={artifact.revision}
+          zoom={pageZoom}
           onSelection={setSelection}
           onEdit={remoteReader ? undefined : async (edit) => {
             try {
@@ -1434,7 +1477,7 @@ export default function DocumentView({
         <DocProposalBand proposals={waitingProposals} sessions={state.sessions} revision={artifact.revision} pictured={design || office || hangul} primary={!noticeHoldsKey}
           onCompare={(proposal) => void showProposal(proposal)} onApply={(proposal) => void apply(proposal)} onDiscard={(proposal) => void discard(proposal)} />
       ) : null}
-      <div className="doc-body" ref={bodyRef} inert={!lease.canWrite && everWriter.current && Boolean(design || officeEditing)}>
+      <div className="doc-body" ref={bodyRef} inert={!lease.canWrite && everWriter.current && Boolean(design || officeEditing)} style={pageView ? { "--page-zoom": pageZoom } as CSSProperties : undefined}>
         {officeEditing && everWriter.current ? (
           <OfficeEditor ref={officeRef} api={api} artifact={artifact} access={lease.access()} sessionId={lease.registration?.view.sessionId ?? null} hidden={Boolean(compare || viewing)} covered={coverShown} onStatus={setOfficeStatus} onAiPanel={onEditorAi} onPageDrawn={() => setEditorDrawn(true)} viewPosition={uiState?.office} onViewPosition={(office) => onUiState?.({ office })} onReload={onEditorReload} onNotice={onToast} onWarning={onHangulWarning} onCopied={onOpenArtifact} onPresent={onPresent}
             onPrepareAi={(revision) => lease.sync(false, revision)} onAiSettings={onAiSettings}
@@ -1457,6 +1500,7 @@ export default function DocumentView({
           </div>
         ) : body}
       </div>
+      {pageView ? <PageZoomControl zoom={pageZoom} onZoom={setPageZoom} /> : null}
       {markdownDoc && lease.canWrite ? (
         <InlineDraw
           api={api}

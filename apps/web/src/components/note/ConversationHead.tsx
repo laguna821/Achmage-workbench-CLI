@@ -128,6 +128,9 @@ export function useNoteMenu({ api, state, work, session, actions, cwd, pickFile,
             <MenuSeparator />
             <MenuItem icon="folder" more keepOpen hint={filed || "분류 없음"} onSelect={go("folder")}>분류 옮기기</MenuItem>
             {session ? <MenuItem icon="edit" onSelect={onRename}>이름 바꾸기</MenuItem> : null}
+            {/* 0.5.7 entrance C: a finished conversation (not the creator's, not a team member's) starts the same creator. */}
+            {session && actions.repeatLater && !session.creator && !session.teamMember && !session.archivedAt && session.status === "idle" && (session.previewAt || session.preview)
+              ? <MenuItem icon="refresh" onSelect={() => { close(); actions.repeatLater!(session); }}>이 작업을 다음에도 맡기기</MenuItem> : null}
           </>
         ) : view === "new" ? (
           <>

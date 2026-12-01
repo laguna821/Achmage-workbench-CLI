@@ -2,7 +2,7 @@ import { withParticle } from "@workbench/contracts";
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AGENT_COLUMN_MIN, CHAT_MIN, COLUMN_GAP, RATIO_MAX, RATIO_MIN, besideFit, clampRatio } from "../../companion.ts";
 import { usePhoneLayout } from "../../mobile-layout.ts";
-import { Icon } from "../Icon.tsx";
+import { Icon, type IconName } from "../Icon.tsx";
 import "../../styles/companion.css";
 
 // What the arrangements on screen ask the right sidebar to leave them: for each one that is side
@@ -33,7 +33,7 @@ export const useBesideRoom = () => useSyncExternalStore(watchRooms, besideRoom);
 const Replaces = createContext(false);
 /** True inside an AI that replaces its document on a phone: the back key is its one way back. */
 export const useBesideReplaces = () => useContext(Replaces);
-export function Beside({ chat, content, over, chatMin = CHAT_MIN, contentMin = CHAT_MIN, ratio, onRatio, resetRatio = 0.4, chatLabel, contentLabel, backLabel, onDismiss, onCovered }: {
+export function Beside({ chat, content, over, chatMin = CHAT_MIN, contentMin = CHAT_MIN, ratio, onRatio, resetRatio = 0.4, chatLabel, contentLabel, backLabel, onDismiss, onCovered, switchName, contentIcon = "file" }: {
   chat: ReactNode | null;
   content: ReactNode | null;
   /** Which side is the companion: the one that lies over the other when both do not fit. */
@@ -53,6 +53,10 @@ export function Beside({ chat, content, over, chatMin = CHAT_MIN, contentMin = C
   onDismiss?: () => void;
   /** The conversation is covered by what lies over it (true), or back on screen (false). */
   onCovered?: (covered: boolean) => void;
+  /** The one-at-a-time key's name for the conversation side (default: the AI's name from chatLabel). */
+  switchName?: string;
+  /** The one-at-a-time key's icon for the other side (0.5.7: the 작전지도 is a list, not a file). */
+  contentIcon?: IconName;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -156,7 +160,7 @@ export function Beside({ chat, content, over, chatMin = CHAT_MIN, contentMin = C
     onDismiss();
   };
   const otherName = backLabel ?? contentLabel;
-  const aiName = chatLabel.replace(/\s*대화$/, "");
+  const aiName = switchName ?? chatLabel.replace(/\s*대화$/, "");
 
   // Keyed children of one parent: a side keeps its place in the tree while the other comes and goes.
   return (
@@ -167,7 +171,7 @@ export function Beside({ chat, content, over, chatMin = CHAT_MIN, contentMin = C
             <Icon name="chat" size={16} /><span>{aiName}</span>
           </button>
           <button type="button" className={`beside-switch-key${front === "content" ? " active" : ""}`} aria-pressed={front === "content"} onClick={() => setFront("content")}>
-            <Icon name="file" size={16} /><span className="beside-back-name">{otherName}</span>
+            <Icon name={contentIcon} size={16} /><span className="beside-back-name">{otherName}</span>
           </button>
         </div>
       ) : null}

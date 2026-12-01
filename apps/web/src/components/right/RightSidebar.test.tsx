@@ -113,6 +113,19 @@ describe("the right sidebar's frame", () => {
     expect(edge.getAttribute("aria-valuenow")).toBe("424");
   });
 
+  it("goes back to its first width on a double-click of the edge or Enter; Home/End to its bounds (0.5.7)", () => {
+    const saved = vi.fn();
+    render(<Frame prefs={{ rightSidebar: { open: true, width: 400 } }} onPrefs={saved} />);
+    const edge = within(sidebar()).getByRole("separator", { name: "오른쪽 사이드바 너비" });
+    expect(edge.getAttribute("title")).toContain("두 번 누르면");
+    fireEvent.doubleClick(edge);
+    expect(saved).toHaveBeenLastCalledWith({ rightSidebar: { open: true, width: 280, tab: "outline" } });
+    fireEvent.keyDown(edge, { key: "End" });
+    expect(saved).toHaveBeenLastCalledWith({ rightSidebar: { open: true, width: 440, tab: "outline" } });
+    fireEvent.keyDown(edge, { key: "Enter" });
+    expect(saved).toHaveBeenLastCalledWith({ rightSidebar: { open: true, width: 280, tab: "outline" } });
+  });
+
   it("lays over a narrow window without being remembered, and closes on a choice", () => {
     const saved = vi.fn();
     render(<Frame compact onPrefs={saved} />);

@@ -1,0 +1,1353 @@
+import { randomUUID } from "node:crypto";
+import type {
+  CommandReceipt, DoneCriterion, EvidenceRef, GrantSubject, GrantUsage, JournalEntry, PermissionRequest, PolicyDecision, ProjectNote, ProjectWrite, ProposalRevision,
+  RequestActor, RunAction, RunState, RunView, RunWaitingList, Session, StepOutput, StepState, Team, TranscriptItem, Work,
+  WorkbenchEvent, WorkflowRun, WorkflowStep,
+} from "@workbench/contracts";
+import { STEP_STATE_LABEL } from "@workbench/contracts";
+import { HttpError } from "../errors.ts";
+import type { Span } from "../project-note.ts";
+import { placeEntries, rebuildSpan } from "./journal-note.ts";
+import { journalText, type Delivery, type EvidenceNames, type JournalFact, type OutputFact } from "./journal-text.ts";
+import { byteBudget, type ByteBudget } from "./file-hash.ts";
+import { checkFile, insideFolder } from "./run-files.ts";
+import { moveStep, type StepEvent, type TurnFacts } from "./run-machine.ts";
+import type { RunStore } from "./run-store.ts";
+import { OVERRULE_DECISION, REPEAT_ALLOWED, REWORK_ALLOWED, REWORK_LINE, TEAM_REPEAT_LINE, repeats, type Earlier } from "./limit-rules.ts";
+import { answerRequest, checkRequest, handoverPath, holdRequest, line, nudgeRequest, resumeRequest, stepRequest, type Arrival, type HandoverRef } from "./run-text.ts";
+
+// 일감 · 단계 (0.5.7 B5 / B6 / B7, plan § 3.8 / § 3.9): a project team's run of an approved plan, advanced by the
+// GATEWAY — never by a model. One step at a time: the next starts when the one before is `verified` (or skipped by a
+// person). A step's request goes into the member's conversation through `TaskService.submit` with
+// `commandId = wf.<run>.<step>.<attempt>` and the actor `{ kind: "team", runId, stepId }`, never activating it.
+//
+// Delivery is not completion: a delivered request is `dispatched`; its own user item makes it `running`; its turn ending
+// `completed` with the member's `done` (and every declared output found inside the project and hashed by the gateway)
+// makes it `turn_done`; it is `verified` when no review / verify step follows it, or when that step passed it. A lost
+// answer or a restart while dispatched / running → `needs_check`, never sent again by itself (AC-03). Every transition
+// that matters to a person adds one journal entry (journal-text.ts) and the project note's `## 업무일지` is a projection
+// of those entries (journal-note.ts).
+//
+// The grant unit (B2) is not in this branch: what this service needs from it and gives it is `RunHooks` and the two
+// methods `held` / `unattended` — wired in ONE place (bots/gateway.ts `gatewayBots(..., runHooks)`).
+
+/** What other units hand in (all optional). */
+export type RunHooks = {
+  /**
+   * Unit B2: the person's choice on a held request goes back to the broker. The answer says how the step goes on:
+   * `turn` — the engine's turn that was held continues (nothing is sent); `request` — the member is told the choice in a
+   * new request (the held turn already ended).
+   */
+  answerHold?: (holdId: string, choice: "once" | "add" | "deny") => HoldAnswer | Promise<HoldAnswer>;
+  /** Unit B2: run this request of this conversation under the read-only grant (원본 확인 턴). False / absent: it could not. */
+  readOnlyTurn?: (input: { sessionId: string; requestId: string; workId: string; subject: GrantSubject }) => boolean | Promise<boolean>;
+  /** Unit C: a lent expert's lesson as a memory candidate (`ExpertService.offer`); answers the expert's name. */
+  offerLesson?: (expertId: string, text: string, evidence: EvidenceRef[], by: RequestActor) => { name: string } | Promise<{ name: string }>;
+  /**
+   * 0.5.7 D2: told once a run ends `done` (by rule or by the person), after its record and journal entry are written. The
+   * hook must be idempotent (bots/offer-lend.ts keys on run and step; it also looks again at the gateway's start).
+   */
+  ended?: (run: WorkflowRun) => void | Promise<void>;
+  /** Whether a person is looking at this conversation now (the attention presence); absent: nobody. */
+  present?: (sessionId: string) => boolean;
+  /**
+   * Unit B2 (grant-broker.ts `budgetRefusal`): asked before a step's request is dispatched (its first request, a rework,
+   * 다시 실행, a 원본 확인 턴, a resume after a wait) for a team that has a grant. A line: nothing is sent; the step waits
+   * for the person with one card (이어서 하기 / 여기까지).
+   */
+  budgetRefusal?: (grantId: string) => string | null;
+  /** Unit B2 (grant-broker.ts `reportUsage`): the grant's use, called whenever it changes (never for a team without a grant). */
+  reportUsage?: (grantId: string, usage: GrantUsage) => void;
+  /**
+   * 0.5.7 F1: the member's engine's 5-hour usage is nearly used (the 세션 잇기 number): the line and when to look again;
+   * null: work may start. Asked before a step's request nobody asked for at this moment (not 다시 실행, a 원본 확인 턴,
+   * 회신 옴 — the person's own). Per conversation: a team with members on two engines holds only the full one's steps.
+   */
+  usageFull?: (sessionId: string) => { line: string; until: number } | null;
+};
+
+export type RunNotes = {
+  /** The note as it is now (a snapshot read: an outside edit is recorded first). */
+  read: (work: Work) => ProjectNote;
+  /** One guarded span written from the revision read (Projects.writePlanSpan: body edit, nothing else touched). */
+  write: (workId: string, summary: string, span: (text: string) => Span | null, baseRevision: number | null) => ProjectWrite;
+};
+
+export type RunOptions = {
+  runs: RunStore;
+  team: (teamId: string) => Team | null;
+  sessions: () => ReadonlyMap<string, Session>;
+  works: () => ReadonlyMap<string, Work>;
+  items: (sessionId: string) => readonly TranscriptItem[];
+  /** TaskService.submit into a member's conversation (mode queue, never activating it). */
+  submit: (input: { sessionId: string; commandId: string; text: string }, actor: RequestActor) => Promise<CommandReceipt>;
+  /** A notice item in a member's conversation (the person's card: `ask`). */
+  upsertItem: (sessionId: string, item: TranscriptItem) => void;
+  subscribe: (listener: (event: WorkbenchEvent) => void) => () => void;
+  publish: (event: WorkbenchEvent) => void;
+  notes: RunNotes;
+  /** A document of the project at this path (its id and revision), if it is one. */
+  documentAt?: (workId: string, absPath: string) => { artifactId: string; revision: number } | null;
+  /** Names for the journal's evidence line (a document's title, a conversation's name). */
+  names?: EvidenceNames;
+  scrub: (text: string) => string;
+  hooks?: RunHooks;
+  now?: () => number;
+  /** How long the journal waits before trying the note again (doubles to 60 s). */
+  retryMs?: number;
+  /** How often outside waits with a date are looked at (default 60 s); 0: only by `tick()`. */
+  tickMs?: number;
+};
+
+/** 0.5.7 D2: `workbench-team done --lesson` (one line, this many characters). */
+export const DONE_LESSON = 300;
+/** How a held request's answer reaches the member (`turn`: its turn goes on; `request`: a new request tells it), and what 범위에 추가 could not add. */
+export type HoldAnswer = "turn" | "request" | { how: "turn" | "request"; notAdded?: string[] };
+const HOLD_KIND: Record<string, string> = { command: "명령 실행", edit: "파일 변경", read: "파일 읽기", fetch: "인터넷 읽기", mcp: "도구 사용", other: "요청" };
+
+/** Bytes the gateway hashes for one tool call, and for one step's request (security round, finding 2; as the cases'). */
+export const RUN_FILE_BYTES = { perCall: 128 * 1024 * 1024, perRequest: 512 * 1024 * 1024 } as const;
+
+export const RUN_LIMITS = { summary: 400, question: 500, choices: 5, choice: 100, awaited: 300, note: 600, answer: 2_000, lesson: 500, lessons: 10, outputs: 10, evidence: 10, key: 120, waitDays: 365, arrivedNote: 2_000 } as const;
+
+const IN_FLIGHT: ReadonlySet<StepState> = new Set(["dispatched", "running"]);
+const FINAL: ReadonlySet<StepState> = new Set(["verified", "skipped"]);
+const ENDED: ReadonlySet<RunState> = new Set(["done", "cancelled"]);
+const HOLD_CHOICES = ["이번만 허용", "범위에 추가", "거절"] as const;
+const BUDGET_CHOICES = ["이어서 하기", "여기까지"] as const;
+type BudgetHold = NonNullable<Extract<NonNullable<WorkflowStep["waiting"]>, { kind: "person" }>["budget"]>;
+type Gated = "first" | "rework" | "retry" | "check" | "resume";
+/** 0.5.7 F1: what a limit says before a step's request goes (null: it may go). */
+type LimitHold = { line: string; cause: NonNullable<BudgetHold["cause"]>; until: number | null };
+const CARD_HEAD: Record<NonNullable<BudgetHold["cause"]>, string> = { budget: "허락 범위의 한도", usage: "사용 한도", repeat: "같은 요청 반복" };
+const pad2 = (value: number) => String(value).padStart(2, "0");
+/** The local day a dispatch counts on (runsToday): YYYY-MM-DD. */
+const dayOf = (at: number) => { const date = new Date(at); return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`; };
+const HOLD_VALUE = { "이번만 허용": "once", "범위에 추가": "add", "거절": "deny" } as const;
+const isReviewer = (step: WorkflowStep | undefined) => Boolean(step && (step.kind === "review" || step.kind === "verify"));
+const commandOf = (runId: string, stepId: string, attempt: number) => `wf.${runId}.${stepId}.${attempt}`;
+const userOf = (item: TranscriptItem) => (item.kind === "user" && item.id.startsWith("user:wf.") ? item.id.slice(5) : null);
+
+export class ToolRefusal extends Error {}
+
+export class RunService {
+  private readonly options: RunOptions;
+  private readonly chains = new Map<string, Promise<unknown>>();
+  private readonly notes = new Map<string, Promise<unknown>>();
+  private readonly retries = new Map<string, { timer: ReturnType<typeof setTimeout>; delay: number }>();
+  /** The usage last reported per grant (a report is made only when it changed). */
+  private readonly reported = new Map<string, string>();
+  private readonly unsubscribe: () => void;
+  private readonly ticker: ReturnType<typeof setInterval> | null;
+  private closed = false;
+  hooks: RunHooks;
+
+  constructor(options: RunOptions) {
+    this.options = options;
+    this.hooks = options.hooks ?? {};
+    this.unsubscribe = options.subscribe((event) => this.observe(event));
+    const every = options.tickMs ?? 60_000;
+    this.ticker = every > 0 ? setInterval(() => { void this.tick(); }, every) : null;
+    this.ticker?.unref?.();
+  }
+
+  private get store() { return this.options.runs; }
+  private now() { return this.options.now?.() ?? Date.now(); }
+  private scrub(text: string) { return this.options.scrub(text); }
+  private changed(run: Pick<WorkflowRun, "id" | "workId" | "teamId" | "proposalId">) {
+    this.options.publish({ type: "bots.changed", proposalId: run.proposalId, workId: run.workId, teamId: run.teamId, runId: run.id });
+  }
+
+  close() {
+    this.closed = true;
+    this.unsubscribe();
+    if (this.ticker) clearInterval(this.ticker);
+    for (const { timer } of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
+  }
+
+  /** One run's work at a time: every change of a run goes through here (tool calls, events, a person's actions). */
+  private serial<T>(runId: string, work: () => Promise<T> | T): Promise<T> {
+    const before = this.chains.get(runId) ?? Promise.resolve();
+    const next = before.then(work, work);
+    const kept = next.catch(() => undefined);
+    this.chains.set(runId, kept);
+    void kept.then(() => { if (this.chains.get(runId) === kept) this.chains.delete(runId); });
+    return next;
+  }
+
+  /** Waits for every queued change (tests, rigs). */
+  async settled() {
+    for (let round = 0; round < 20; round += 1) {
+      const pending = [...this.chains.values(), ...this.notes.values()];
+      if (!pending.length) return;
+      await Promise.all(pending);
+    }
+  }
+
+  // ── reading ────────────────────────────────────────────────────────────────────────────────
+
+  run(id: string): WorkflowRun {
+    const run = this.store.run(id);
+    if (!run) throw new HttpError(404, "run_missing", "일감을 찾지 못했습니다.");
+    return run;
+  }
+
+  runs(workId: string | null = null): WorkflowRun[] { return this.store.runs(workId); }
+
+  /** A project's journal entries, oldest first. */
+  entries(workId: string): JournalEntry[] { return this.store.journal(workId); }
+
+  /** Runs not ended and those ended in the last day (the snapshot's). */
+  recent(): WorkflowRun[] { return this.store.recent(this.now() - 24 * 60 * 60 * 1000); }
+
+  private step(run: WorkflowRun, stepId: string): WorkflowStep {
+    const step = run.steps.find((entry) => entry.id === stepId);
+    if (!step) throw new HttpError(404, "step_missing", "단계를 찾지 못했습니다.");
+    return step;
+  }
+
+  view(id: string): RunView {
+    const run = this.run(id);
+    const team = this.options.team(run.teamId);
+    const current = this.current(run.steps);
+    const members = (team?.members ?? []).map((member) => {
+      const mine = run.steps.filter((step) => step.memberId === member.id);
+      const shown = (current && current.memberId === member.id ? current : null) ?? mine.filter((step) => step.startedAt !== null).at(-1) ?? null;
+      return { memberId: member.id, name: member.name, sessionId: member.sessionId, stepId: shown?.id ?? null, state: shown?.state ?? null };
+    });
+    const actions = this.actionsOf(run, current);
+    return { run, journal: this.store.runJournal(id), members, current: current ? { stepId: current.id, actions: actions.step } : null, actions: actions.run };
+  }
+
+  private actionsOf(run: WorkflowRun, current: WorkflowStep | null): { run: RunAction[]; step: RunAction[] } {
+    if (ENDED.has(run.state)) return { run: ["rebuild_journal"], step: [] };
+    const step: RunAction[] = [];
+    if (current) {
+      if (current.state === "waiting_person") step.push("answer", "skip");
+      else if (current.state === "waiting_external") step.push("arrived", "skip");
+      else if (current.state === "needs_check") step.push(current.checking ? "skip" : "check_turn", "retry", "skip");
+      else if (current.state === "failed") step.push("retry", "skip");
+      else if (!IN_FLIGHT.has(current.state)) step.push("skip");
+    }
+    const busy = current ? IN_FLIGHT.has(current.state) : false;
+    const run_: RunAction[] = ["tick", "rebuild_journal"];
+    if (!busy) run_.unshift("end");
+    return { run: run_, step: [...new Set(step)] };
+  }
+
+  /** 「지금」: what waits for a person, for a reply, and what needs checking — over every live run. */
+  waiting(workId: string | null = null): RunWaitingList {
+    const list: RunWaitingList = { person: [], external: [], check: [] };
+    for (const run of this.store.live()) {
+      if (workId && run.workId !== workId) continue;
+      const team = this.options.team(run.teamId);
+      const current = this.current(run.steps);
+      const name = (step: WorkflowStep) => team?.members.find((member) => member.id === step.memberId)?.name ?? step.role ?? null;
+      if (!current) {
+        const open = run.doneCriteria.filter((criterion) => criterion.state !== "met").length;
+        if (open) list.person.push({ runId: run.id, stepId: null, workId: run.workId, title: run.title, member: null, kind: "person", line: `완료 기준 ${run.doneCriteria.length}개 중 ${open}개가 아직 충족으로 표시되지 않았습니다. 확인하거나 「여기까지」로 끝내 주세요.`, since: run.updatedAt });
+        continue;
+      }
+      const waiting = current.waiting;
+      const base = { runId: run.id, stepId: current.id, workId: run.workId, title: run.title, member: name(current) };
+      if (current.state === "waiting_person" && waiting?.kind === "person") list.person.push({ ...base, kind: "person", line: waiting.question, ...(waiting.choices?.length ? { choices: waiting.choices } : {}), since: waiting.askedAt });
+      else if (current.state === "waiting_external" && waiting?.kind === "external") list.external.push({ ...base, kind: "external", line: waiting.for, since: waiting.since });
+      else if (current.state === "needs_check" || current.state === "failed") list.check.push({ ...base, kind: "check", line: current.problem ?? (current.state === "failed" ? "단계가 실패했습니다." : "결과를 확인하지 못했습니다."), since: current.endedAt ?? run.updatedAt });
+    }
+    return list;
+  }
+
+  /** The step a person acts on: the first not finished, past a work step whose review step comes next. */
+  private current(steps: readonly WorkflowStep[]): WorkflowStep | null {
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index]!;
+      if (FINAL.has(step.state)) continue;
+      if (step.state === "turn_done" && step.kind === "work" && isReviewer(steps[index + 1])) continue;
+      return step;
+    }
+    return null;
+  }
+
+  private derive(run: WorkflowRun): RunState {
+    if (ENDED.has(run.state)) return run.state;
+    const current = this.current(run.steps);
+    if (!current) return "waiting_person";
+    switch (current.state) {
+      case "waiting_person": return "waiting_person";
+      case "waiting_external": return "waiting_external";
+      case "needs_check": return "needs_check";
+      case "failed": return "failed";
+      default:
+        if (run.steps.every((step) => step.startedAt === null)) return "planned";
+        return current.kind === "work" ? "running" : "verifying";
+    }
+  }
+
+  // ── B3's hook: the run of an approved plan ─────────────────────────────────────────────────
+
+  /**
+   * `ProvisionHooks.startRun`: the run of `revision` for `team`, made once — the same (team, revision hash) answers the
+   * same run (a restart in the middle of provisioning calls it again). Its first step is sent right after.
+   */
+  startRun(team: Team, revision: ProposalRevision): string {
+    const existing = this.store.runOf(team.id, revision.hash);
+    if (existing) { this.kick(existing.id); return existing.id; }
+    const at = this.now();
+    const runId = randomUUID();
+    const steps: WorkflowStep[] = [...revision.steps].sort((a, b) => a.seq - b.seq).map((planned) => {
+      const member = team.members.find((entry) => entry.name === planned.role);
+      return {
+        id: randomUUID(), runId, seq: planned.seq, memberId: member?.id ?? "", kind: planned.kind, instruction: planned.instruction, handsOver: [...planned.handsOver],
+        state: "pending", attempt: 1, commandId: null, sessionId: member?.sessionId ?? null, waiting: null, outputs: [], summary: null, verdict: null,
+        startedAt: null, endedAt: null, role: planned.role, requestId: null, sent: 0, nudged: false, declared: null, checking: null, problem: null, lessons: [],
+      };
+    });
+    const criteria: DoneCriterion[] = revision.doneCriteria.map((text, index) => ({ id: `c${index + 1}`, text, state: "open", evidence: [], checkedBy: null }));
+    const run: WorkflowRun = { id: runId, workId: team.workId, teamId: team.id, proposalId: team.proposalId, title: revision.title, goal: revision.goal, doneCriteria: criteria,
+      state: "planned", steps, createdAt: at, updatedAt: at, endedAt: null, revisionHash: revision.hash, endedBy: null, journalProblem: null };
+    try {
+      this.store.addRun(run);
+    } catch (error) {
+      // Made meanwhile by another call for the same pair (UNIQUE): that one is the run.
+      const again = this.store.runOf(team.id, revision.hash);
+      if (again) return again.id;
+      throw error;
+    }
+    this.journal(run, null, { kind: "run_started", title: run.title, steps: steps.length, criteria: criteria.length, team: "프로젝트 팀" }, [], { kind: "team", runId, stepId: steps[0]?.id ?? "-" }, `run:${runId}:started`);
+    this.changed(run);
+    this.report(run);
+    this.kick(runId);
+    return runId;
+  }
+
+  /** Advances a run soon (not inside the caller's transaction). */
+  private kick(runId: string) {
+    const timer = setTimeout(() => { if (!this.closed) void this.serial(runId, () => this.advance(runId)).catch(() => undefined); }, 0);
+    timer.unref?.();
+  }
+
+  /** At the gateway's start: steps that were in flight are `needs_check` (never sent again); dated waits are looked at; the journal catches up. */
+  async resumeAll(): Promise<void> {
+    for (const run of this.store.live()) {
+      await this.serial(run.id, async () => {
+        const now = this.run(run.id);
+        for (const step of now.steps) {
+          if (!IN_FLIGHT.has(step.state)) continue;
+          this.apply(now, step, "restart");
+        }
+        await this.advance(run.id);
+      });
+    }
+    await this.tick();
+    for (const workId of this.store.pendingWorks()) this.project(workId);
+  }
+
+  // ── the machine applied ──────────────────────────────────────────────────────────────────────
+
+  /** Applies `event` to a step (the machine's answer recorded), or throws the refusal. */
+  private apply(run: WorkflowRun, step: WorkflowStep, event: StepEvent, facts?: TurnFacts, patch: Partial<WorkflowStep> = {}): WorkflowStep {
+    const move = moveStep(step.state, event, facts);
+    if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+    const at = this.now();
+    const next: WorkflowStep = { ...step, ...patch, state: move.state, attempt: move.attempt === "next" ? step.attempt + 1 : step.attempt };
+    if (move.state === "needs_check" || move.state === "failed" || FINAL.has(move.state) || move.state === "turn_done") next.endedAt = at;
+    if (move.problem && !patch.problem) next.problem = move.problem === "restart" ? "앱이 다시 시작될 때 진행 중이었습니다. 결과를 확인하지 못했습니다."
+      : move.problem === "lost" ? "보낸 요청의 결과를 받지 못했습니다."
+      : move.problem === "no_done" ? "턴이 끝났지만 끝났다는 알림(done)이 없었습니다."
+      : move.problem === "check" ? "원본 확인 턴이 끝났지만 끝났다는 알림이 없었습니다."
+      : "선언한 결과물을 확인하지 못했습니다.";
+    if (move.state !== "needs_check" && move.state !== "failed" && patch.problem === undefined) next.problem = null;
+    this.store.transaction(() => {
+      this.store.saveStep(next);
+      const fresh = this.run(run.id);
+      this.store.saveRun({ ...fresh, state: this.derive(fresh), updatedAt: at });
+    });
+    if (move.state === "needs_check" && move.problem === "restart") {
+      this.journal(run, next, { kind: "needs_check", role: next.role ?? "팀원", seq: next.seq, cause: "restart", missing: [] }, [], null, `check:${next.id}:${next.requestId ?? next.attempt}:restart`);
+    }
+    this.changed(run);
+    this.report(run);
+    return next;
+  }
+
+  private saveStep(run: WorkflowRun, step: WorkflowStep) {
+    this.store.transaction(() => {
+      this.store.saveStep(step);
+      const fresh = this.run(run.id);
+      this.store.saveRun({ ...fresh, state: this.derive(fresh), updatedAt: this.now() });
+    });
+    this.changed(run);
+    this.report(run);
+  }
+
+  // ── the grant's budget (B2's broker decides; this unit reports and asks) ─────────────────────
+
+  private grantOf(run: Pick<WorkflowRun, "teamId">): string | null {
+    return this.options.team(run.teamId)?.grantId ?? null;
+  }
+
+  /**
+   * The grant's use now. `runsToday`: step requests dispatched under this grant since local midnight — a step's first
+   * request, a rework, 다시 실행, a 원본 확인 턴, a resume after a wait (not the nudge, an answer, a hold's choice), kept in
+   * `workflow_budget`. `concurrent`: steps of this grant's runs in flight now (dispatched / running). `steps`: steps of this
+   * grant's runs that are verified or skipped.
+   */
+  usage(grantId: string): GrantUsage {
+    const runs = this.store.runs().filter((run) => this.grantOf(run) === grantId);
+    let concurrent = 0, steps = 0;
+    for (const run of runs) for (const step of run.steps) {
+      if (!ENDED.has(run.state) && IN_FLIGHT.has(step.state)) concurrent += 1;
+      if (FINAL.has(step.state)) steps += 1;
+    }
+    return { runsToday: this.store.dispatches(grantId, dayOf(this.now())), concurrent, steps };
+  }
+
+  /** Reports the grant's use when it changed since the last report (a team without a grant: nothing is called). */
+  private report(run: Pick<WorkflowRun, "teamId">) {
+    const grantId = this.grantOf(run);
+    if (!grantId || !this.hooks.reportUsage) return;
+    const usage = this.usage(grantId);
+    const key = JSON.stringify(usage);
+    if (this.reported.get(grantId) === key) return;
+    this.reported.set(grantId, key);
+    try { this.hooks.reportUsage(grantId, usage); } catch { this.reported.delete(grantId); }
+  }
+
+  /** The budget refused: nothing is sent; the step waits for the person with ONE card (이어서 하기 / 여기까지). */
+  private budgetHold(run: WorkflowRun, step: WorkflowStep, line_: string, budget: Omit<BudgetHold, "line">): WorkflowStep {
+    const at = this.now();
+    const shown = line(line_, 300);
+    const cause = budget.cause ?? "budget";
+    const cardItemId = `wf-card:${step.id}:${step.attempt}:${cause}:${at}`;
+    const question = `${CARD_HEAD[cause]}: ${shown}`;
+    const next = this.apply(run, step, "budget", undefined, { waiting: { kind: "person", question, choices: [...BUDGET_CHOICES], askedAt: at, cardItemId, budget: { ...budget, line: shown } } });
+    if (step.sessionId) this.options.upsertItem(step.sessionId, { kind: "notice", id: cardItemId, level: "info", text: `사람 기다림 · 「${line(step.role ?? "팀원", 40)}」의 ${step.seq}단계 요청을 보내지 않았습니다(${CARD_HEAD[cause]}): ${shown} (보기: 이어서 하기 / 여기까지)`, at, ask: "open" });
+    this.journal(run, next, { kind: "budget", role: step.role ?? "팀원", seq: step.seq, line: shown, ...(cause !== "budget" ? { cause } : {}) }, [], null, `budget:${cardItemId}`);
+    return next;
+  }
+
+  /**
+   * 0.5.7 F1: the limits before a step's request goes, in order — the grant's budget (every gated request, as B5 did);
+   * then, only for a request nobody asked for at this moment (`person` false): the member engine's 5-hour usage, a
+   * step sent back for rework more than REWORK_ALLOWED times, the same request text REPEAT_ALLOWED times in the window.
+   */
+  private limitHold(run: WorkflowRun, step: WorkflowStep, sessionId: string, why: Gated, text: string | undefined, person: boolean): LimitHold | null {
+    const grantId = this.grantOf(run);
+    if (grantId && this.hooks.budgetRefusal) {
+      const refusal = this.hooks.budgetRefusal(grantId);
+      if (refusal) return { line: refusal, cause: "budget", until: null };
+    }
+    if (person) return null;
+    const full = this.hooks.usageFull?.(sessionId) ?? null;
+    if (full) return { line: full.line, cause: "usage", until: full.until };
+    if (why === "rework" && step.attempt - 1 > REWORK_ALLOWED) {
+      const reviewer = run.steps.filter((entry) => entry.seq > step.seq && entry.declared?.verdict === "rework").at(-1)?.role ?? "검토";
+      return { line: REWORK_LINE(reviewer, step.role ?? "팀원", step.attempt - 1), cause: "repeat", until: null };
+    }
+    if (text !== undefined) {
+      const earlier: Earlier[] = this.options.items(sessionId).flatMap((item) => item.kind === "user" ? [{ text: item.text, at: item.at, person: !item.actor || item.actor.kind === "person" || item.actor.kind === "messenger" }] : []);
+      if (repeats(earlier, text, this.now()) >= REPEAT_ALLOWED) return { line: TEAM_REPEAT_LINE, cause: "repeat", until: null };
+    }
+    return null;
+  }
+
+  /** The gateway's rule: what comes next, one step at a time. */
+  private async advance(runId: string): Promise<void> {
+    for (let guard = 0; guard < 200; guard += 1) {
+      let run = this.run(runId);
+      if (ENDED.has(run.state)) return;
+      const team = this.options.team(run.teamId);
+      if (!team || team.state === "disbanded") {
+        const at = this.now();
+        this.store.saveRun({ ...run, state: "cancelled", endedAt: at, updatedAt: at });
+        this.report(run);
+        this.journal(run, null, { kind: "disbanded" }, [], null, `run:${run.id}:disbanded`);
+        this.changed(run);
+        return;
+      }
+      const current = this.current(run.steps);
+      if (!current) {
+        const met = run.doneCriteria.filter((criterion) => criterion.state === "met").length;
+        const last = run.steps.at(-1);
+        if (met === run.doneCriteria.length && (!last || last.state === "verified")) {
+          const at = this.now();
+          this.store.saveRun({ ...run, state: "done", endedAt: at, updatedAt: at, endedBy: "rule" });
+          this.report(run);
+          this.journal(run, null, { kind: "ended", by: "rule", met, total: run.doneCriteria.length, lastVerified: true }, [], null, `run:${run.id}:ended`);
+          this.ended(run.id);
+        } else if (run.state !== "waiting_person") this.store.saveRun({ ...run, state: "waiting_person", updatedAt: this.now() });
+        this.changed(run);
+        return;
+      }
+      if (current.state === "turn_done") {
+        // A review / verify step whose verdict was not applied yet (a restart in between): applied now.
+        if (current.kind !== "work" && current.declared?.kind === "verdict") {
+          await this.applyVerdict(run, current, current.declared, { kind: "item", sessionId: current.sessionId ?? "", itemId: `user:${current.declared.requestId}` });
+          return;
+        }
+        // A work step with no review step after it: done + outputs found is all the plan asks.
+        this.apply(run, current, "pass");
+        continue;
+      }
+      if (current.state === "pending" || current.state === "rework") {
+        await this.dispatch(run, current, current.state === "rework" ? "rework" : "first");
+        run = this.run(runId);
+        return;
+      }
+      const state = this.derive(run);
+      if (state !== run.state) { this.store.saveRun({ ...run, state, updatedAt: this.now() }); this.changed(run); }
+      return;
+    }
+  }
+
+  private member(run: WorkflowRun, step: WorkflowStep) {
+    const team = this.options.team(run.teamId);
+    const member = team?.members.find((entry) => entry.id === step.memberId) ?? null;
+    return { team, member, sessionId: member?.sessionId ?? step.sessionId };
+  }
+
+  private workOf(run: WorkflowRun): Work {
+    const work = this.options.works().get(run.workId);
+    if (!work) throw new HttpError(404, "work_missing", "프로젝트를 찾지 못했습니다.");
+    return work;
+  }
+
+  /** The hand-over documents a step reads: the previous step's (a review: the reviewed step's), and what it reviews. */
+  private material(run: WorkflowRun, step: WorkflowStep): { handovers: HandoverRef[]; reviewed: { role: string; outputs: string[] } | null; reworkNote: string | null } {
+    const before = run.steps.filter((entry) => entry.seq < step.seq);
+    const handoverOf = (entry: WorkflowStep): HandoverRef | null => {
+      const output = entry.outputs.find((out) => out.handover && out.path);
+      return output ? { path: output.path!, sha256: output.sha256, from: entry.role ?? "팀원", summary: entry.summary } : null;
+    };
+    let reviewed: { role: string; outputs: string[] } | null = null;
+    const handovers: HandoverRef[] = [];
+    if (isReviewer(step)) {
+      const target = [...before].reverse().find((entry) => entry.kind === "work" && entry.state !== "skipped");
+      if (target) {
+        reviewed = { role: target.role ?? "팀원", outputs: target.outputs.filter((out) => out.path && !out.handover).map((out) => out.path!) };
+        const handover = handoverOf(target);
+        if (handover) handovers.push(handover);
+      }
+    } else {
+      const previous = [...before].reverse().find((entry) => entry.state !== "skipped" && entry.outputs.some((out) => out.handover));
+      const handover = previous ? handoverOf(previous) : null;
+      if (handover) handovers.push(handover);
+    }
+    const after = run.steps.filter((entry) => entry.seq > step.seq && entry.declared?.verdict === "rework");
+    const reworkNote = step.state === "rework" || step.attempt > 1 ? after.at(-1)?.declared?.note ?? null : null;
+    return { handovers, reviewed, reworkNote };
+  }
+
+  /**
+   * Sends a request of the step and records it BEFORE sending (a crash after the send is seen as in flight →
+   * needs_check). `why`: the step's request (first / retry / rework), or another request of the same attempt.
+   */
+  private async dispatch(run: WorkflowRun, step: WorkflowStep, why: "first" | "retry" | "rework" | "nudge" | "answer" | "resume" | "check" | "hold", text?: string,
+    extra: { checking?: { requestId: string; readOnly: boolean } | null; /** F1 D: the person let it go past a limit, once. */ overrule?: boolean; /** F1: the person asked for it now. */ person?: boolean } = {}): Promise<WorkflowStep> {
+    const { sessionId } = this.member(run, step);
+    const work = this.workOf(run);
+    if (!sessionId) {
+      const failed = this.apply(run, step, step.state === "pending" || step.state === "rework" ? "start" : "answer", undefined, { problem: "이 단계를 맡을 팀원 대화가 없습니다." });
+      return this.apply(run, failed, "rejected", undefined, { problem: "이 단계를 맡을 팀원 대화가 없습니다." });
+    }
+    // The grant's budget, asked before anything is recorded or sent (B2). A team without a grant is never asked.
+    // (F1) Then the engine's usage and the loop guards. The person's 이어서 하기 on such a card lets ONE request past.
+    const gated = why === "first" || why === "rework" || why === "retry" || why === "check" || why === "resume";
+    const grantId = gated ? this.grantOf(run) : null;
+    if (gated && !extra.overrule) {
+      const person = extra.person ?? (why === "retry" || why === "check");
+      const held = this.limitHold(run, step, sessionId, why, text, person);
+      if (held) return this.budgetHold(run, step, held.line, { why, from: step.state, text: text ?? null, checking: extra.checking ?? null, ...(held.cause !== "budget" ? { cause: held.cause, until: held.until } : {}) });
+    }
+    if (grantId) this.store.countDispatch(grantId, dayOf(this.now()));
+    const event: StepEvent = why === "first" || why === "rework" ? "start" : why === "retry" ? "retry" : why === "check" ? "check_turn" : why === "nudge" ? "turn_completed" : why === "resume" ? "signal" : "answer";
+    const fresh = why === "first" || why === "rework" || why === "retry";
+    const attempt = why === "retry" ? step.attempt + 1 : step.attempt;
+    const commandId = commandOf(run.id, step.id, attempt);
+    const sent = fresh ? 1 : (step.sent ?? 0) + 1;
+    const requestId = sent === 1 ? commandId : `${commandId}.${sent}`;
+    const body = text ?? stepRequest({
+      projectTitle: work.title, runTitle: run.title, goal: run.goal, step: { ...step, attempt }, stepsTotal: run.steps.length,
+      ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value),
+    });
+    const at = this.now();
+    let next: WorkflowStep;
+    if (why === "nudge") {
+      next = { ...step, state: "dispatched", requestId, sent, nudged: true, declared: null };
+      this.saveStep(run, next);
+    } else {
+      next = this.apply(run, step, event, undefined, {
+        sessionId, commandId, requestId, sent, declared: null, waiting: null,
+        ...(fresh ? { nudged: false, outputs: [], summary: null, verdict: null, startedAt: at, endedAt: null, checking: null, problem: null } : {}),
+        ...(extra.checking !== undefined ? { checking: extra.checking } : {}),
+      });
+    }
+    let receipt: CommandReceipt | null = null;
+    try {
+      receipt = await this.options.submit({ sessionId, commandId: requestId, text: body }, { kind: "team", runId: run.id, stepId: step.id });
+    } catch (error) {
+      receipt = { commandId: requestId, targetRunId: "", sessionId, payloadHash: "", status: error instanceof HttpError && error.status < 500 ? "rejected" : "outcome_unknown", resultRef: null, detail: error instanceof Error ? error.message : String(error), createdAt: at, updatedAt: at };
+    }
+    const now = this.store.step(step.id)!;
+    const sameRequest = now.requestId === requestId;
+    let delivery: Delivery;
+    if (receipt.status === "outcome_unknown" || receipt.status === "accepted" || receipt.status === "running") {
+      delivery = "unknown";
+      if (sameRequest && IN_FLIGHT.has(now.state)) this.apply(this.run(run.id), now, "lost");
+    } else if (receipt.status === "rejected") {
+      delivery = "refused";
+      if (sameRequest && now.state === "dispatched") this.apply(this.run(run.id), now, "rejected", undefined, { problem: line(receipt.detail ?? "요청이 대화에 들어가지 못했습니다.", 300) });
+    } else {
+      const items = this.options.items(sessionId);
+      delivery = items.some((item) => item.id === `user:${requestId}`) || now.state !== "dispatched" || !sameRequest ? "turn" : "queued";
+    }
+    const role = step.role ?? "팀원";
+    const key = `dispatch:${requestId}`;
+    if (why === "first" || why === "retry" || why === "rework" || why === "check") {
+      if (why === "retry" || why === "check") this.journal(run, next, { kind: "person", action: why === "retry" ? "retry" : "check_turn", role, seq: step.seq, attempt, delivery }, [], { kind: "person" }, key);
+      else this.journal(run, next, { kind: "dispatched", role, seq: step.seq, stepKind: step.kind, attempt, delivery, why, line: delivery === "refused" ? receipt.detail : null }, [], { kind: "team", runId: run.id, stepId: step.id }, key);
+    } else if (delivery === "unknown" || delivery === "refused") {
+      this.journal(run, next, delivery === "unknown" ? { kind: "needs_check", role, seq: step.seq, cause: "lost", missing: [] } : { kind: "failed", role, seq: step.seq, engineLine: receipt.detail, refused: true }, [], null, key);
+    }
+    return this.store.step(step.id)!;
+  }
+
+  // ── what the gateway observes ──────────────────────────────────────────────────────────────
+
+  private observe(event: WorkbenchEvent) {
+    if (this.closed || event.type !== "item.upserted") return;
+    const { item, sessionId } = event;
+    const started = userOf(item);
+    const ended = item.kind === "turnEnd" && item.requestId?.startsWith("wf.") ? item.requestId : null;
+    const requestId = started ?? ended;
+    if (!requestId) return;
+    const found = this.store.stepsOf(sessionId, ["dispatched", "running", "needs_check", "waiting_person", "waiting_external", "turn_done"]).find((step) => step.requestId === requestId);
+    if (!found) return;
+    void this.serial(found.runId, async () => {
+      const run = this.run(found.runId);
+      const step = this.step(run, found.id);
+      if (step.requestId !== requestId) return;
+      if (started) {
+        if (step.state === "dispatched" || step.state === "needs_check") this.apply(run, step, "turn_started");
+        return;
+      }
+      if (item.kind !== "turnEnd") return;
+      await this.turnEnded(run, step, item);
+    }).catch(() => undefined);
+  }
+
+  private engineLine(sessionId: string, requestId: string): string | null {
+    const items = this.options.items(sessionId);
+    const from = items.findIndex((entry) => entry.id === `user:${requestId}`);
+    const after = from >= 0 ? items.slice(from) : items.slice(-20);
+    const error = after.findLast((entry) => entry.kind === "notice" && entry.level === "error");
+    return error?.kind === "notice" ? line(error.text, 300, (text) => this.scrub(text)) : null;
+  }
+
+  private async turnEnded(run: WorkflowRun, step: WorkflowStep, end: Extract<TranscriptItem, { kind: "turnEnd" }>) {
+    const sessionId = step.sessionId!;
+    const role = step.role ?? "팀원";
+    const itemRef: EvidenceRef = { kind: "item", sessionId, itemId: end.id };
+    if (end.cause === "restart") {
+      if (IN_FLIGHT.has(step.state)) this.apply(run, step, "restart");
+      return;
+    }
+    if (end.status !== "completed") {
+      if (step.state === "waiting_person" || step.state === "waiting_external") return;
+      const engineLine = this.engineLine(sessionId, step.requestId!) ?? (end.cause === "stop" ? "사람이 멈췄습니다." : end.cause === "crash" ? "엔진이 멈췄습니다." : null);
+      const failed = this.apply(run, step, "turn_failed", undefined, { problem: engineLine ?? "턴이 끝나지 못했습니다.", checking: null });
+      this.journal(run, failed, { kind: "failed", role, seq: step.seq, engineLine, refused: false }, [itemRef], null, `failed:${step.requestId}`);
+      await this.advance(run.id);
+      return;
+    }
+    if (step.state === "waiting_person" || step.state === "waiting_external") return;
+    const declared = step.declared && step.declared.requestId === step.requestId ? step.declared : null;
+    // Outputs looked at again now: what the member declared must still be there, and its hash is taken at the end.
+    const work = this.workOf(run);
+    const outputs: StepOutput[] = [];
+    const facts: OutputFact[] = [];
+    // The turn end looks at what `done` declared (≤ its own budget) within one call's budget (security round, finding 2).
+    const turnBudget = byteBudget(RUN_FILE_BYTES.perCall, "턴 끝 확인");
+    if (declared?.kind === "done") {
+      for (const output of step.outputs) {
+        if (!output.path) { outputs.push(output); continue; }
+        const checked = await checkFile(work.cwd, output.path, [turnBudget]);
+        if (checked.ok) {
+          const document = this.options.documentAt?.(run.workId, checked.abs) ?? null;
+          outputs.push({ ...output, sha256: checked.sha256, artifactId: document?.artifactId ?? output.artifactId, revision: document?.revision ?? output.revision ?? null });
+          facts.push({ path: checked.path, sha256: checked.sha256, problem: null });
+        } else {
+          outputs.push({ ...output, sha256: null });
+          facts.push({ path: output.path, sha256: null, problem: checked.line });
+        }
+      }
+    }
+    const outputsOk = declared?.kind === "verdict" || (Boolean(declared) && facts.every((fact) => !fact.problem));
+    const checking = Boolean(step.checking);
+    const move = moveStep(step.state, "turn_completed", { declared: Boolean(declared), outputsOk, nudged: Boolean(step.nudged), checking });
+    if (!move.ok) return;
+    if (move.ok && move.nudge) {
+      await this.dispatch(run, step, "nudge", nudgeRequest(step));
+      return;
+    }
+    const after = this.apply(run, step, "turn_completed", { declared: Boolean(declared), outputsOk, nudged: Boolean(step.nudged), checking }, { outputs: declared?.kind === "done" ? outputs : step.outputs, checking: null });
+    if (after.state === "needs_check") {
+      const cause = !declared ? (checking ? "check" : "no_done") : "outputs";
+      this.journal(run, after, { kind: "needs_check", role, seq: step.seq, cause, missing: facts.filter((fact) => fact.problem) }, [itemRef], null, `check:${step.requestId}`);
+      await this.advance(run.id);
+      return;
+    }
+    if (after.state !== "turn_done") return;
+    const index = run.steps.findIndex((entry) => entry.id === step.id);
+    const following = run.steps[index + 1];
+    const nextRole = run.steps.slice(index + 1).find((entry) => !FINAL.has(entry.state))?.role ?? null;
+    if (declared?.kind === "done") {
+      const evidence: EvidenceRef[] = [...outputs.filter((output) => output.path && output.sha256).map((output) => ({ kind: "file" as const, path: output.path!, sha256: output.sha256! })),
+        ...outputs.filter((output) => output.artifactId).map((output) => ({ kind: "document" as const, artifactId: output.artifactId!, revision: output.revision ?? null })), itemRef];
+      this.journal(run, after, { kind: "done", role, seq: step.seq, outputs: facts, summary: after.summary, reviewer: step.kind === "work" && isReviewer(following) ? following!.role ?? "검토" : null, nextRole, last: index === run.steps.length - 1 }, evidence, { kind: "team", runId: run.id, stepId: step.id }, `done:${step.requestId}`);
+      await this.advance(run.id);
+      return;
+    }
+    if (declared?.kind === "verdict") await this.applyVerdict(this.run(run.id), this.step(this.run(run.id), step.id), declared, itemRef);
+  }
+
+  /** A review / verify step's verdict, at the end of its turn: the reviewed step passes or goes back; criteria marked. */
+  private async applyVerdict(run: WorkflowRun, step: WorkflowStep, declared: NonNullable<WorkflowStep["declared"]>, itemRef: EvidenceRef) {
+    const index = run.steps.findIndex((entry) => entry.id === step.id);
+    const target = [...run.steps.slice(0, index)].reverse().find((entry) => entry.kind === "work" && entry.state !== "skipped") ?? null;
+    const verdict = declared.verdict ?? "passed";
+    const at = this.now();
+    const fileRefs = (declared.evidence ?? []).filter((ref) => ref.kind === "file");
+    const met: { n: number; evidence: string[] }[] = [];
+    const criteria = run.doneCriteria.map((criterion, position) => {
+      const n = position + 1;
+      if (step.kind === "verify" && declared.met?.includes(n)) { met.push({ n, evidence: fileRefs.map((ref) => (ref.kind === "file" ? ref.path : "")) }); return { ...criterion, state: "met" as const, evidence: [...fileRefs, itemRef], checkedBy: "verify" as const }; }
+      if (step.kind === "verify" && declared.unmet?.includes(n)) return { ...criterion, state: "unmet" as const, evidence: [itemRef], checkedBy: "verify" as const };
+      return criterion;
+    });
+    this.store.saveRun({ ...this.run(run.id), doneCriteria: criteria, updatedAt: at });
+    let reworkAttempt = target?.attempt ?? 1;
+    if (verdict === "passed") {
+      this.apply(this.run(run.id), step, "pass", undefined, { verdict: "passed", summary: declared.note ?? null });
+      if (target && target.state === "turn_done") this.apply(this.run(run.id), this.step(this.run(run.id), target.id), "pass", undefined, { verdict: "passed" });
+    } else if (target) {
+      const reworked = this.apply(this.run(run.id), this.step(this.run(run.id), target.id), "rework", undefined, { verdict: "rework" });
+      reworkAttempt = reworked.attempt;
+      // Every step after the reworked one up to this verdict waits for its turn again.
+      for (const between of this.run(run.id).steps.filter((entry) => entry.seq > target.seq && entry.seq <= step.seq)) {
+        if (between.state === "turn_done" || between.state === "verified") this.apply(this.run(run.id), between, "reset", undefined, between.id === step.id ? { verdict: "rework", summary: declared.note ?? null } : {});
+      }
+    } else {
+      this.apply(this.run(run.id), step, "pass", undefined, { verdict, summary: declared.note ?? null });
+    }
+    const nextRole = run.steps.slice(index + 1).find((entry) => !FINAL.has(entry.state))?.role ?? null;
+    this.journal(run, step, { kind: "verdict", role: step.role ?? "검토", seq: step.seq, reviewedRole: target?.role ?? "앞 단계", verdict, note: declared.note ?? null, met, unmet: step.kind === "verify" ? declared.unmet ?? [] : [], nextRole, attempt: reworkAttempt, last: index === run.steps.length - 1 },
+      [...fileRefs, itemRef], { kind: "team", runId: run.id, stepId: step.id }, `verdict:${step.requestId}`);
+    await this.advance(run.id);
+  }
+
+  // ── the member's tool (team-tool.ts parses; these decide) ──────────────────────────────────
+
+  /** The member's run and its step in flight (or its last step, for `status`). */
+  private mine(sessionId: string): { run: WorkflowRun; step: WorkflowStep } | null {
+    const steps = this.store.stepsOf(sessionId, ["dispatched", "running", "waiting_person", "waiting_external", "needs_check", "turn_done", "failed", "rework", "pending", "verified", "skipped"]);
+    const live = steps.map((step) => ({ step, run: this.store.run(step.runId) })).filter((entry) => entry.run && !ENDED.has(entry.run.state)) as { step: WorkflowStep; run: WorkflowRun }[];
+    const inFlight = live.find((entry) => IN_FLIGHT.has(entry.step.state));
+    return inFlight ?? live.find((entry) => entry.step.state === "waiting_person" || entry.step.state === "waiting_external") ?? live.at(-1) ?? null;
+  }
+
+  private inFlight(sessionId: string): { run: WorkflowRun; step: WorkflowStep } {
+    const found = this.mine(sessionId);
+    if (!found || !IN_FLIGHT.has(found.step.state)) throw new ToolRefusal(found && (found.step.state === "waiting_person" || found.step.state === "waiting_external") ? "이 단계는 지금 기다리는 중입니다. 답이나 회신이 오면 Workbench가 요청을 보냅니다." : "지금 맡은 단계가 없습니다. Workbench가 단계 요청을 보낸 뒤에 쓸 수 있습니다.");
+    return found;
+  }
+
+  /** `workbench-team status`. */
+  status(sessionId: string): string {
+    const found = this.mine(sessionId);
+    if (!found) return "지금 맡은 단계가 없습니다.";
+    const { run, step } = found;
+    const { handovers, reviewed } = this.material(run, step);
+    const lines = [
+      `목표: ${line(run.goal, 600)}`,
+      `내 단계: ${step.seq}단계(${run.steps.length}단계 중) · ${step.kind === "work" ? "작업" : step.kind === "review" ? "검토" : "확인"} · 시도 ${step.attempt} · 상태: ${STEP_STATE_LABEL[step.state]}`,
+      `할 일: ${line(step.instruction, 600)}`,
+      `넘길 것: ${step.handsOver.length ? step.handsOver.map((entry) => line(entry, 200)).join(", ") : "따로 정한 것 없음"}`,
+      ...(step.kind === "work" ? [`인계 문서 자리: ${handoverPath(step)}`] : []),
+      `넘겨받은 인계 문서: ${handovers.length ? handovers.map((entry) => entry.path).join(", ") : "없음"}`,
+      ...(reviewed ? [`검토할 결과물: ${reviewed.outputs.length ? reviewed.outputs.join(", ") : "(없음)"}`] : []),
+      ...(step.kind === "verify" ? run.doneCriteria.map((criterion, index) => `완료 기준 ${index + 1}: ${line(criterion.text, 300)} (${criterion.state === "met" ? "충족" : criterion.state === "unmet" ? "미충족" : "아직"})`) : []),
+      ...(step.waiting?.kind === "person" ? [`사람의 답을 기다림: ${line(step.waiting.question, 300)}`] : step.waiting?.kind === "external" ? [`회신을 기다림: ${line(step.waiting.for, 300)}`] : []),
+      ...(step.declared ? [`이번 요청에서 알린 것: ${step.declared.kind === "done" ? "done" : `verdict ${step.declared.verdict === "passed" ? "--pass" : "--rework"}`} (턴이 끝나면 Workbench가 확인합니다)`] : []),
+    ];
+    return lines.join("\n");
+  }
+
+  /** Bytes a step's current request may still have hashed (its tool calls together), forgotten oldest first. */
+  private readonly requestBytes = new Map<string, ByteBudget>();
+
+  /** One call's budget and the step request's (security round, finding 2). */
+  private fileBudgets(step: WorkflowStep): ByteBudget[] {
+    const key = step.requestId ?? step.id;
+    let request = this.requestBytes.get(key);
+    if (!request) {
+      request = byteBudget(RUN_FILE_BYTES.perRequest, "이 단계 요청");
+      this.requestBytes.set(key, request);
+      if (this.requestBytes.size > 1_000) this.requestBytes.delete(this.requestBytes.keys().next().value!);
+    }
+    return [byteBudget(RUN_FILE_BYTES.perCall, "이번 요청"), request];
+  }
+
+  /** `workbench-team done`: outputs checked and hashed now (and again when the turn ends). */
+  async done(sessionId: string, input: { summary: string; outputs: string[]; handover: string | null; lesson?: string | null }): Promise<string> {
+    const { run } = this.inFlight(sessionId);
+    return this.serial(run.id, async () => {
+      const { run: now, step } = this.inFlight(sessionId);
+      if (step.kind !== "work") throw new ToolRefusal("검토 · 확인 단계는 workbench-team verdict 로 끝냅니다.");
+      const budgets = this.fileBudgets(step);
+      const summary = line(input.summary, RUN_LIMITS.summary, (text) => this.scrub(text));
+      if (!summary) throw new ToolRefusal("--summary 에 한두 문장으로 무엇을 했는지 적어 주세요.");
+      if (input.outputs.length > RUN_LIMITS.outputs) throw new ToolRefusal(`결과물은 ${RUN_LIMITS.outputs}개까지 알릴 수 있습니다.`);
+      const work = this.workOf(now);
+      let handover = input.handover;
+      if (!handover && step.handsOver.length) {
+        const fallback = await checkFile(work.cwd, handoverPath(step), budgets);
+        if (fallback.ok) handover = fallback.path;
+        else throw new ToolRefusal(`이 단계는 넘길 것이 있어 인계 문서가 필요합니다. ${handoverPath(step)} 에 Markdown으로 쓰고 --handover 로 알려 주세요.`);
+      }
+      if (!handover && !input.outputs.length) throw new ToolRefusal("결과물이 하나도 없습니다. --output <경로> 로 프로젝트 안의 결과 파일을 알려 주세요.");
+      const problems: string[] = [];
+      const outputs: StepOutput[] = [];
+      // Repeats dropped before anything is read (security round, finding 2).
+      const all = [...input.outputs.map((path) => ({ path, handover: false })), ...(handover ? [{ path: handover, handover: true }] : [])]
+        .filter((entry, index, list) => list.findIndex((other) => other.path.trim() === entry.path.trim() && other.handover === entry.handover) === index);
+      for (const entry of all) {
+        const checked = await checkFile(work.cwd, entry.path, budgets);
+        if (!checked.ok) { problems.push(`${line(checked.path, 200)}: ${checked.line}`); continue; }
+        if (entry.handover && !/\.md$/i.test(checked.path)) { problems.push(`${checked.path}: 인계 문서는 Markdown(.md) 파일이어야 합니다.`); continue; }
+        if (outputs.some((output) => output.path === checked.path)) { if (entry.handover) outputs.find((output) => output.path === checked.path)!.handover = true; continue; }
+        const document = this.options.documentAt?.(now.workId, checked.abs) ?? null;
+        outputs.push({ path: checked.path, artifactId: document?.artifactId ?? null, sha256: checked.sha256, handover: entry.handover, revision: document?.revision ?? null });
+      }
+      if (problems.length) throw new ToolRefusal(`결과물을 확인하지 못해 받지 않았습니다.\n${problems.map((entry) => `- ${entry}`).join("\n")}`);
+      const lesson = input.lesson ? line(input.lesson, DONE_LESSON, (text) => this.scrub(text)) || null : null;
+      this.apply(now, step, "declare", undefined, { outputs, summary, declared: { kind: "done", at: this.now(), requestId: step.requestId!, ...(lesson ? { lesson } : {}) } });
+      return `받았습니다: 결과물 ${outputs.length}개(${outputs.map((output) => `${output.path}${output.handover ? " · 인계" : ""}`).join(", ")}).\n이 턴이 끝나면 Workbench가 파일을 다시 확인합니다. 끝난 것으로 표시하는 것은 그 뒤${run.steps.some((entry) => entry.seq > step.seq && isReviewer(entry)) ? "이고, 다음 검토 단계의 의견도 필요합니다" : "입니다"}.`;
+    });
+  }
+
+  /** `workbench-team verdict` (review / verify steps). */
+  async verdict(sessionId: string, input: { pass: boolean; note: string | null; met: number[]; unmet: number[]; evidence: string[] }): Promise<string> {
+    const { run } = this.inFlight(sessionId);
+    return this.serial(run.id, async () => {
+      const { run: now, step } = this.inFlight(sessionId);
+      if (step.kind === "work") throw new ToolRefusal("작업 단계는 workbench-team done 으로 끝냅니다. verdict 는 검토 · 확인 단계만 씁니다.");
+      const note = input.note ? line(input.note, RUN_LIMITS.note, (text) => this.scrub(text)) : null;
+      if (!input.pass && !note) throw new ToolRefusal("--rework 에는 --note 로 고칠 점을 적어 주세요.");
+      if ((input.met.length || input.unmet.length) && step.kind !== "verify") throw new ToolRefusal("완료 기준 표시(--met / --unmet)는 확인 단계만 할 수 있습니다.");
+      const total = now.doneCriteria.length;
+      for (const n of [...input.met, ...input.unmet]) if (!Number.isInteger(n) || n < 1 || n > total) throw new ToolRefusal(`완료 기준 번호는 1부터 ${total}까지입니다.`);
+      if (input.met.some((n) => input.unmet.includes(n))) throw new ToolRefusal("같은 기준을 충족과 미충족으로 함께 표시할 수 없습니다.");
+      if (input.met.length && !input.evidence.length) throw new ToolRefusal("충족으로 표시하려면 근거 파일이 필요합니다: --evidence <경로>. 읽지 못한 것은 충족으로 표시하지 마세요.");
+      if (input.evidence.length > RUN_LIMITS.evidence) throw new ToolRefusal(`근거는 ${RUN_LIMITS.evidence}개까지입니다.`);
+      const work = this.workOf(now);
+      const evidence: EvidenceRef[] = [];
+      const problems: string[] = [];
+      const budgets = this.fileBudgets(step);
+      for (const path of [...new Set(input.evidence.map((entry) => entry.trim()))]) {
+        const checked = await checkFile(work.cwd, path, budgets);
+        if (checked.ok) evidence.push({ kind: "file", path: checked.path, sha256: checked.sha256 });
+        else problems.push(`${line(checked.path, 200)}: ${checked.line}`);
+      }
+      if (problems.length) throw new ToolRefusal(`근거 파일을 확인하지 못해 받지 않았습니다.\n${problems.map((entry) => `- ${entry}`).join("\n")}`);
+      this.apply(now, step, "declare", undefined, { declared: { kind: "verdict", at: this.now(), requestId: step.requestId!, verdict: input.pass ? "passed" : "rework", note, met: input.met, unmet: input.unmet, evidence } });
+      return `받았습니다: ${input.pass ? "통과" : "다시 작업"} 의견.${input.met.length ? ` 충족 표시: ${input.met.join(", ")}번.` : ""}${input.unmet.length ? ` 미충족 표시: ${input.unmet.join(", ")}번.` : ""}\n이 턴이 끝나면 Workbench가 반영합니다.`;
+    });
+  }
+
+  /** `workbench-team ask`: the step waits for the person; one card. */
+  async ask(sessionId: string, input: { question: string; choices: string[] }): Promise<string> {
+    const { run } = this.inFlight(sessionId);
+    return this.serial(run.id, () => {
+      const { run: now, step } = this.inFlight(sessionId);
+      const question = line(input.question, RUN_LIMITS.question, (text) => this.scrub(text));
+      if (!question) throw new ToolRefusal("--question 에 물을 것을 적어 주세요.");
+      if (input.choices.length > RUN_LIMITS.choices) throw new ToolRefusal(`보기는 ${RUN_LIMITS.choices}개까지입니다.`);
+      const choices = input.choices.map((choice) => line(choice, RUN_LIMITS.choice, (text) => this.scrub(text))).filter(Boolean);
+      const waited = this.waitPerson(now, step, question, choices, undefined);
+      this.journal(now, waited, { kind: "asked", role: step.role ?? "팀원", seq: step.seq, question, choices: choices.length }, [], { kind: "team", runId: now.id, stepId: step.id }, `ask:${waited.waiting?.kind === "person" ? waited.waiting.cardItemId : step.id}`);
+      return "물었습니다. 사람의 답이 오면 Workbench가 이 대화로 보냅니다. 이 턴은 여기서 마치세요.";
+    });
+  }
+
+  private waitPerson(run: WorkflowRun, step: WorkflowStep, question: string, choices: string[], hold: Extract<NonNullable<WorkflowStep["waiting"]>, { kind: "person" }>["hold"], event: StepEvent = "ask"): WorkflowStep {
+    const at = this.now();
+    const cardItemId = `wf-card:${step.id}:${step.attempt}:${(step.sent ?? 0)}:${at}`;
+    const next = this.apply(run, step, event, undefined, { waiting: { kind: "person", question, ...(choices.length ? { choices } : {}), askedAt: at, cardItemId, ...(hold ? { hold } : {}) } });
+    const who = step.role ?? "팀원";
+    this.options.upsertItem(step.sessionId!, { kind: "notice", id: cardItemId, level: "info", text: `사람 기다림 · 「${line(who, 40)}」${hold ? "의 요청이 허락 범위 밖입니다" : "의 질문"}: ${question}${choices.length ? ` (보기: ${choices.join(" / ")})` : ""}`, at, ask: "open" });
+    return next;
+  }
+
+  /** `workbench-team wait`: quietly waits for something outside. */
+  async wait(sessionId: string, input: { for: string; until: string | null; key: string | null; folder: string | null }): Promise<string> {
+    const { run } = this.inFlight(sessionId);
+    return this.serial(run.id, () => {
+      const { run: now, step } = this.inFlight(sessionId);
+      const awaited = line(input.for, RUN_LIMITS.awaited, (text) => this.scrub(text));
+      if (!awaited) throw new ToolRefusal("--for 에 무엇을 기다리는지 적어 주세요.");
+      let until: number | null = null;
+      if (input.until) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?$/.exec(input.until.trim());
+        const date = match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), match[4] ? Number(match[4]) : 9, match[5] ? Number(match[5]) : 0) : null;
+        if (!date || Number.isNaN(date.getTime()) || date.getMonth() !== Number(match![2]) - 1) throw new ToolRefusal("--until 은 YYYY-MM-DD (또는 YYYY-MM-DD HH:MM) 입니다.");
+        until = date.getTime();
+        if (until <= this.now()) throw new ToolRefusal("--until 이 이미 지난 날짜입니다.");
+        if (until > this.now() + RUN_LIMITS.waitDays * 86_400_000) throw new ToolRefusal(`--until 은 ${RUN_LIMITS.waitDays}일 안이어야 합니다.`);
+      }
+      const key = input.key?.trim() || null;
+      if (key && !/^[\w.:@-]{1,120}$/.test(key)) throw new ToolRefusal("--key 는 120자 안의 글자 · 숫자 · . : @ - _ 입니다.");
+      let folder: string | null = null;
+      if (input.folder) {
+        const work = this.workOf(now);
+        const probe = input.folder.replace(/\/+$/, "");
+        if (!insideFolder(work.cwd, ".", probe.startsWith("/") ? probe : `${work.cwd}/${probe}`)) throw new ToolRefusal("--folder 는 프로젝트 폴더 안이어야 합니다.");
+        folder = probe;
+      }
+      const next = this.apply(now, step, "wait", undefined, { waiting: { kind: "external", for: awaited, until, signal: null, since: this.now(), key, folder } });
+      this.journal(now, next, { kind: "waits", role: step.role ?? "팀원", seq: step.seq, awaited, until, key: Boolean(key), folder }, [], { kind: "team", runId: now.id, stepId: step.id }, `wait:${step.requestId}`);
+      return `기다리기로 했습니다: ${awaited}${until ? ` (${input.until}까지)` : ""}. 회신이 오면 Workbench가 이 대화로 한 번 알려 줍니다. 이 턴은 여기서 마치세요.`;
+    });
+  }
+
+  /** `workbench-team lesson`. */
+  async lesson(sessionId: string, input: { text: string }): Promise<string> {
+    const found = this.mine(sessionId);
+    if (!found) throw new ToolRefusal("지금 맡은 단계가 없습니다.");
+    return this.serial(found.run.id, async () => {
+      const run = this.run(found.run.id);
+      const step = this.step(run, found.step.id);
+      const text = line(input.text, RUN_LIMITS.lesson, (value) => this.scrub(value));
+      if (!text) throw new ToolRefusal("--text 에 교훈을 적어 주세요.");
+      const { member } = this.member(run, step);
+      const evidence: EvidenceRef[] = step.requestId ? [{ kind: "item", sessionId, itemId: `user:${step.requestId}` }] : [];
+      // 0.5.7 D2: a lent expert's lesson no longer goes to its memory from an unverified step. It is kept on the step like
+      // anyone's; only `done --lesson` of a step that is verified when the run ends done is offered (bots/offer-lend.ts).
+      const lessons = step.lessons ?? [];
+      if (lessons.length >= RUN_LIMITS.lessons) throw new ToolRefusal(`한 단계에 교훈은 ${RUN_LIMITS.lessons}개까지입니다.`);
+      this.saveStep(run, { ...step, lessons: [...lessons, text] });
+      this.journal(run, step, { kind: "lesson", role: step.role ?? "팀원", seq: step.seq, text, expert: null }, evidence, { kind: "team", runId: run.id, stepId: step.id }, null);
+      return member?.expertId
+        ? "교훈을 단계에 남겼습니다(업무일지에 보입니다). 전문가의 기억 후보로는 workbench-team done --lesson 으로 적은 교훈만, 일감이 끝나고 이 단계가 확인된 뒤에 올라갑니다."
+        : "교훈 후보를 단계에 남겼습니다(업무일지에 보입니다).";
+    });
+  }
+
+  // ── B2: the broker's hold, and "unattended" ─────────────────────────────────────────────────
+
+  /**
+   * The approval broker held a request of this conversation (outside the grant): the step in flight waits for the
+   * person with ONE card (이번만 허용 / 범위에 추가 / 거절). Null: no team step is in flight here (the broker shows its
+   * usual card).
+   */
+  async held(sessionId: string, holdId: string, request: PermissionRequest, decision: Extract<PolicyDecision, { decision: "hold" }>): Promise<{ runId: string; stepId: string } | null> {
+    const found = this.mine(sessionId);
+    if (!found || !IN_FLIGHT.has(found.step.state)) return null;
+    return this.serial(found.run.id, () => {
+      const run = this.run(found.run.id);
+      const step = this.step(run, found.step.id);
+      if (!IN_FLIGHT.has(step.state)) return null;
+      // What was asked, by its kind and target (the engine's own prompt — "이 명령을 실행할까요?" — names nothing).
+      const target = request.targets.join(", ");
+      const title = line(target ? `${HOLD_KIND[request.kind] ?? HOLD_KIND.other} — ${target}` : request.title || HOLD_KIND.other, 200, (text) => this.scrub(text));
+      const waited = this.waitPerson(run, step, `허락 범위 밖 요청: ${title}`, [...HOLD_CHOICES], { id: holdId, grantId: decision.grantId, rule: decision.rule, message: line(decision.message, 300), request }, "hold");
+      this.journal(run, waited, { kind: "held", role: step.role ?? "팀원", seq: step.seq, title }, [], null, `held:${holdId}`);
+      return { runId: run.id, stepId: step.id };
+    });
+  }
+
+  /** For the broker: a team step's request is in flight here and no person is looking at this conversation. */
+  unattended(sessionId: string): boolean {
+    const found = this.mine(sessionId);
+    return Boolean(found && IN_FLIGHT.has(found.step.state) && !this.hooks.present?.(sessionId));
+  }
+
+  // ── a person's actions (routes) ─────────────────────────────────────────────────────────────
+
+  private closeCard(step: WorkflowStep, said: string) {
+    if (step.waiting?.kind !== "person" || !step.waiting.cardItemId || !step.sessionId) return;
+    this.options.upsertItem(step.sessionId, { kind: "notice", id: step.waiting.cardItemId, level: "info", text: `${said}: ${step.waiting.question}`, at: step.waiting.askedAt, ask: "answered" });
+  }
+
+  /** The person's answer to the step's card (a question, or a held request's three choices). */
+  answer(runId: string, stepId: string, input: { answer?: unknown; choice?: unknown }): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.step(run, stepId);
+      if (step.state !== "waiting_person" || step.waiting?.kind !== "person") throw new HttpError(409, "step_state", "이 단계는 지금 답을 기다리지 않습니다.");
+      const waiting = step.waiting;
+      let answer = typeof input.answer === "string" ? input.answer : "";
+      if (typeof input.choice === "number" && waiting.choices?.[input.choice] !== undefined) answer = waiting.choices[input.choice]!;
+      if (typeof input.choice === "string" && waiting.choices?.includes(input.choice)) answer = input.choice;
+      answer = answer.trim();
+      if (!answer) throw new HttpError(400, "answer_empty", "답을 적거나 보기를 골라 주세요.");
+      if (answer.length > RUN_LIMITS.answer) throw new HttpError(400, "answer_long", `답은 ${RUN_LIMITS.answer}자까지입니다.`);
+      const role = step.role ?? "팀원";
+      if (waiting.budget) {
+        const budget = waiting.budget;
+        if (answer === "여기까지") { this.endNow(run); return this.view(runId); }
+        if (answer !== "이어서 하기") throw new HttpError(400, "budget_choice", "「이어서 하기」 또는 「여기까지」를 골라 주세요.");
+        // (F1 D) Still held by the same kind of limit: the PERSON overrules it for this one request (the grant is not
+        // changed; the next request is asked again). Freed meanwhile: it goes as before.
+        const { sessionId: memberSession } = this.member(run, step);
+        const still = memberSession ? this.limitHold(run, { ...step, state: budget.from }, memberSession, budget.why, budget.text ?? undefined, false) : null;
+        const overrule = Boolean(still);
+        this.closeCard(step, overrule ? `사람이 「이어서 하기」를 골랐습니다(${OVERRULE_DECISION})` : "사람이 「이어서 하기」를 골랐습니다");
+        const restored: WorkflowStep = { ...step, state: budget.from, waiting: null };
+        this.saveStep(run, restored);
+        const sent = await this.dispatch(this.run(runId), restored, budget.why, budget.text ?? undefined, { ...(budget.checking ? { checking: budget.checking } : {}), overrule });
+        this.journal(run, sent, overrule ? { kind: "budget_overrule", role, seq: step.seq, delivery: this.deliveryOf(sent), line: line(still!.line, 300), cause: still!.cause } : { kind: "budget_continue", role, seq: step.seq, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+        return this.view(runId);
+      }
+      if (waiting.hold) {
+        const choice = HOLD_VALUE[answer as keyof typeof HOLD_VALUE];
+        if (!choice) throw new HttpError(400, "hold_choice", "「이번만 허용」, 「범위에 추가」, 「거절」 중 하나를 골라 주세요.");
+        const answered = this.hooks.answerHold ? await this.hooks.answerHold(waiting.hold.id, choice) : "request";
+        const how = typeof answered === "string" ? answered : answered.how;
+        // 범위에 추가: what could not be added is said on the card, with why (the broker's words).
+        const notAdded = typeof answered === "string" ? [] : answered.notAdded ?? [];
+        this.closeCard(step, `사람이 「${answer}」을 골랐습니다${notAdded.length ? ` (범위에 넣지 못함 — ${notAdded.map((entry) => line(entry, 200, (text) => this.scrub(text))).join("; ")})` : ""}`);
+        if (how === "turn") {
+          const resumed = this.apply(run, step, "answer", undefined, { waiting: null });
+          this.saveStep(run, { ...resumed, state: "running" });
+          this.journal(run, resumed, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: "turn_continues" }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+        } else {
+          const sent = await this.dispatch(run, step, "hold", holdRequest(step, waiting.hold.request.title, choice));
+          this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+        }
+      } else {
+        this.closeCard(step, "사람이 답했습니다");
+        const sent = await this.dispatch(run, step, "answer", answerRequest(step, waiting.question, answer, (text) => this.scrub(text)));
+        this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer: line(answer, 600, (text) => this.scrub(text)), hold: null, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+      }
+      return this.view(runId);
+    });
+  }
+
+  /** What the journal can say about a request just sent (by its step as it is now). */
+  private deliveryOf(step: WorkflowStep): Delivery {
+    if (step.state === "needs_check") return "unknown";
+    if (step.state === "failed") return "refused";
+    if (step.state !== "dispatched") return "turn";
+    return this.options.items(step.sessionId!).some((item) => item.id === `user:${step.requestId}`) ? "turn" : "queued";
+  }
+
+  /** 「회신 옴」 (the person), with an optional note and a file of the project. */
+  arrived(runId: string, stepId: string, input: { note?: unknown; file?: unknown }): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.step(run, stepId);
+      if (step.state !== "waiting_external") throw new HttpError(409, "step_state", "이 단계는 지금 회신을 기다리지 않습니다.");
+      const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, RUN_LIMITS.arrivedNote) : null;
+      let file: string | null = null;
+      const evidence: EvidenceRef[] = [];
+      if (typeof input.file === "string" && input.file.trim()) {
+        const checked = await checkFile(this.workOf(run).cwd, input.file, [byteBudget(RUN_FILE_BYTES.perCall, "이번 요청")]);
+        if (!checked.ok) throw new HttpError(400, "arrived_file", `${checked.path}: ${checked.line}`);
+        file = checked.path;
+        evidence.push({ kind: "file", path: checked.path, sha256: checked.sha256 });
+      }
+      await this.resume(run, step, { signal: "person", note, file, key: null }, evidence);
+      return this.view(runId);
+    });
+  }
+
+  /** Ends a wait once: the step's request says what arrived; a second signal finds the step no longer waiting. */
+  private async resume(run: WorkflowRun, step: WorkflowStep, arrival: Arrival, evidence: EvidenceRef[] = []): Promise<boolean> {
+    if (step.state !== "waiting_external" || step.waiting?.kind !== "external") return false;
+    const waiting = step.waiting;
+    const marked: WorkflowStep = { ...step, waiting: { ...waiting, signal: arrival.signal } };
+    const sent = await this.dispatch(run, marked, "resume", resumeRequest(marked, waiting.for, arrival, (text) => this.scrub(text)), { person: arrival.signal === "person" });
+    // The budget held it (nothing sent): its card and entry say so; 이어서 하기 sends this same request.
+    if (sent.waiting?.kind === "person" && sent.waiting.budget) return true;
+    this.journal(run, sent, { kind: "resumed", role: step.role ?? "팀원", seq: step.seq, signal: arrival.signal, until: waiting.until, file: arrival.file, note: arrival.note, delivery: this.deliveryOf(sent) },
+      evidence, arrival.signal === "person" ? { kind: "person" } : null, `resume:${step.id}:${step.attempt}:${waiting.since}`);
+    return true;
+  }
+
+  /** A hub delivery with a key: every wait that named that key ends (once). Answers how many resumed. */
+  async hubDelivered(key: string, note: string | null = null): Promise<number> {
+    let count = 0;
+    for (const run of this.store.live()) {
+      for (const step of run.steps) {
+        if (step.state !== "waiting_external" || step.waiting?.kind !== "external" || !step.waiting.key || step.waiting.key !== key) continue;
+        const done = await this.serial(run.id, () => this.resume(this.run(run.id), this.step(this.run(run.id), step.id), { signal: "hub", note, file: null, key }));
+        if (done) count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** 0.5.7 F3: the folders (absolute) that steps of live runs wait on (`wait --folder`), for the folder watcher. */
+  watchedFolders(): string[] {
+    const out = new Set<string>();
+    for (const run of this.store.live()) {
+      const work = this.options.works().get(run.workId);
+      if (!work) continue;
+      for (const step of run.steps) {
+        if (step.state !== "waiting_external" || step.waiting?.kind !== "external" || !step.waiting.folder) continue;
+        const folder = step.waiting.folder;
+        out.add(folder.startsWith("/") ? folder : `${work.cwd.replace(/\/+$/, "")}/${folder.replace(/^\.\/+/, "")}`);
+      }
+    }
+    return [...out];
+  }
+
+  /** The folder watcher's hook (0.5.7 F3, watch-service.ts): a file appeared at `absPath`; every wait watching its folder ends (once). */
+  async fileAppeared(absPath: string): Promise<number> {
+    let count = 0;
+    for (const run of this.store.live()) {
+      const work = this.options.works().get(run.workId);
+      if (!work) continue;
+      for (const step of run.steps) {
+        if (step.state !== "waiting_external" || step.waiting?.kind !== "external" || !step.waiting.folder) continue;
+        if (!insideFolder(work.cwd, step.waiting.folder, absPath)) continue;
+        const checked = await checkFile(work.cwd, absPath, [byteBudget(RUN_FILE_BYTES.perCall, "폴더 신호")]);
+        const done = await this.serial(run.id, () => this.resume(this.run(run.id), this.step(this.run(run.id), step.id), { signal: "folder", note: null, file: checked.ok ? checked.path : absPath, key: null },
+          checked.ok ? [{ kind: "file", path: checked.path, sha256: checked.sha256 }] : []));
+        if (done) count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** Waits with a date that has come end (once); also run at start (a date passed while the app was closed). */
+  async tick(): Promise<number> {
+    let count = 0;
+    const now = this.now();
+    for (const run of this.store.live()) {
+      for (const step of run.steps) {
+        // (F1) A step held for the engine's usage goes on by itself once the usage frees (looked at from `until` on).
+        if (step.state === "waiting_person" && step.waiting?.kind === "person" && step.waiting.budget?.cause === "usage" && (step.waiting.budget.until ?? 0) <= now) {
+          const done = await this.serial(run.id, () => this.usageFreed(run.id, step.id)).catch(() => false);
+          if (done) count += 1;
+          continue;
+        }
+        if (step.state !== "waiting_external" || step.waiting?.kind !== "external" || step.waiting.until === null || step.waiting.until > now) continue;
+        const done = await this.serial(run.id, () => this.resume(this.run(run.id), this.step(this.run(run.id), step.id), { signal: "time", note: null, file: null, key: null })).catch(() => false);
+        if (done) count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** (F1) The usage that held this step frees: its request goes now (asked through the limits again), once. */
+  private async usageFreed(runId: string, stepId: string): Promise<boolean> {
+    const run = this.run(runId);
+    const step = this.step(run, stepId);
+    const budget = step.waiting?.kind === "person" ? step.waiting.budget : undefined;
+    if (step.state !== "waiting_person" || !budget || budget.cause !== "usage") return false;
+    const sessionId = this.member(run, step).sessionId;
+    if (!sessionId || this.hooks.usageFull?.(sessionId)) return false;
+    this.closeCard(step, "사용 한도가 풀려 이어 갑니다");
+    const restored: WorkflowStep = { ...step, state: budget.from, waiting: null };
+    this.saveStep(run, restored);
+    const sent = await this.dispatch(this.run(runId), restored, budget.why, budget.text ?? undefined, budget.checking ? { checking: budget.checking } : {});
+    if (sent.waiting?.kind === "person" && sent.waiting.budget) return true;
+    this.journal(run, sent, { kind: "usage_freed", role: step.role ?? "팀원", seq: step.seq, delivery: this.deliveryOf(sent) }, [], null, `usage-freed:${budget.until ?? 0}:${step.id}`);
+    return true;
+  }
+
+  /** The three actions of `needs_check` (and retry / skip of a failed step). */
+  checkTurn(runId: string, stepId: string): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.currentOnly(run, stepId);
+      if (step.state !== "needs_check") throw new HttpError(409, "step_state", "이 단계는 결과 확인이 필요한 상태가 아닙니다.");
+      if (step.checking) throw new HttpError(409, "step_state", "원본 확인 턴을 이미 보냈습니다.");
+      const { team } = this.member(run, step);
+      const commandId = commandOf(run.id, step.id, step.attempt);
+      const requestId = `${commandId}.${(step.sent ?? 0) + 1}`;
+      let readOnly = false;
+      if (this.hooks.readOnlyTurn && step.sessionId) {
+        try { readOnly = await this.hooks.readOnlyTurn({ sessionId: step.sessionId, requestId, workId: run.workId, subject: { teamId: team?.id ?? run.teamId } }); } catch { readOnly = false; }
+      }
+      await this.dispatch(run, step, "check", checkRequest(step, readOnly), { checking: { requestId, readOnly } });
+      return this.view(runId);
+    });
+  }
+
+  retry(runId: string, stepId: string): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.currentOnly(run, stepId);
+      const move = moveStep(step.state, "retry");
+      if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+      this.closeCard(step, "다시 실행으로 닫혔습니다");
+      await this.dispatch(run, step, "retry");
+      return this.view(runId);
+    });
+  }
+
+  skip(runId: string, stepId: string): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.currentOnly(run, stepId);
+      const skipped = this.apply(run, step, "skip", undefined, { waiting: null, checking: null });
+      this.closeCard(step, "건너뛰기로 닫혔습니다");
+      this.journal(run, skipped, { kind: "person", action: "skip", role: step.role ?? "팀원", seq: step.seq, attempt: step.attempt, delivery: null }, [], { kind: "person" }, `skip:${step.id}:${step.attempt}`);
+      await this.advance(runId);
+      return this.view(runId);
+    });
+  }
+
+  /** Only the step a person acts on now (one step at a time). */
+  private currentOnly(run: WorkflowRun, stepId: string): WorkflowStep {
+    if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+    const step = this.step(run, stepId);
+    const current = this.current(run.steps);
+    if (!current || current.id !== step.id) throw new HttpError(409, "step_not_current", "지금 차례인 단계에서만 할 수 있습니다.");
+    return step;
+  }
+
+  /** A person marks a done criterion (met / unmet / open again), with an optional evidence file of the project. */
+  tickCriterion(runId: string, criterionId: string, input: { state?: unknown; evidence?: unknown }): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      const index = run.doneCriteria.findIndex((criterion) => criterion.id === criterionId);
+      if (index < 0) throw new HttpError(404, "criterion_missing", "완료 기준을 찾지 못했습니다.");
+      const state: DoneCriterion["state"] | null = input.state === "met" || input.state === "unmet" || input.state === "open" ? input.state : null;
+      if (!state) throw new HttpError(400, "criterion_state", "state 는 met, unmet, open 중 하나입니다.");
+      let evidence: EvidenceRef[] = [];
+      if (typeof input.evidence === "string" && input.evidence.trim()) {
+        const checked = await checkFile(this.workOf(run).cwd, input.evidence, [byteBudget(RUN_FILE_BYTES.perCall, "이번 요청")]);
+        if (!checked.ok) throw new HttpError(400, "criterion_evidence", `${checked.path}: ${checked.line}`);
+        evidence = [{ kind: "file", path: checked.path, sha256: checked.sha256 }];
+      }
+      const criteria: DoneCriterion[] = run.doneCriteria.map((criterion, position) => (position === index ? { ...criterion, state, evidence: state === "open" ? [] : evidence, checkedBy: state === "open" ? null : ("person" as const) } : criterion));
+      const at = this.now();
+      this.store.saveRun({ ...run, doneCriteria: criteria, updatedAt: at });
+      if (state !== "open") this.journal(run, null, { kind: "tick", n: index + 1, text: run.doneCriteria[index]!.text, state, evidence: evidence[0]?.kind === "file" ? evidence[0].path : null }, evidence, { kind: "person" }, null);
+      this.changed(run);
+      await this.advance(runId);
+      return this.view(runId);
+    });
+  }
+
+  /** 「여기까지」: the person ends the run (not while a step's request is in flight). */
+  end(runId: string): Promise<RunView> {
+    return this.serial(runId, () => { this.endNow(this.run(runId)); return this.view(runId); });
+  }
+
+  /** 「여기까지」 inside the run's chain (the route, and a budget card's 여기까지). */
+  private endNow(run: WorkflowRun) {
+    if (ENDED.has(run.state)) return;
+    const busy = run.steps.find((step) => IN_FLIGHT.has(step.state));
+    if (busy) throw new HttpError(409, "step_busy", `${busy.seq}단계가 일하는 중입니다. 그 턴이 끝난 뒤에 끝내 주세요.`);
+    for (const step of run.steps) this.closeCard(step, "일감이 끝나 닫혔습니다");
+    const at = this.now();
+    const met = run.doneCriteria.filter((criterion) => criterion.state === "met").length;
+    this.store.saveRun({ ...run, state: "done", endedAt: at, updatedAt: at, endedBy: "person" });
+    this.journal(run, null, { kind: "ended", by: "person", met, total: run.doneCriteria.length, lastVerified: run.steps.at(-1)?.state === "verified" }, [], { kind: "person" }, `run:${run.id}:ended`);
+    this.changed(run);
+    this.report(run);
+    this.ended(run.id);
+  }
+
+  /** 0.5.7 D2: a run ended `done` — the hook (lessons of lent experts) is told after the record and its journal entry. */
+  private ended(runId: string) {
+    const run = this.store.run(runId);
+    if (!run || run.state !== "done" || !this.hooks.ended) return;
+    try { void Promise.resolve(this.hooks.ended(run)).catch(() => undefined); } catch { /* a hook's failure never touches the run */ }
+  }
+
+  // ── journal ─────────────────────────────────────────────────────────────────────────────────
+
+  private journal(run: Pick<WorkflowRun, "id" | "workId">, step: WorkflowStep | null, fact: JournalFact, evidence: EvidenceRef[], actor: RequestActor | null, key: string | null): JournalEntry {
+    const text = journalText(fact);
+    const entry: JournalEntry = { id: randomUUID(), workId: run.workId, runId: run.id, stepId: step?.id ?? null, ...text, actor, evidence, at: this.now() };
+    const { entry: kept, added } = this.store.addEntry(entry, key);
+    if (added) this.project(run.workId);
+    return kept;
+  }
+
+  /** The journal's projection into the note (one at a time per project); a conflict with the person's editing retries later. */
+  project(workId: string): Promise<void> {
+    const before = this.notes.get(workId) ?? Promise.resolve();
+    const next = before.then(() => this.projectNow(workId)).catch(() => undefined);
+    this.notes.set(workId, next);
+    void next.then(() => { if (this.notes.get(workId) === next) this.notes.delete(workId); });
+    return next;
+  }
+
+  private setJournalProblem(workId: string, problem: string | null) {
+    for (const run of this.store.runs(workId)) {
+      if ((run.journalProblem ?? null) === problem) continue;
+      this.store.saveRun({ ...run, journalProblem: problem, updatedAt: run.updatedAt });
+      this.changed(run);
+    }
+  }
+
+  private later(workId: string) {
+    if (this.closed) return;
+    const previous = this.retries.get(workId);
+    if (previous) clearTimeout(previous.timer);
+    const delay = Math.min(previous ? previous.delay * 2 : this.options.retryMs ?? 5_000, 60_000);
+    const timer = setTimeout(() => { this.retries.delete(workId); void this.project(workId); }, delay);
+    timer.unref?.();
+    this.retries.set(workId, { timer, delay });
+  }
+
+  private projectNow(workId: string) {
+    if (this.closed) return;
+    const entries = this.store.unprojected(workId);
+    if (!entries.length) return;
+    const work = this.options.works().get(workId);
+    if (!work) return;
+    try {
+      const note = this.options.notes.read(work);
+      if (note.problem) { this.setJournalProblem(workId, `프로젝트 노트를 읽지 못해 업무일지를 넣지 못했습니다: ${note.problem}`); return; }
+      const place = placeEntries(note.source ?? "", entries, this.options.names);
+      if (place.kind === "foreign") { this.setJournalProblem(workId, FOREIGN_JOURNAL); return; }
+      if (place.kind === "same") { this.store.markProjected(place.present); this.setJournalProblem(workId, null); return; }
+      let written: string[] = [];
+      this.options.notes.write(workId, "업무일지 덧붙임", (text) => {
+        const now = placeEntries(text, entries, this.options.names);
+        if (now.kind !== "write") return null;
+        written = [...now.written, ...now.present];
+        return now.span;
+      }, note.exists ? note.revision : null);
+      this.store.markProjected(written.length ? written : place.written);
+      this.setJournalProblem(workId, null);
+      const timer = this.retries.get(workId);
+      if (timer) { clearTimeout(timer.timer); this.retries.delete(workId); }
+    } catch (error) {
+      if (error instanceof HttpError && (error.code === "note_changed" || error.code === "editor_busy")) {
+        this.setJournalProblem(workId, "노트를 고치는 중이라 업무일지를 나중에 덧붙입니다. 덮어쓰지 않습니다.");
+        this.later(workId);
+        return;
+      }
+      this.setJournalProblem(workId, `업무일지를 노트에 넣지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** 「일지 다시 쓰기」: the note's `## 업무일지` section rebuilt from the table (nothing else in the note touched). */
+  async rebuildJournal(workId: string): Promise<{ entries: number }> {
+    const work = this.options.works().get(workId);
+    if (!work) throw new HttpError(404, "work_missing", "프로젝트를 찾지 못했습니다.");
+    await (this.notes.get(workId) ?? Promise.resolve());
+    const entries = this.store.journal(workId);
+    const note = this.options.notes.read(work);
+    if (note.problem) throw new HttpError(409, "note_unreadable", `프로젝트 노트를 읽지 못했습니다: ${note.problem}`);
+    const place = rebuildSpan(note.source ?? "", entries, this.options.names);
+    if (place.kind === "foreign") throw new HttpError(409, "journal_foreign", FOREIGN_JOURNAL);
+    this.options.notes.write(workId, "업무일지 다시 씀", (text) => { const now = rebuildSpan(text, entries, this.options.names); return now.kind === "write" ? now.span : null; }, note.exists ? note.revision : null);
+    this.store.markProjected(entries.map((entry) => entry.id));
+    this.setJournalProblem(workId, null);
+    return { entries: entries.length };
+  }
+}
+
+export const FOREIGN_JOURNAL = "노트에 사람이 쓴 「## 업무일지」 절이 있어 그 안에 쓰지 않았습니다. 그 절의 제목을 바꾸면 Workbench가 따로 업무일지를 덧붙입니다.";

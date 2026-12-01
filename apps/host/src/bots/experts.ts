@@ -1,0 +1,475 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  AccessMode, AgentProfile, EvidenceRef, Expert, ExpertInput, ExpertView, MemoryCandidate, MemoryChange, Provider, RequestActor, RunSettings, Session,
+} from "@workbench/contracts";
+import { isRequestActor } from "@workbench/contracts";
+import { writeAtomic } from "../atomic-write.ts";
+import type { EventBus } from "../bus.ts";
+import { HttpError } from "../errors.ts";
+import type { GuardRoot } from "../pkm-guard.ts";
+import type { SessionManager } from "../sessions.ts";
+import type { ExpertFiles, ExpertStore } from "./expert-store.ts";
+import { CANDIDATE_CHARS, factLine, memoryBlock, memoryLines, oneLine, parseMemory, replaceLine, withLine } from "./expert-memory.ts";
+import { EXPERT_FILES_GUARDED, EXPERT_RETIRED, memoryHead, starterRole } from "./expert-text.ts";
+
+// Experts (전문가, 0.5.7 units C1–C2; plan § 2.2, § 3.2, § 3.3). An expert is someone who stays after projects end:
+// a record (table `experts`), the role profile it owns (engine, model, effort; its instructions written by the
+// gateway from the role note), its own place (a `Work` with `expertHome`) and a folder `<data>/experts/<slug>/`:
+//   역할.md  the role note — the person's file (what it is for, how it speaks, what it never does)
+//   기억.md  its memory — one fact per line; only a person taking a candidate (or editing) writes it
+//   기억/    topic files (later)
+//   책상/    the place's work folder: the only place its engines write
+// Engines never write the role note or the memory (all three engines: pkm-guard.ts through `sessionRoots`), and an
+// expert's conversations never run 전체 접근 (sessions.ts). What a run receives: the role text, then the memory
+// block (expert-memory.ts), fixed when the request is admitted (`RunSettings.expertId` / `memoryRevision`).
+
+export const ROLE_FILE = "역할.md";
+export const MEMORY_FILE = "기억.md";
+export const MEMORY_DIR = "기억";
+export const DESK_DIR = "책상";
+/** The role note's text as a role profile's instructions (agent-profiles.ts' limit). */
+const PROFILE_CHARS = 12_000;
+/** What a role note written through Workbench may hold. */
+export const ROLE_CHARS = 20_000;
+/** Candidates waiting at once per expert; decided ones kept for the screen. */
+export const CANDIDATES_WAITING = 50;
+const CANDIDATES_KEPT = 200;
+
+export type ExpertPatch = { name?: string; provider?: Provider | null; model?: string | null; effort?: string | null; skills?: string[] };
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const readText = (path: string) => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
+
+/** The folder name of a new expert: ASCII from its name, else "expert"; made once and never changed. */
+export function slugOf(name: string, taken: (slug: string) => boolean): string {
+  const base = name.normalize("NFKD").replace(/[^\x00-\x7f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "expert";
+  for (let index = 1; ; index += 1) {
+    const slug = index === 1 ? base : `${base}-${index}`;
+    if (!taken(slug)) return slug;
+  }
+}
+
+const textOf = (value: unknown) => (typeof value === "string" ? value : "");
+
+export class ExpertService {
+  private readonly manager: SessionManager;
+  private readonly store: ExpertStore;
+  private readonly bus: EventBus;
+  readonly root: string;
+  private readonly now: () => number;
+  /** (C3, bots/missions.ts) Told after an expert was paused, retired or restored: its missions' schedules follow. */
+  stateHook: ((expert: Expert) => void) | null = null;
+
+  constructor(deps: { manager: SessionManager; store: ExpertStore; dataDir: string; bus: EventBus; now?: () => number }) {
+    this.manager = deps.manager;
+    this.store = deps.store;
+    this.bus = deps.bus;
+    this.root = join(deps.dataDir, "experts");
+    this.now = deps.now ?? Date.now;
+  }
+
+  /** Hooks the session manager and the vault guard call (main.ts wires them; tests too). */
+  attach(pkm?: { sessionRoots: ((session: Session) => GuardRoot[]) | null } | null) {
+    this.manager.expertSettings = (session, access) => this.runSettings(session.expert!.expertId, session, access);
+    this.manager.expertGate = (session) => this.gate(session);
+    this.manager.profileOwner = (profileId) => this.store.byProfile(profileId)?.name ?? null;
+    if (pkm) pkm.sessionRoots = (session) => this.sessionRoots(session);
+  }
+
+  private scrub(text: string) { return this.manager.scrubber?.text(text) ?? text; }
+  private publish(expertId: string | null) { this.bus.publish({ type: "experts.changed", expertId }); }
+  private dir(expert: Expert) { return join(this.root, expert.slug); }
+  rolePath(expert: Expert) { return join(this.dir(expert), ROLE_FILE); }
+  memoryPath(expert: Expert) { return join(this.dir(expert), MEMORY_FILE); }
+
+  // ── the record ─────────────────────────────────────────────────────────────────────────────────
+
+  list(): Expert[] { return this.store.list().map((row) => this.sync(row.expert.id).expert); }
+
+  private row(id: string) {
+    const row = this.store.get(id);
+    if (!row) throw new HttpError(404, "expert_missing", "전문가를 찾지 못했습니다.");
+    return row;
+  }
+
+  get(id: string): Expert { return this.sync(id).expert; }
+
+  view(id: string): ExpertView {
+    const { expert, files } = this.sync(id);
+    return {
+      expert,
+      role: { text: readText(this.rolePath(expert)), revision: files.roleRevision, path: this.rolePath(expert) },
+      memory: { lines: memoryLines(readText(this.memoryPath(expert))).map((line) => this.scrub(line)), revision: expert.memory.revision, path: this.memoryPath(expert) },
+      candidates: this.store.candidates(id),
+      history: this.store.changes(id),
+    };
+  }
+
+  /**
+   * What the gateway last saw of the two files, brought up to date: an outside edit (an Obsidian user edits the file
+   * directly) is a new revision; the owned profile's instructions follow the role note.
+   */
+  private sync(id: string): { expert: Expert; files: ExpertFiles } {
+    const { expert, files } = this.row(id);
+    const role = readText(this.rolePath(expert)), memory = readText(this.memoryPath(expert));
+    let changed = false;
+    const next = { expert: { ...expert, memory: { ...expert.memory } }, files: { ...files } };
+    if (sha(role) !== files.roleHash) { next.files.roleHash = sha(role); next.files.roleRevision += 1; changed = true; }
+    if (sha(memory) !== files.memoryHash) { next.files.memoryHash = sha(memory); next.expert.memory.revision += 1; changed = true; }
+    const profile = this.ownedProfile(next.expert, role);
+    if (profile.id !== next.expert.profileId) { next.expert.profileId = profile.id; changed = true; }
+    if (changed) { this.store.put(next.expert, next.files); this.publish(id); }
+    return next;
+  }
+
+  /** The owned profile, its instructions the role note's text (made again if it went missing). */
+  private ownedProfile(expert: Expert, role: string): AgentProfile {
+    const instructions = role.trim().slice(0, PROFILE_CHARS);
+    const profiles = this.manager.profiles;
+    const found = profiles.list().find((entry) => entry.id === expert.profileId);
+    if (found && found.instructions === instructions && found.name === expert.name) return found;
+    const input = { name: expert.name, provider: found?.provider ?? null, model: found?.model ?? null, effort: found?.effort ?? null, access: null, instructions };
+    return found ? profiles.save(input, found.id, found.revision) : profiles.save(input);
+  }
+
+  private checkName(name: unknown): string {
+    const text = textOf(name).trim();
+    if (!text || text.length > 80) throw new HttpError(400, "expert_name", "전문가 이름은 1~80자로 적어 주세요.");
+    if (this.store.list().some((row) => row.expert.name === text && row.expert.state !== "retired")) throw new HttpError(409, "expert_name_taken", "같은 이름의 전문가가 이미 있습니다.");
+    return text;
+  }
+
+  private checkSkills(skills: unknown): string[] {
+    if (skills === undefined) return [];
+    if (!Array.isArray(skills) || skills.length > 40 || skills.some((skill) => typeof skill !== "string" || !skill.trim() || skill.length > 120)) throw new HttpError(400, "expert_skills", "스킬 이름을 확인해 주세요.");
+    return [...new Set(skills.map((skill: string) => skill.trim()))];
+  }
+
+  /**
+   * A new expert: its role profile, its folder with the role note and an empty memory, and its place.
+   * `fixedId` (0.5.7 C4, provisioning from an approved plan): the id decided and recorded before; an expert with it
+   * already there is answered as it is (a restart in the middle never makes a second one).
+   */
+  create(input: ExpertInput, fixedId?: string): ExpertView {
+    if (fixedId && this.store.get(fixedId)) return this.view(fixedId);
+    if (!input || typeof input !== "object") throw new HttpError(400, "expert_input", "전문가 정보를 확인해 주세요.");
+    const name = this.checkName(input.name);
+    const skills = this.checkSkills(input.skills);
+    const given = textOf(input.role).trim();
+    if (given.length > ROLE_CHARS) throw new HttpError(400, "expert_role", `역할 노트는 ${ROLE_CHARS.toLocaleString("ko-KR")}자까지입니다.`);
+    const role = `${given || starterRole(name).trim()}\n`;
+    // The profile first: its checks (engine, model, effort) refuse a wrong input before anything is made.
+    const profile = this.manager.profiles.save({ name, provider: input.provider ?? null, model: input.model ?? null, effort: input.effort ?? null, access: null, instructions: role.trim().slice(0, PROFILE_CHARS) });
+    const slug = slugOf(name, (candidate) => this.store.slugTaken(candidate) || existsSync(join(this.root, candidate)));
+    const dir = join(this.root, slug);
+    try {
+      mkdirSync(join(dir, DESK_DIR), { recursive: true });
+      mkdirSync(join(dir, MEMORY_DIR), { recursive: true });
+      writeAtomic(join(dir, ROLE_FILE), role);
+      writeAtomic(join(dir, MEMORY_FILE), memoryHead(name));
+    } catch (error) {
+      this.manager.profiles.remove(profile.id, profile.revision);
+      rmSync(dir, { recursive: true, force: true });
+      throw new HttpError(500, "expert_folder", `전문가의 폴더를 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const id = fixedId ?? randomUUID(), now = this.now();
+    const work = this.manager.ensureExpertHome(id, name, join(dir, DESK_DIR));
+    const expert: Expert = { id, revision: 1, slug, name, state: "active", profileId: profile.id, homeWorkId: work.id, deskSessionId: null, skills,
+      memory: { revision: 1, lineLimit: 200 }, projects: [], createdAt: now, updatedAt: now, retiredAt: null };
+    this.store.put(expert, { roleRevision: 1, roleHash: sha(role), memoryHash: sha(memoryHead(name)) });
+    this.publish(id);
+    return this.view(id);
+  }
+
+  /** 전문가로 올리기: an expert from a role profile. The role's text becomes the first role note; the role stays as it was. */
+  promote(profileId: string, name?: string): ExpertView {
+    if (this.store.byProfile(profileId)) throw new HttpError(409, "profile_expert", "이미 전문가가 가진 역할입니다.");
+    const profile = this.manager.profiles.get(profileId);
+    return this.create({ name: name?.trim() || profile.name, provider: profile.provider, model: profile.model, effort: profile.effort, role: profile.instructions });
+  }
+
+  private save(expert: Expert, expectedRevision: unknown, change: (expert: Expert) => Expert): Expert {
+    if (expert.revision !== expectedRevision) throw new HttpError(409, "expert_changed", "다른 화면에서 전문가를 고쳤습니다. 다시 열어 주세요.");
+    const next = { ...change(expert), revision: expert.revision + 1, updatedAt: this.now() };
+    this.store.put(next, this.row(expert.id).files);
+    this.publish(expert.id);
+    return next;
+  }
+
+  /** Rename, change engine / model / effort, skills. The place and the profile follow the name; the slug never changes. */
+  update(id: string, patch: ExpertPatch, expectedRevision: unknown): ExpertView {
+    const expert = this.get(id);
+    if (expert.revision !== expectedRevision) throw new HttpError(409, "expert_changed", "다른 화면에서 전문가를 고쳤습니다. 다시 열어 주세요.");
+    const name = patch.name !== undefined && patch.name.trim() !== expert.name ? this.checkName(patch.name) : expert.name;
+    const skills = patch.skills !== undefined ? this.checkSkills(patch.skills) : expert.skills;
+    const engine = patch.provider !== undefined || patch.model !== undefined || patch.effort !== undefined;
+    if (engine || name !== expert.name) {
+      const profile = this.manager.profiles.get(expert.profileId);
+      this.manager.profiles.save({ name, provider: patch.provider !== undefined ? patch.provider : profile.provider, model: patch.model !== undefined ? patch.model : profile.model,
+        effort: patch.effort !== undefined ? patch.effort : profile.effort, access: null, instructions: profile.instructions }, profile.id, profile.revision);
+    }
+    if (name !== expert.name) this.manager.renameExpertHome(expert.homeWorkId, name);
+    this.save(expert, expectedRevision, (current) => ({ ...current, name, skills }));
+    return this.view(id);
+  }
+
+  /** 잠시 멈춤: its standing missions do not wake (unit C3); a person can still talk to it. */
+  pause(id: string, expectedRevision: unknown): ExpertView {
+    const expert = this.get(id);
+    if (expert.state === "retired") throw new HttpError(409, "expert_retired", EXPERT_RETIRED);
+    const paused = this.save(expert, expectedRevision, (current) => ({ ...current, state: "paused" }));
+    this.stateHook?.(paused);
+    return this.view(id);
+  }
+
+  /**
+   * 퇴역: its place stays, read only (no new request is admitted there); the schedules of its place's conversations are
+   * turned off with the reason; the role note and the memory stay; the project conversations it took part in are untouched.
+   */
+  retire(id: string, expectedRevision: unknown): ExpertView {
+    const expert = this.get(id);
+    if (expert.state === "retired") return this.view(id);
+    const retired = this.save(expert, expectedRevision, (current) => ({ ...current, state: "retired", retiredAt: this.now() }));
+    const home = new Set([...this.manager.view.sessions.values()].filter((session) => session.workId === expert.homeWorkId).map((session) => session.id));
+    for (const schedule of this.manager.schedules.all().filter((entry) => home.has(entry.sessionId) && entry.enabled)) this.manager.schedules.update(schedule.id, { enabled: false, offReason: "retired" });
+    this.stateHook?.(retired);
+    return this.view(id);
+  }
+
+  /** 다시 불러오기: sending works again. Schedules turned off at retiring stay off until the person turns them on. */
+  restore(id: string, expectedRevision: unknown): ExpertView {
+    const expert = this.get(id);
+    if (expert.state === "active") return this.view(id);
+    const restored = this.save(expert, expectedRevision, (current) => ({ ...current, state: "active", retiredAt: null }));
+    this.stateHook?.(restored);
+    return this.view(id);
+  }
+
+  /** Why a request to this conversation is not admitted now (an expert retired: its own place only), or null. */
+  gate(session: Session): string | null {
+    const expertId = session.expert?.expertId;
+    if (!expertId) return null;
+    const expert = this.store.get(expertId)?.expert;
+    return expert?.state === "retired" && session.workId === expert.homeWorkId ? EXPERT_RETIRED : null;
+  }
+
+  // ── the role note ──────────────────────────────────────────────────────────────────────────────
+
+  role(id: string): ExpertView["role"] { return this.view(id).role; }
+
+  /** Write the role note (the revision the screen read is checked); the owned profile follows. */
+  writeRole(id: string, text: unknown, expectedRevision: unknown): ExpertView["role"] {
+    const { expert, files } = this.sync(id);
+    if (files.roleRevision !== expectedRevision) throw new HttpError(409, "role_changed", "역할 노트가 그사이 바뀌었습니다. 다시 열어 고쳐 주세요.");
+    const body = textOf(text);
+    if (body.length > ROLE_CHARS) throw new HttpError(400, "expert_role", `역할 노트는 ${ROLE_CHARS.toLocaleString("ko-KR")}자까지입니다.`);
+    const role = body.endsWith("\n") ? body : `${body}\n`;
+    writeAtomic(this.rolePath(expert), role);
+    this.sync(id);
+    return this.role(id);
+  }
+
+  // ── its place and desk ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The desk conversation, made when first needed and never shown in place of what the person is looking at
+   * (`activate` false). A changed engine starts a new desk; the old one stays in the place.
+   */
+  desk(id: string, provider?: Provider): Session {
+    const expert = this.get(id);
+    if (expert.state === "retired") throw new HttpError(409, "expert_retired", EXPERT_RETIRED);
+    const profile = this.manager.profiles.get(expert.profileId);
+    const wanted = provider ?? profile.provider ?? this.defaultEngine();
+    const current = expert.deskSessionId ? this.manager.view.sessions.get(expert.deskSessionId) : undefined;
+    if (current && !current.archivedAt && current.provider === wanted) return current;
+    const session = this.manager.createSession(expert.homeWorkId, { provider: wanted, purpose: "책상", ...(!profile.provider || profile.provider === wanted ? { profileId: profile.id } : {}) }, false);
+    const row = this.row(id);
+    this.store.put({ ...row.expert, deskSessionId: session.id, updatedAt: this.now() }, row.files);
+    this.publish(id);
+    return session;
+  }
+
+  /** The engine an expert without a chosen engine works with: the first installed. */
+  defaultEngine(): Provider {
+    const providers = this.manager.snapshot().providers;
+    return (["claude", "codex", "gemini"] as const).find((name) => providers.find((status) => status.provider === name)?.installed) ?? "claude";
+  }
+
+  // ── what a run receives ────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The run settings of a conversation working as this expert (its desk, or a project conversation it is lent to):
+   * the engine choices as `AgentProfiles.resolve` makes them, access no further than 자동, and as instructions the role
+   * note then the memory block. Fixed when a request is admitted: a request waiting in the queue keeps them.
+   */
+  runSettings(expertId: string, session: Session, access?: AccessMode): RunSettings {
+    const { expert } = this.sync(expertId);
+    const profile = this.manager.profiles.get(expert.profileId);
+    const same = !profile.provider || profile.provider === session.provider;
+    const role = readText(this.rolePath(expert)).trim();
+    const block = memoryBlock(memoryLines(readText(this.memoryPath(expert))), (text) => this.scrub(text));
+    const chosen = access ?? this.manager.accessOf(session);
+    return {
+      provider: session.provider,
+      model: session.model ?? (same ? profile.model : null) ?? null,
+      effort: session.effort ?? (same ? profile.effort : null) ?? null,
+      access: chosen === "full" ? "auto" : chosen,
+      instructions: `${role}\n\n${block.text}`,
+      profileId: profile.id, profileRevision: profile.revision, profileName: expert.name,
+      expertId: expert.id, memoryRevision: expert.memory.revision,
+    };
+  }
+
+  /** The paths an expert's conversation must not write: every expert's role note, memory and memory folder. */
+  protectedRoots(): GuardRoot[] {
+    return this.store.list().flatMap(({ expert }) => [this.rolePath(expert), this.memoryPath(expert), join(this.dir(expert), MEMORY_DIR)].map((path) => ({ path, reason: EXPERT_FILES_GUARDED })));
+  }
+
+  sessionRoots(session: Session | undefined): GuardRoot[] {
+    return session?.expert ? this.protectedRoots() : [];
+  }
+
+  // ── memory: candidates a person takes ──────────────────────────────────────────────────────────
+
+  /**
+   * A line offered for the expert's memory (the engine tool `workbench-bot remember` calls this; unit D1). It waits
+   * for a person: nothing is written to `기억.md` here. The text and its evidence are scrubbed before they are kept.
+   * `by`: who offered it, written by the gateway (never read from what an engine sent).
+   */
+  offer(expertId: string, text: string, evidence: EvidenceRef[], by: RequestActor): MemoryCandidate {
+    const { expert } = this.sync(expertId);
+    if (expert.state === "retired") throw new HttpError(409, "expert_retired", EXPERT_RETIRED);
+    if (!isRequestActor(by)) throw new HttpError(400, "memory_actor", "누가 올린 후보인지 알 수 없습니다.");
+    const line = oneLine(this.scrub(textOf(text)), CANDIDATE_CHARS);
+    if (!line) throw new HttpError(400, "memory_empty", "기억할 내용이 비어 있습니다.");
+    if (!Array.isArray(evidence) || evidence.length > 10) throw new HttpError(400, "memory_evidence", "근거는 10개까지입니다.");
+    const waiting = this.store.candidates(expertId).filter((entry) => entry.state === "offered");
+    const same = waiting.find((entry) => entry.text === line);
+    if (same) return same;
+    if (waiting.length >= CANDIDATES_WAITING) throw new HttpError(429, "memory_full", `기다리는 기억 후보가 ${CANDIDATES_WAITING}개입니다. 사람이 고른 뒤에 더 올릴 수 있습니다.`);
+    const scrubbed = (this.manager.scrubber?.value(evidence) ?? evidence) as EvidenceRef[];
+    const candidate: MemoryCandidate = { id: randomUUID(), expertId, text: line, evidence: scrubbed, by, state: "offered", at: this.now(), decidedAt: null };
+    this.store.putCandidate(candidate);
+    this.publish(expertId);
+    return candidate;
+  }
+
+  /** Where a candidate was learnt, in words a person reads in the memory line. */
+  private sourceOf(evidence: EvidenceRef[]): string | null {
+    const words = evidence.slice(0, 3).map((ref) => {
+      switch (ref.kind) {
+        case "item": { const session = this.manager.view.sessions.get(ref.sessionId); return session ? `대화 「${session.purpose}」` : "대화"; }
+        case "document": { const artifact = this.manager.documents.find(ref.artifactId); return artifact ? `문서 「${artifact.name}」${ref.revision ? ` ${ref.revision}판` : ""}` : "문서"; }
+        case "file": return ref.path;
+        case "url": return ref.url;
+        case "external": return `${ref.system} ${ref.ref}`;
+        default: return null;
+      }
+    }).filter((word): word is string => Boolean(word));
+    return words.length ? words.join(", ") : null;
+  }
+
+  /** The memory file changed by the gateway with its history entry, as one; the revision moves on. */
+  private changeMemory(expertId: string, write: (text: string) => { text: string; change: Omit<MemoryChange, "id" | "expertId" | "revision" | "at"> }): MemoryChange {
+    const { expert, files } = this.sync(expertId);
+    const path = this.memoryPath(expert);
+    const { text, change } = write(readText(path));
+    const at = this.now();
+    const entry: MemoryChange = { id: randomUUID(), expertId, revision: expert.memory.revision + 1, at, ...change };
+    this.store.atomically(() => {
+      writeAtomic(path, text);
+      this.store.addChange(entry);
+      this.store.put({ ...expert, memory: { ...expert.memory, revision: entry.revision }, updatedAt: at }, { ...files, memoryHash: sha(text) });
+    });
+    return entry;
+  }
+
+  private candidateOf(expertId: string, candidateId: string): MemoryCandidate {
+    const candidate = this.store.candidate(candidateId);
+    if (!candidate || candidate.expertId !== expertId) throw new HttpError(404, "memory_candidate", "그 기억 후보를 찾지 못했습니다.");
+    return candidate;
+  }
+
+  /** 반영: the gateway writes the line (date · text · 근거) at the end of `기억.md`. A decided candidate is answered as it is. */
+  take(expertId: string, candidateId: string): ExpertView {
+    const candidate = this.candidateOf(expertId, candidateId);
+    if (candidate.state === "offered") {
+      const at = this.now();
+      const line = factLine(candidate.text, at, this.sourceOf(candidate.evidence));
+      this.changeMemory(expertId, (text) => ({ text: withLine(text, line), change: { kind: "add", author: "candidate", before: null, after: line, index: parseMemory(text).at.length, candidateId } }));
+      this.store.putCandidate({ ...candidate, state: "taken", decidedAt: at });
+      this.store.pruneCandidates(expertId, CANDIDATES_KEPT);
+      this.publish(expertId);
+    }
+    return this.view(expertId);
+  }
+
+  /** 모두 반영: every waiting candidate, oldest first. */
+  takeAll(expertId: string): ExpertView {
+    for (const candidate of this.store.candidates(expertId).filter((entry) => entry.state === "offered")) this.take(expertId, candidate.id);
+    return this.view(expertId);
+  }
+
+  /** 버림. */
+  drop(expertId: string, candidateId: string): ExpertView {
+    const candidate = this.candidateOf(expertId, candidateId);
+    if (candidate.state === "offered") {
+      this.store.putCandidate({ ...candidate, state: "dropped", decidedAt: this.now() });
+      this.store.pruneCandidates(expertId, CANDIDATES_KEPT);
+      this.publish(expertId);
+    }
+    return this.view(expertId);
+  }
+
+  private lineAt(expertId: string, index: unknown, before: unknown, expectedRevision: unknown) {
+    const { expert } = this.sync(expertId);
+    if (expert.memory.revision !== expectedRevision) throw new HttpError(409, "memory_changed", "기억이 그사이 바뀌었습니다. 다시 열어 고쳐 주세요.");
+    const lines = memoryLines(readText(this.memoryPath(expert)));
+    // The screen shows lines with stored credential values hidden: either form names the line.
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= lines.length || (lines[index] !== before && this.scrub(lines[index]!) !== before)) throw new HttpError(409, "memory_changed", "고치려는 줄이 그사이 바뀌었습니다. 다시 열어 주세요.");
+    return lines[index]!;
+  }
+
+  /** A person edits one line (only a person does). */
+  editLine(expertId: string, index: unknown, before: unknown, text: unknown, expectedRevision: unknown): ExpertView {
+    const old = this.lineAt(expertId, index, before, expectedRevision);
+    const next = oneLine(this.scrub(textOf(text)));
+    if (!next) throw new HttpError(400, "memory_empty", "빈 줄로 고칠 수 없습니다. 지우려면 지우기를 눌러 주세요.");
+    if (next !== old) this.changeMemory(expertId, (text) => ({ text: replaceLine(text, index as number, next), change: { kind: "edit", author: "person", before: old, after: next, index: index as number } }));
+    this.publish(expertId);
+    return this.view(expertId);
+  }
+
+  /** A person removes one line. */
+  removeLine(expertId: string, index: unknown, before: unknown, expectedRevision: unknown): ExpertView {
+    const old = this.lineAt(expertId, index, before, expectedRevision);
+    this.changeMemory(expertId, (text) => ({ text: replaceLine(text, index as number, null), change: { kind: "remove", author: "person", before: old, after: null, index: index as number } }));
+    this.publish(expertId);
+    return this.view(expertId);
+  }
+
+  /** 되돌리기: a change taken back once (an add removed, an edit's old text back, a removed line back where it was). */
+  undo(expertId: string, changeId: string): ExpertView {
+    const change = this.store.change(changeId);
+    if (!change || change.expertId !== expertId) throw new HttpError(404, "memory_change", "그 변경을 찾지 못했습니다.");
+    if (change.kind === "undo") throw new HttpError(409, "memory_undo", "되돌리기는 되돌릴 수 없습니다. 다시 고쳐 주세요.");
+    if (change.undoneBy) throw new HttpError(409, "memory_undo", "이미 되돌린 변경입니다.");
+    const { expert } = this.sync(expertId);
+    const lines = memoryLines(readText(this.memoryPath(expert)));
+    // Where the line is now: at its index if it is still there, else the same text elsewhere.
+    const find = (text: string | null) => (text === null ? -1 : lines[change.index ?? -1] === text ? change.index! : lines.lastIndexOf(text));
+    let write: (text: string) => string;
+    if (change.kind === "remove") write = (text) => withLine(text, change.before ?? "", change.index);
+    else {
+      const at = find(change.after);
+      if (at < 0) throw new HttpError(409, "memory_undo", "그 줄이 그사이 바뀌거나 지워져 되돌릴 수 없습니다.");
+      write = change.kind === "add" ? (text) => replaceLine(text, at, null) : (text) => replaceLine(text, at, change.before);
+    }
+    const undo = this.changeMemory(expertId, (text) => ({ text: write(text), change: { kind: "undo", author: "person", before: change.after, after: change.before, index: change.index, undoes: change.id } }));
+    this.store.updateChange({ ...change, undoneBy: undo.id });
+    this.publish(expertId);
+    return this.view(expertId);
+  }
+}

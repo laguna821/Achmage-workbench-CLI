@@ -35,6 +35,10 @@ export type ComposerMentions = { items: MentionItem[]; onPick: (item: MentionIte
  * The input keeps taking requests while the engine works: Enter steers into the running turn ("끼어들기"), Alt+Enter keeps the
  * request for when the turn ends ("끝나면 보내기").
  */
+/** How tall the input grows before it scrolls: 280px, or two fifths of its pane on a tall window (0.5.7: a long request on a
+ * 1080-high window was read through a 280px slit). */
+export const composerCap = (element: HTMLElement) => Math.max(280, Math.round((element.closest<HTMLElement>(".pane")?.clientHeight || window.innerHeight) * 0.4));
+
 export function Composer({
   draftKey,
   placeholder,
@@ -243,7 +247,7 @@ export function Composer({
     if (!element) return;
     const fit = () => {
       element.style.height = "auto";
-      element.style.height = `${Math.min(element.scrollHeight, 280)}px`;
+      element.style.height = `${Math.min(element.scrollHeight, composerCap(element))}px`;
     };
     let width = element.getBoundingClientRect().width;
     fit();

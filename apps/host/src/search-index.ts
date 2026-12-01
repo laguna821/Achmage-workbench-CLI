@@ -57,7 +57,9 @@ const sha = (text: string) => createHash("sha1").update(text).digest("base64url"
 
 export type CachedSearchRow = MatchedRow & {
   body: string;
-  fields: { title: string; aliases: string[]; tags: string[]; properties: [string, FrontmatterValue][]; pathSegments: string[] };
+  fields: { title: string; aliases: string[]; tags: string[]; properties: [string, FrontmatterValue][]; pathSegments: string[];
+    /** 0.5.7: the bound cut this body to its head; the search reads the original source instead (when it can). */
+    cut?: true };
 };
 
 const valueText = (value: FrontmatterValue) => (value ?? []).join(" ");
@@ -72,6 +74,9 @@ const tagsField = (entry: IndexEntry) => [...(entry.tags ?? []), ...(entry.prope
  * text in all, the bodies of the oldest entries (by their time) are cut to their first `headChars`, until the rest
  * fits. Their title, aliases, tags and properties stay, so they are still found by those and by their opening.
  * Run by the idle maintenance (store-maintenance.ts), never on a write.
+ * 0.5.7: a cut entry is marked (`fields.cut`, an added JSON field) and the search projection feeds the
+ * engine its ORIGINAL text where one still exists (the vault file, the conversation's message), so the
+ * cut bounds the cache's size without taking words out of search (search-057 finding B4).
  */
 export const SEARCH_CACHE_LIMITS = { totalChars: 32 * 1024 * 1024, headChars: 4096 } as const;
 
@@ -293,14 +298,14 @@ export class SearchIndex {
   }
 
   /** Selected source text, for previews and legacy callers only. */
-  texts(ids: number[]): Map<number, { title: string; tags: string; body: string }> {
-    const out = new Map<number, { title: string; tags: string; body: string }>();
+  texts(ids: number[]): Map<number, { title: string; tags: string; body: string; cut?: true }> {
+    const out = new Map<number, { title: string; tags: string; body: string; cut?: true }>();
     for (let start = 0; start < ids.length; start += 200) {
       const chunk = ids.slice(start, start + 200);
       const rows = this.db.prepare(`SELECT entry_id, body, fields FROM search_cache WHERE entry_id IN (${chunk.map(() => "?").join(",")})`).all(...chunk) as { entry_id: number; body: string; fields: string }[];
       for (const row of rows) {
         const fields = JSON.parse(row.fields) as CachedSearchRow["fields"];
-        out.set(Number(row.entry_id), { title: [fields.title, ...fields.aliases].join("\n"), tags: tagsField({ ...fields, key: "", kind: "note", scope: "vault", at: 0, body: "" }), body: row.body });
+        out.set(Number(row.entry_id), { title: [fields.title, ...fields.aliases].join("\n"), tags: tagsField({ ...fields, key: "", kind: "note", scope: "vault", at: 0, body: "" }), body: row.body, ...(fields.cut ? { cut: true as const } : {}) });
       }
     }
     return out;
@@ -317,7 +322,7 @@ export class SearchIndex {
       cut.push({ id: Number(row.id), key: String(row.key) }); total -= Number(row.n) - limits.headChars;
     }
     if (!cut.length) return { trimmed: 0, totalChars: total };
-    this.transaction(() => { for (const row of cut) this.prepare("UPDATE search_cache SET body = substr(body, 1, ?) WHERE entry_id = ?").run(limits.headChars, row.id); });
+    this.transaction(() => { for (const row of cut) this.prepare("UPDATE search_cache SET body = substr(body, 1, ?), fields = json_set(fields, '$.cut', json('true')) WHERE entry_id = ?").run(limits.headChars, row.id); });
     this.changed(cut.map((row) => row.key));
     return { trimmed: cut.length, totalChars: total };
   }

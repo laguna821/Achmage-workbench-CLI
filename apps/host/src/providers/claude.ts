@@ -22,13 +22,14 @@ import {
   type SpawnedProcess,
   type SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { AccessMode, ApprovalDecision, EngineCommand, ModelOption, ProviderStatus, Session, UsageWindow, Work, NativeTaskControl, NativeTaskIdentity } from "@workbench/contracts";
+import type { AccessMode, ApprovalDecision, PolicyDecision, EngineCommand, ModelOption, ProviderStatus, Session, UsageWindow, Work, NativeTaskControl, NativeTaskIdentity } from "@workbench/contracts";
 import { ClaudeTranscriptMapper, describeTool, type MapperOutput } from "@workbench/provider-claude";
 import { launchEnv, resolveClaude, sdkBundledBinary, type ResolvedBinary } from "../binaries.ts";
 import { billingVarsIn } from "../engine-env.ts";
 import { parseClaudeAuthStatus } from "../engine-login.ts";
 import { isWebAddress } from "../open-url.ts";
-import { emptyStatus, type AdapterSink, type AttachedFile, type ClaudeLaunch, type EngineCli, type LoginStart, type NativeConversation, type ProviderAdapter } from "./types.ts";
+import { emptyStatus, type AdapterSink, type AttachedFile, type ClaudeLaunch, type EngineCli, type LoginStart, type NativeConversation, type PolicyHook, type ProviderAdapter } from "./types.ts";
+import { claudeRequest } from "../bots/policy-request.ts";
 import { claudeHistory, isRequest } from "../imports.ts";
 import { isImage, mentionFiles } from "../attachments.ts";
 import type { BrowserEngineHooks } from "../browse.ts";
@@ -118,6 +119,8 @@ type Runtime = {
   idleSince: number;
   /** In Claude Code's plan mode ("계획 먼저") until the plan is approved. */
   planning: boolean;
+  /** Started with the person's own MCP servers and hooks (never under a grant, B2). */
+  personal: boolean;
 };
 
 /** What each access means to Claude Code. */
@@ -235,9 +238,12 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private readonly launch: ClaudeLaunch | null;
 
+  /** The approval broker (0.5.7 B2); absent (tests): exactly 0.5.6. */
+  private readonly policy: PolicyHook | null;
+
   constructor(
     sink: AdapterSink,
-    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean },
+    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean; policy?: PolicyHook | null },
   ) {
     this.sink = sink;
     this.personalTools = options?.personalTools ?? (() => false);
@@ -248,6 +254,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.attachmentsDir = options?.attachmentsDir ?? null;
     this.browser = options?.browser ?? null;
     this.launch = options?.launch ?? null;
+    this.policy = options?.policy ?? null;
   }
 
   /**
@@ -607,6 +614,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       idleTimer: null,
       idleSince: Date.now(),
       planning: Boolean(session.plan),
+      personal: this.personalTools() && !(this.policy?.concerns(session.id) ?? false),
     };
     runtime.children = new ClaudeChildren(session.nativeSessionId, {
       query: () => this.runtimes.get(session.id) === runtime ? runtime.query : null,
@@ -614,6 +622,25 @@ export class ClaudeAdapter implements ProviderAdapter {
       settled: () => { if (!runtime.turnActive && this.runtimes.get(session.id) === runtime) this.scheduleIdle(runtime); },
     });
     this.childRecords.set(session.id, runtime.children);
+    // 0.5.7 B2: under a grant every tool use is checked before Claude Code's own rules (acceptEdits would let an edit
+    // through without asking): the PreToolUse check below denies what the broker refuses and makes Claude Code ask for
+    // what the person must answer; what it allows goes on to Claude Code's own rules, and `canUseTool` finds the
+    // decision here instead of asking the broker twice. Without a grant (`governed` false) the check says nothing.
+    const policy = this.policy;
+    const decided = new Map<string, PolicyDecision>();
+    const policyCheck = policy ? {
+      hooks: [async (input: import("@anthropic-ai/claude-agent-sdk").HookInput) => {
+        if (input.hook_event_name !== "PreToolUse" || !policy.governed(session.id)) return {};
+        const request = claudeRequest(input.tool_name, input.tool_input, input.cwd || work.cwd);
+        if (!request) return {};
+        const decision = policy.decide(session.id, request);
+        decided.set(input.tool_use_id, decision);
+        if (decided.size > 200) decided.delete(decided.keys().next().value!);
+        if (decision.decision === "allow") return {};
+        if (decision.decision === "ask") return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "ask" as const } };
+        return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: decision.message } };
+      }],
+    } : null;
     const canUseTool: CanUseTool = (toolName, toolInput, options) =>
       new Promise<PermissionResult>((resolve) => {
         // The end of plan mode: the plan waits for the user's go-ahead, whatever the access.
@@ -634,9 +661,19 @@ export class ClaudeAdapter implements ProviderAdapter {
           if (!runtime.children.approval(options.agentID, item, true)) this.sink.updateSession(session.id, { status: "awaitingApproval", activity: "계획 확인 필요" });
           return;
         }
+        // 0.5.7 B2: the broker's answer, when it has one (a grant, or nobody there to ask).
+        const governed = policy?.governed(session.id) ?? false;
+        if (policy && (governed || (!allows(runtime.access, toolName) && policy.concerns(session.id)))) {
+          const known = decided.get(options.toolUseID);
+          decided.delete(options.toolUseID);
+          const request = known ? null : claudeRequest(toolName, toolInput, work.cwd);
+          const decision = known ?? (request ? policy.decide(session.id, request) : { decision: "ask" as const });
+          if (decision.decision === "allow") { resolve({ behavior: "allow", updatedInput: toolInput }); return; }
+          if (decision.decision === "deny" || decision.decision === "hold") { resolve({ behavior: "deny", message: decision.message }); return; }
+        }
         // The access was raised while Claude Code was deciding: let it through as the new mode would.
         // A bare playwright-cli command is the agent browser's to judge (it asks by the same access).
-        if (allows(runtime.access, toolName) || (toolName === "Bash" && typeof toolInput.command === "string" && this.browser?.allowsCommand(session.id, toolInput.command))) {
+        if (!governed && (allows(runtime.access, toolName) || (toolName === "Bash" && typeof toolInput.command === "string" && this.browser?.allowsCommand(session.id, toolInput.command)))) {
           resolve({ behavior: "allow", updatedInput: toolInput });
           return;
         }
@@ -667,7 +704,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     runtime.query = query({
       prompt: input,
       options: {
-        ...(extras?.hooks ? { hooks: extras.hooks } : {}),
+        ...(extras?.hooks || policyCheck ? { hooks: { ...(extras?.hooks ?? {}), ...(policyCheck ? { PreToolUse: [...(extras?.hooks?.PreToolUse ?? []), policyCheck] } : {}) } } : {}),
         cwd: work.cwd,
         // Files attached to requests are read from here without asking.
         ...(this.attachmentsDir ? { additionalDirectories: [this.attachmentsDir] } : {}),
@@ -684,7 +721,9 @@ export class ClaudeAdapter implements ProviderAdapter {
         // files, plugins) start with every conversation process; by default they are not loaded here. The
         // user settings themselves stay (permissions, model, env, CLAUDE.md, skills); Workbench's own hooks
         // (context card, vault guard) are SDK callbacks, not settings hooks, and keep running.
-        ...(this.personalTools() ? {} : { strictMcpConfig: true, settings: { disableAllHooks: true } }),
+        // 0.5.7 B2 (fourth look F3): a conversation under a grant, or a request nobody watches, never loads the person's
+        // own MCP servers and hooks, whatever the setting says.
+        ...(runtime.personal ? {} : { strictMcpConfig: true, settings: { disableAllHooks: true } }),
         // The context card (pkm.ts) and the agent browser's instructions, after Claude Code's own.
         systemPrompt: { type: "preset", preset: "claude_code", ...(extras?.append || browser || extraTools ? { append: [extras?.append, browser, extraTools].filter(Boolean).join("\n\n") } : {}) },
         // Never an API key or cloud route left in the gateway's environment: the user's login.
@@ -946,7 +985,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     let current = this.runtimes.get(session.id);
     // The browser was switched since this process started. Its instructions are part of the system
     // prompt, so a new process resumes the same session with the new ones.
-    if (current && !current.turnActive && !current.children.hasActive() && current.browser !== (this.browser?.instructions(session) ?? null)) {
+    // A process started with the person's own MCP servers and hooks, now asked under a grant (or unattended): a new
+    // process without them resumes the same session (B2, fourth look F3). Only then — nothing else changes for 0.5.6.
+    const personalNow = Boolean(current?.personal && this.policy?.concerns(session.id));
+    if (current && !current.turnActive && !current.children.hasActive() && (personalNow || current.browser !== (this.browser?.instructions(session) ?? null))) {
       this.closeRuntime(current);
       current = undefined;
     }

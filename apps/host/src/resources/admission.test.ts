@@ -118,6 +118,20 @@ describe("admission and the line", () => {
     await vi.waitFor(() => expect(engine.started).toEqual(["r1", "r4"]));
   });
 
+  it("(0.5.7 F1) a team step and a mission wake wait behind a person's request in a conversation that is not on screen", async () => {
+    const { manager, engine, sessions } = setup(4);
+    manager.resources.updateSettings({ mode: "manual", manual: 1 });
+    await manager.send(sessions[0]!.id, "r1", "사람이 먼저");
+    await manager.send(sessions[1]!.id, "team", "팀 단계", [], null, null, "queue", { automated: true, actor: { kind: "team", runId: "run", stepId: "s" } });
+    await manager.send(sessions[2]!.id, "mission", "임무", [], null, null, "queue", { automated: true, actor: { kind: "expert", expertId: "e", missionId: "m" } });
+    await manager.send(sessions[3]!.id, "person", "사람의 다음 요청");
+    expect(manager.resources.state().waiting.map((entry) => entry.requestId)).toEqual(["person", "team", "mission"]);
+    engine.finish(sessions[0]!.id);
+    await vi.waitFor(() => expect(engine.started).toEqual(["r1", "person"]));
+    engine.finish(sessions[3]!.id);
+    await vi.waitFor(() => expect(engine.started).toEqual(["r1", "person", "team"]));
+  });
+
   it("지금 바로 실행 starts at once, counts as running, and is the person's key only", async () => {
     const { manager, engine, sessions } = setup(3);
     manager.resources.updateSettings({ mode: "manual", manual: 1 });

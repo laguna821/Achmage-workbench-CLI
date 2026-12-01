@@ -87,3 +87,31 @@ describe.skipIf(!process.env.WORKBENCH_SEARCH_WORKER_BIN && !process.env.WORKBEN
     expect((await service.search("alpha", { scope: a })).totalDocs).toBe(1);
   });
 });
+
+// 0.5.7: the installed app runs the worker as `<app> --search-worker` (WORKBENCH_APP_BIN). Feature detection
+// must read the same status through that path: a stand-in app binary that accepts only `--search-worker`
+// and then becomes the given worker.
+describe.skipIf(!process.env.WORKBENCH_SEARCH_WORKER_BIN)("features through the app's --search-worker entry", () => {
+  it("detects the same features as the standalone worker", async () => {
+    const { mkdtempSync, writeFileSync, chmodSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "wb-app-bin-"));
+    const app = join(dir, "achmage-workbench");
+    writeFileSync(app, `#!/bin/sh\n[ "$1" = "--search-worker" ] || { echo "not a worker call: $*" >&2; exit 3; }\nexec "${process.env.WORKBENCH_SEARCH_WORKER_BIN}"\n`);
+    chmodSync(app, 0o755);
+    const saved = { standalone: process.env.WORKBENCH_SEARCH_WORKER_BIN, app: process.env.WORKBENCH_APP_BIN };
+    try {
+      delete process.env.WORKBENCH_SEARCH_WORKER_BIN; process.env.WORKBENCH_APP_BIN = app;
+      const viaApp = new SearchService(); services.push(viaApp);
+      process.env.WORKBENCH_SEARCH_WORKER_BIN = saved.standalone; delete process.env.WORKBENCH_APP_BIN;
+      const standalone = new SearchService(); services.push(standalone);
+      expect([...await viaApp.features()]).toEqual([...await standalone.features()]);
+      expect((await viaApp.status()).protocol).toBe(1);
+    } finally {
+      process.env.WORKBENCH_SEARCH_WORKER_BIN = saved.standalone;
+      if (saved.app === undefined) delete process.env.WORKBENCH_APP_BIN; else process.env.WORKBENCH_APP_BIN = saved.app;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

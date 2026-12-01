@@ -53,6 +53,11 @@ export type SessionLink = {
   clockFrom: number | null;
   /** The user went on past the usage limit: usage no longer pauses this link. */
   usageAllowed: boolean;
+  /**
+   * 0.5.7: the chain of the request that started the link, when not a person (actors.ts; written by the gateway only).
+   * A link counts as one hand-over: every message it hands on is one deeper than this (a person's link: depth 1).
+   */
+  chain?: import("./actors.ts").ActorChain;
   startedAt: number;
   endedAt: number | null;
   updatedAt: number;

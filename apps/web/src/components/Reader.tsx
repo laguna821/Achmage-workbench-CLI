@@ -16,6 +16,22 @@ import "../styles/views.css";
 
 const DRAWN = obsidianComponents(diagramComponents());
 
+// 0.5.7 (qol-tabs): the text pages' size and width, chosen in the reader's bar and kept on this device.
+const TEXT_SCALES = [0.85, 1, 1.15, 1.3, 1.5] as const;
+const READER_KEY = "workbench.reader.v1";
+type ReaderPrefs = { scale: number; wide: boolean };
+export function readReaderPrefs(): ReaderPrefs {
+  try {
+    const value = JSON.parse(localStorage.getItem(READER_KEY) ?? "{}") as Partial<ReaderPrefs>;
+    return { scale: (TEXT_SCALES as readonly number[]).includes(value.scale as number) ? value.scale as number : 1, wide: value.wide === true };
+  } catch { return { scale: 1, wide: false }; }
+}
+function keepReaderPrefs(prefs: ReaderPrefs) {
+  try { localStorage.setItem(READER_KEY, JSON.stringify(prefs)); } catch { /* not kept */ }
+}
+/** The width of a text page: up to 760px, or 1000px when 넓게 is chosen; never wider than the window allows. */
+export const readerColumn = (stageWidth: number, wide: boolean) => Math.max(280, Math.min(wide ? 1000 : 760, stageWidth - 96));
+
 // "읽기": the document as its reader sees it, filling the window, a page at a time. Paged formats
 // show their real pages (office page images, Ieum Hangul pages, PDF.js, the design renderer); text is
 // laid out in pages of the window's size. Esc returns to the mode before, at the same page.
@@ -109,8 +125,11 @@ export default function Reader({ api, state, artifact, start, onClose }: { api: 
     return () => observer.disconnect();
   }, []);
 
+  const [prefs, setPrefs] = useState(readReaderPrefs);
+  const choose = (next: Partial<ReaderPrefs>) => setPrefs((current) => { const value = { ...current, ...next }; keepReaderPrefs(value); return value; });
+  const scaleAt = TEXT_SCALES.indexOf(prefs.scale as (typeof TEXT_SCALES)[number]);
   // Text pages: one column the width of a page; the columns that overflow are the next pages.
-  const columnWidth = Math.max(280, Math.min(760, size.width - 96));
+  const columnWidth = readerColumn(size.width, prefs.wide);
   const gap = 96;
   const measureFlow = useCallback(() => {
     const element = flow.current;
@@ -124,7 +143,7 @@ export default function Reader({ api, state, artifact, start, onClose }: { api: 
     // Pictures and diagrams settle a moment later.
     const timers = [300, 1200].map((delay) => window.setTimeout(measureFlow, delay));
     return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [content, size, measureFlow]);
+  }, [content, size, measureFlow, prefs.scale]);
   useEffect(() => {
     if (content?.kind === "pages") setPages(Math.max(1, content.count));
     else if (content?.kind === "frame" || content?.kind === "error") setPages(1);
@@ -192,6 +211,13 @@ export default function Reader({ api, state, artifact, start, onClose }: { api: 
         <span className="reader-name">{artifact.name}</span>
         <span className="muted">{artifact.revision}판</span>
         <span className="reader-spacer" />
+        {content?.kind === "flow" ? (
+          <span className="reader-text-size" role="group" aria-label="글자 크기와 폭">
+            <button type="button" className="text-button" onClick={() => choose({ scale: TEXT_SCALES[Math.max(0, scaleAt - 1)]! })} disabled={scaleAt <= 0} aria-label="글자 작게" title="글자 작게">가−</button>
+            <button type="button" className="text-button" onClick={() => choose({ scale: TEXT_SCALES[Math.min(TEXT_SCALES.length - 1, scaleAt + 1)]! })} disabled={scaleAt >= TEXT_SCALES.length - 1} aria-label="글자 크게" title="글자 크게">가+</button>
+            <button type="button" className="text-button" onClick={() => choose({ wide: !prefs.wide })} aria-pressed={prefs.wide} title="쪽의 폭을 넓게 (넓은 창에서)">넓게</button>
+          </span>
+        ) : null}
         {paged ? (
           <>
             <button type="button" className="icon-button" onClick={() => go(shown - 1)} disabled={shown <= 0} aria-label="이전 쪽" title="이전 쪽 (←)">
@@ -231,7 +257,7 @@ export default function Reader({ api, state, artifact, start, onClose }: { api: 
         ) : content.kind === "pages" ? (
           size.width ? <PageImage content={content} index={shown} width={Math.min(1600, size.width)} /> : null
         ) : (
-          <div ref={flow} className="reader-flow" style={{ width: columnWidth, columnWidth, columnGap: gap, height: Math.max(200, size.height - 56) }}>
+          <div ref={flow} className="reader-flow" style={{ width: columnWidth, columnWidth, columnGap: gap, height: Math.max(200, size.height - 56), fontSize: prefs.scale === 1 ? undefined : `calc(var(--e-size) * ${prefs.scale})` }}>
             {content.markdown ? (
               <div className="markdown">
                 <ObsidianMarkdown components={DRAWN}>{content.text}</ObsidianMarkdown>

@@ -63,6 +63,27 @@ pub fn strip_josa(word: &str) -> &str {
     word
 }
 
+/// The syllables a Hangul syllable still being typed may become with more keys (Workbench
+/// 0.5.7, search as you type): an open syllable (no final) takes any final, and a ㅗ/ㅜ/ㅡ/ㅘ/ㅝ
+/// vowel its compounds (고 → 과, 괘, 괴, 곽 …); a final that can still double does (달 → 닭, 닮 …).
+/// The syllable itself comes first. Anything else: only itself.
+pub fn completions(c: char) -> Vec<char> {
+    let code = c as u32;
+    if !(0xac00..=0xd7a3).contains(&code) { return vec![c]; }
+    let index = code - 0xac00;
+    let (lead, vowel, tail) = (index / 588, (index % 588) / 28, index % 28);
+    let at = |v: u32, t: u32| char::from_u32(0xac00 + lead * 588 + v * 28 + t).unwrap_or(c);
+    let mut out = vec![c];
+    if tail == 0 {
+        let vowels: Vec<u32> = match vowel { 8 => vec![8, 9, 10, 11], 9 => vec![9, 10], 13 => vec![13, 14, 15, 16], 14 => vec![14, 15], 18 => vec![18, 19], v => vec![v] };
+        for v in vowels { for t in 0..28 { let s = at(v, t); if !out.contains(&s) { out.push(s); } } }
+    } else {
+        let more: &[u32] = match tail { 1 => &[3], 4 => &[5, 6], 8 => &[9, 10, 11, 12, 13, 14, 15], 17 => &[18], _ => &[] };
+        out.extend(more.iter().map(|&t| at(vowel, t)));
+    }
+    out
+}
+
 /// Exact normalized substring ranges mapped back to original UTF-8 grapheme boundaries.
 /// This is only used for page details, never to scan all document bodies during ranking.
 pub fn raw_ranges(raw: &str, words: &[(String, bool)]) -> Vec<(u32, u32)> {

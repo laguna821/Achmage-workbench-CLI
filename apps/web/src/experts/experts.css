@@ -1,0 +1,108 @@
+/* 0.5.7 experts (experts/): the 전문가 place in the list column, the expert's page, the expert plan beside the creator,
+   지금's case cards and memory lines. Existing tokens only (styles/tokens.css); rows reuse the list column's recipe,
+   cards the bento card, the page the project page's column. No new colour, size or radius. */
+
+/* 1. list column */
+.experts-list { margin-top: var(--space-2xs); }
+.experts-head .nav-folders-add { margin-left: auto; }
+.expert-row .side-row-trail { gap: var(--space-2xs); }
+.expert-row-word { white-space: nowrap; font: 400 var(--text-xs)/16px var(--font-ui); }
+.expert-row.retired .side-row-label { color: var(--muted); }
+.expert-creating .side-row-label { color: var(--muted); font-style: normal; }
+.experts-empty { padding: var(--space-2xs) var(--space-xs) var(--space-xs) 30px; color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); }
+.experts-retired > summary { cursor: pointer; color: var(--muted); list-style: none; }
+.experts-retired > summary::-webkit-details-marker { display: none; }
+.experts-rail { display: flex; flex-direction: column; min-height: 0; }
+
+/* the start sheet */
+.experts-sheet { width: min(560px, calc(100vw - 32px)); }
+.experts-sheet-lead { margin: 0 0 var(--space-sm); color: var(--muted); font: 400 var(--text-sm)/22px var(--font-ui); }
+.experts-sheet-label { display: flex; flex-direction: column; gap: var(--space-3xs); margin: var(--space-sm) 0 var(--space-2xs); color: var(--muted); font: 500 var(--text-xs)/16px var(--font-ui); }
+.experts-sheet-keys { display: flex; justify-content: flex-end; gap: var(--space-xs); margin-top: var(--space-xs); }
+.experts-starters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-xs); margin-bottom: var(--space-sm); }
+.experts-roles { display: flex; flex-direction: column; gap: var(--space-2xs); margin: var(--space-xs) 0 0; padding: 0; list-style: none; font: 400 var(--text-sm)/22px var(--font-ui); }
+.experts-roles li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
+
+/* 2. the expert's page */
+.expert-head { gap: var(--space-2xs); }
+.expert-state { white-space: nowrap; }
+.expert-sub { margin: 0; color: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); }
+.expert-pc-note { margin: 0; color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: var(--space-sm) 0 var(--space-md) -17px; }
+.expert-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-sm); align-items: start; }
+@container pn (max-width: 640px) { .expert-grid { grid-template-columns: minmax(0, 1fr); } .expert-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: var(--space-sm); } }
+.expert-card { display: flex; flex-direction: column; gap: var(--space-xs); min-width: 0; padding: var(--space-sm) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--bg); }
+.expert-section { padding-top: var(--space-lg); }
+.expert-section > .ui-section-label { padding-bottom: var(--space-2xs); border-bottom: 1px solid var(--color-rule, var(--line)); }
+.expert-empty { margin: var(--space-xs) 0 0; font: 400 var(--text-sm)/20px var(--font-ui); }
+.expert-foot { margin: 0; color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); overflow-wrap: anywhere; }
+.expert-outside { margin: 0; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-role-text { display: flex; flex-direction: column; gap: 2px; color: var(--text); font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-role-text p { margin: 0; overflow-wrap: anywhere; }
+.expert-role-heading { font-weight: 600; margin-top: var(--space-2xs) !important; }
+.expert-role-field { min-height: 220px; font: 400 var(--text-sm)/21px var(--font-mono, var(--font-ui)); }
+.expert-memory { display: flex; flex-direction: column; gap: var(--space-2xs); margin: 0; padding: 0 0 0 var(--space-md); font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-memory li { display: flex; gap: var(--space-xs); align-items: baseline; }
+.expert-memory-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.expert-line-keys { display: inline-flex; flex: none; gap: var(--space-2xs); align-items: center; }
+.expert-memory li .expert-line-keys { display: none; }
+.expert-memory li:hover .expert-line-keys, .expert-memory li:focus-within .expert-line-keys { display: inline-flex; }
+.expert-inline { display: flex; flex: 1 1 auto; gap: var(--space-2xs); align-items: center; }
+.expert-candidates { padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+.expert-candidate { display: flex; gap: var(--space-sm); align-items: center; justify-content: space-between; padding: var(--space-xs) 0; border-top: 1px solid var(--line); }
+.expert-candidate:first-of-type { border-top: 0; }
+.expert-candidate-text { margin: 0; font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-missions { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--space-sm); margin-top: var(--space-xs); }
+.expert-mission, .expert-case, .expert-grant { display: flex; flex-direction: column; gap: var(--space-xs); min-width: 0; }
+.expert-mission-purpose, .expert-case-title { margin: 0; font: 600 var(--text-sm)/22px var(--font-ui); }
+.expert-case-summary { margin: 0; color: var(--text); font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-case { margin-top: var(--space-xs); }
+.expert-facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 2px var(--space-xs); margin: 0; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-facts dt { color: var(--muted); }
+.expert-facts dd { margin: 0; overflow-wrap: anywhere; }
+.expert-runs { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: var(--space-2xs) 0 0; border-top: 1px solid var(--line); list-style: none; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-runs li { display: flex; align-items: center; gap: var(--space-3xs); }
+.expert-run-when { width: 92px; flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.expert-schedules { display: flex; flex-direction: column; gap: 2px; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-schedule { display: flex; align-items: center; gap: var(--space-2xs); }
+.expert-mission-keys { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-xs); align-items: center; padding-top: var(--space-2xs); }
+.expert-mission-keys .button, .expert-line-keys .button { white-space: nowrap; }
+.expert-mission-form { display: flex; flex-direction: column; gap: var(--space-2xs); }
+.expert-merge { display: flex; flex-direction: column; gap: var(--space-2xs); padding: var(--space-xs); border-radius: var(--radius-card); background: var(--color-paper-3); }
+.expert-merge-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-xs); align-items: start; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-merge-pair .expert-line-keys { grid-column: 1 / -1; }
+.expert-merge-side strong { display: block; color: var(--muted); font-weight: 500; }
+.expert-rows { display: flex; flex-direction: column; gap: var(--space-2xs); margin: var(--space-xs) 0 0; padding: 0; list-style: none; font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-past { margin-top: var(--space-sm); color: var(--muted); font: 400 var(--text-sm)/21px var(--font-ui); }
+.expert-past > summary { cursor: pointer; }
+
+/* 3. the expert plan beside the creator */
+.expert-plan-missions { display: flex; flex-direction: column; gap: var(--space-sm); margin: 0; padding: 0 0 0 var(--space-md); }
+.expert-plan-missions li > .team-plan-goal { margin-bottom: var(--space-2xs); }
+.expert-role-preview { padding: var(--space-xs) var(--space-sm); border-left: 2px solid var(--line-strong); color: var(--muted); }
+
+/* 4. 지금 */
+.experts-now { display: flex; flex-direction: column; gap: var(--space-xs); margin-bottom: var(--space-sm); }
+.experts-now .expert-case { margin-top: 0; }
+.experts-now-lines { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); margin: 0; padding: 0; list-style: none; font: 400 var(--text-sm)/21px var(--font-ui); }
+.experts-now-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+
+/* follow-up: the 제안 card, the switch, the record */
+.experts-head .experts-more { margin-left: auto; }
+.experts-head .experts-more + .nav-folders-add { margin-left: 0; }
+.experts-more-panel { margin: 0 var(--space-xs) var(--space-2xs) 30px; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--bg); }
+.experts-offers-switch { display: flex; flex-direction: column; gap: var(--space-2xs); margin: var(--space-md) 0 0; font: 400 var(--text-sm)/21px var(--font-ui); }
+.experts-offers-switch.compact { margin: 0; font-size: var(--text-xs); }
+.experts-switch-row { display: flex; align-items: center; gap: var(--space-xs); }
+.experts-switch-hint { margin: 0; font: 400 var(--text-xs)/18px var(--font-ui); }
+.expert-offer { margin-top: var(--space-xs); }
+.expert-offer-facts { grid-template-columns: 76px minmax(0, 1fr); font-size: var(--text-sm); line-height: 21px; }
+.expert-offer-facts .team-plan-list { font-size: var(--text-xs); line-height: 18px; }
+.expert-lent { display: inline-flex; align-items: center; gap: var(--space-3xs); }
+.audit-sheet { width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 64px); display: flex; flex-direction: column; }
+.audit-filters { display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: center; margin-bottom: var(--space-xs); font: 400 var(--text-xs)/18px var(--font-ui); }
+.audit-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.audit-table { width: 100%; border-collapse: collapse; font: 400 var(--text-xs)/18px var(--font-ui); }
+.audit-table th, .audit-table td { padding: 5px var(--space-xs) 5px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.audit-table thead th { border-top: 0; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.audit-table td.audit-when { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }

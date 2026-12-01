@@ -8,19 +8,27 @@ import { spawnEngine } from "../resources/engine-scope.ts";
 import { AcpConnection, AcpError, isAuthRequired, type AcpNotification, type AcpServerRequest, type AcpSpawn } from "./gemini-acp.ts";
 import { AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, GEMINI_LINKS, agyEnv, agyInstallCommand, agyVersionOk, resolveAgy, strippedAgyVars, type AgyBinary } from "./gemini-locate.ts";
 import {
-  approvalCard, contentText, editTargets, suspensionOf, effectiveAccess, insideAny, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, promptBlocks,
+  VAULT_DECLINED, approvalCard, contentText, editTargets, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
   type AcpConfigOption, type AcpContent, type AcpPermissionOption, type AcpPlanEntry, type AcpToolCall,
 } from "./gemini-map.ts";
+import { labelledHit } from "../pkm-guard.ts";
+import { geminiRequest } from "../bots/policy-request.ts";
 import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type ProviderAdapter } from "./types.ts";
 
 // Gemini as Workbench's third engine: an Agent Client Protocol client of the person's installed, unmodified
 // Antigravity CLI (`agy acp`), the way Zed connects to it. Design rules (ux/reports/gemini-engine-study.md
-// § G, binding): launch the installed agy as it is (1); say honestly who we are (2); agy signs in by itself,
-// in a visible terminal — Workbench never reads, parses or forwards Google's sign-in link or code (3); never
-// touch agy's credentials or switch accounts (4); ask before tools — no skip-permissions, no auto-answers,
-// no 전체 접근, never "allow always" (5); a person at the keyboard only (6, enforced by the gateway); no `agy -p` anywhere (7); models and thinking levels from the session's own selectors (8); a
-// version gate, no self-updating (9); honest billing: scrubbed environment (10); clean process lifecycle:
-// one `agy acp` per open conversation, closed when idle (12).
+// § G, updated for 0.5.7 by ux/backlog-057.md § 4 after Google's terms § 6 of 2026-12-01): launch the installed
+// agy as it is, arguments from an allow-list only (1); say honestly who we are (2); agy signs in by itself, in a
+// visible terminal — Workbench never reads, parses or forwards Google's sign-in link or code (3); never touch
+// agy's credentials or switch accounts (4); the three access levels of the other engines (5): 묻기 → agy's
+// `default`, 자동 → its `auto` (else `accept-edits`), 전체 접근 → the gateway answers each permission request with
+// "allow once" by itself — never `--dangerously-skip-permissions` (the vault check needs to see the requests),
+// never "allow always", and an edit into the vault is declined at every level; schedules, automation and work
+// handed over by another conversation are taken like the other engines' unless the person switched that off
+// in 설정 › AI 엔진 › Gemini (6, provider-policy.ts, enforced by the gateway); the conversation path stays ACP —
+// no `agy -p` in this build, by design rather than by the terms (7); models and thinking levels from the
+// session's own selectors (8); a version gate, no self-updating (9); honest billing: scrubbed environment (10);
+// clean process lifecycle: one `agy acp` per open conversation, closed when idle (12).
 
 /** The name Workbench gives in `initialize` (rule 2: never another editor's). */
 export const GEMINI_CLIENT_NAME = "achmage-workbench";
@@ -28,8 +36,8 @@ export const GEMINI_CLIENT_NAME = "achmage-workbench";
 export const AGY_ACP_ARGS = ["acp", "--disable-telemetry"] as const;
 export const AGY_LOGIN_ARGS = ["acp", "--login"] as const;
 
-/** What 설정 › AI 엔진 › Gemini decided (engine-prefs.json). */
-export type GeminiSettings = { googleOptIn: boolean };
+/** What 설정 › AI 엔진 › Gemini decided (engine-prefs.json); `unattended` absent = on (0.5.7 default). */
+export type GeminiSettings = { googleOptIn: boolean; unattended?: boolean };
 
 /** A Workbench tool server handed to agy over ACP `mcpServers` (stdio; env as name/value pairs, as ACP wants). */
 export type AcpMcpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
@@ -42,6 +50,10 @@ export type GeminiAdapterOptions = {
   launch?: CodexLaunch;
   /** Folders writes must never land in (the vault): an edit there is refused, the request asks first. */
   protectedRoots?: () => string[];
+  /** Paths this one conversation must not write besides the vault (0.5.7: an expert's role note and memory), each with its line. */
+  sessionRoots?: (sessionId: string) => import("../pkm-guard.ts").GuardRoot[];
+  /** The approval broker (0.5.7 B2); absent (tests): exactly what the Gemini unit built. */
+  policy?: import("./types.ts").PolicyHook | null;
   browser?: BrowserEngineHooks | null;
   idleMs?: number;
   offScreenIdleMs?: number;
@@ -84,6 +96,8 @@ type Runtime = {
   vault: boolean;
   /** This turn only plans (계획 먼저). */
   planning: boolean;
+  /** The chosen role's text agy was given as client instructions when the session was opened ("" none). */
+  role: string;
   init: InitializeResult;
   config: AcpConfigOption[];
   modes: string[];
@@ -117,6 +131,11 @@ export function geminiInstructions(vault: boolean): string {
   ].join("\n");
 }
 
+/** The role chosen for a request, as Gemini is told it (the words 0.5.6 put before the request). */
+export function roleText(role: { name: string | null; instructions: string } | null | undefined): string {
+  return role?.instructions.trim() ? `이 요청에 선택한 역할: ${role.name ?? "역할"}\n${role.instructions.trim()}` : "";
+}
+
 /** The one line when Google blocked the account (study § H); the card and the conversation say it. */
 export const GEMINI_SUSPENDED = "Google이 이 계정의 Antigravity 사용을 막았습니다.";
 export function suspendedLine(found: { appeal: string | null } | null): string {
@@ -126,8 +145,8 @@ export function suspendedLine(found: { appeal: string | null } | null): string {
 /** How the account shows: agy signs in a personal or a company Google account; it says no plan Workbench could read. */
 const GEMINI_ACCOUNT = "Google 계정 (개인 또는 회사, 구독 종류 확인 불가)";
 
-/** The one line where Gemini is refused (rule 6: a person at the keyboard only). */
-export const GEMINI_PERSON_ONLY = "Gemini는 사람이 직접 보내는 요청에만 씁니다. 예약, 자동화, 다른 대화가 넘기는 일에는 쓰지 않습니다.";
+/** 0.5.6's line where Gemini is refused, used when the person switched unattended requests off (provider-policy.ts). */
+export { GEMINI_PERSON_ONLY } from "../provider-policy.ts";
 
 export class GeminiAdapter implements ProviderAdapter {
   readonly provider = "gemini" as const;
@@ -154,14 +173,18 @@ export class GeminiAdapter implements ProviderAdapter {
 
   private get env() { return this.options.env ?? process.env; }
 
-  /** Every Gemini sign-in is a person's subscription (the owner, 2026-11-21): Gemini takes only what a person sends. */
-  personOnly() { return true; }
+  /**
+   * Gemini takes only what a person sends: true only when the person switched "예약 · 자동 실행 · 다른 대화가 넘기는
+   * 일에도 쓰기" off (0.5.6's rule). The gateway's provider policy reads this.
+   */
+  personOnly() { return this.options.settings().unattended === false; }
 
   private setup(patch: Partial<GeminiSetup> = {}): GeminiSetup {
     const settings = this.options.settings();
     const previous = this.current.gemini;
     return {
       googleOptIn: settings.googleOptIn,
+      unattended: settings.unattended !== false,
       versionOk: previous?.versionOk ?? null,
       versionRecommended: previous?.versionRecommended ?? null,
       suspended: this.suspended,
@@ -271,7 +294,7 @@ export class GeminiAdapter implements ProviderAdapter {
     return {
       protocolVersion: 1,
       // Rule 2: honest. agy's own terminal sign-in runs in a Workbench terminal tab the person sees.
-      clientInfo: { name: GEMINI_CLIENT_NAME, title: "Achmage Workbench", version: this.options.clientVersion ?? "0.5.6" },
+      clientInfo: { name: GEMINI_CLIENT_NAME, title: "Achmage Workbench", version: this.options.clientVersion ?? "0.5.7" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true } },
     };
   }
@@ -336,7 +359,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
   // ── processes ─────────────────────────────────────────────────────────────────────────────────
 
-  private async runtimeFor(session: Session & { access: AccessMode; plan?: boolean }, work: Work): Promise<Runtime> {
+  private async runtimeFor(session: Session & { access: AccessMode; plan?: boolean }, work: Work, role = ""): Promise<Runtime> {
     // Google blocked the account: nothing is sent again behind the person's back (a running agy closes too).
     if (this.suspended) {
       const running = this.runtimes.get(session.id);
@@ -344,8 +367,13 @@ export class GeminiAdapter implements ProviderAdapter {
       throw new Error(suspendedLine(this.suspended));
     }
     const existing = this.runtimes.get(session.id);
-    // Reused only while it still runs and the opt-in is still given (security review 3).
-    if (existing && existing.conn.running && this.options.settings().googleOptIn) { await existing.ready; return existing; }
+    // Reused only while it still runs and the opt-in is still given (security review 3). Another role than the one agy
+    // was given as client instructions reopens the conversation with the new one, when agy can reopen it (resume / load);
+    // otherwise the role goes in the request text (see `send`).
+    if (existing && existing.conn.running && this.options.settings().googleOptIn) {
+      await existing.ready;
+      if (existing.role === role || existing.turn || !this.appendable(existing) || !this.reopenable(existing)) return existing;
+    }
     if (existing) this.close(existing);
     await (this.located ?? this.locate());
     const binary = this.binary;
@@ -356,7 +384,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const guard = this.options.launch?.(session, work) ?? { instructions: null, readOnly: false, excludeTmp: false };
     const runtime: Runtime = {
       sessionId: session.id, conn: undefined as unknown as AcpConnection, ready: Promise.resolve(), acpSessionId: session.nativeSessionId, cwd: work.cwd,
-      access: effectiveAccess(session.access), readOnly: guard.readOnly, vault: false, planning: false, init: {}, config: [], modes: [],
+      access: effectiveAccess(session.access), readOnly: guard.readOnly, vault: false, planning: false, role: "", init: {}, config: [], modes: [],
       set: { mode: null, model: null, effort: null }, turn: null, approvals: new Map(), calls: new Map(), mapped: new Map(), text: null, thought: null, seq: 0,
       replaying: false, commands: [], idleTimer: null, idleSince: Date.now(), closing: false,
     };
@@ -376,8 +404,10 @@ export class GeminiAdapter implements ProviderAdapter {
       // Only what Workbench must say, in the place ACP gives client instructions (study § H+: a foreign agent's large
       // system prompt may be noticed): one or two plain lines, never the other engines' card or tool manuals, and
       // nothing in the prompt itself when agy offers no such place (the peers tool describes itself over MCP).
-      const instructions = geminiInstructions((this.options.protectedRoots?.() ?? []).length > 0);
-      const appendable = runtime.init._meta?.antigravity?.systemPrompt?.append === true;
+      const appendable = this.appendable(runtime);
+      // The chosen role (역할 프로필) goes in the same place when agy offers it (0.5.7 A2): instructions, not request text.
+      if (appendable) runtime.role = role;
+      const instructions = [geminiInstructions((this.options.protectedRoots?.() ?? []).length > 0), runtime.role].filter(Boolean).join("\n\n");
       const mcpServers = this.options.mcpServers?.(session) ?? [];
       const meta = instructions && appendable ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {};
       let opened: SessionOpened;
@@ -413,6 +443,14 @@ export class GeminiAdapter implements ProviderAdapter {
     return runtime;
   }
 
+  /** agy offers a place for client instructions (`_meta.antigravity.systemPrompt.append`). */
+  private appendable(runtime: Runtime) { return runtime.init._meta?.antigravity?.systemPrompt?.append === true; }
+  /** agy can open this conversation again with its history (resume or load). */
+  private reopenable(runtime: Runtime) {
+    const caps = runtime.init.agentCapabilities ?? {};
+    return Boolean(runtime.acpSessionId && (caps.sessionCapabilities?.resume || caps.loadSession));
+  }
+
   private openedConfig(runtime: Runtime, opened: SessionOpened) {
     runtime.config = opened.configOptions ?? [];
     const modeOption = runtime.config.find((option) => option.category === "mode" && option.type === "select");
@@ -444,13 +482,15 @@ export class GeminiAdapter implements ProviderAdapter {
 
   /**
    * agy's mode for an access. With a vault attached (pkm's protected roots, as Claude's hook and Codex's sandbox
-   * are given) 자동 / 전체 do not use accept-edits — agy would write without asking — but default, so every edit
-   * reaches the vault check here; edits elsewhere are then allowed here as accept-edits would have.
+   * are given) 자동 / 전체 use neither accept-edits nor auto — agy could write without asking — but default, so every
+   * edit reaches the vault check here; edits elsewhere are then allowed here (`permissionVerdict`).
    */
   private modeOf(runtime: Runtime, access: AccessMode, plan: boolean) {
-    runtime.vault = (this.options.protectedRoots?.() ?? []).length > 0;
+    runtime.vault = (this.options.protectedRoots?.() ?? []).length > 0 || (this.options.sessionRoots?.(runtime.sessionId) ?? []).length > 0;
     const mode = modeFor(access, plan, runtime.modes);
-    if (!runtime.vault || mode !== "accept-edits") return mode;
+    // Under a grant (0.5.7 B2) as with a vault: agy's default mode, so every edit and command is asked here.
+    const strict = runtime.vault || (this.options.policy?.governed(runtime.sessionId) ?? false);
+    if (!strict || mode === null || mode === "default" || mode === "plan") return mode;
     return !runtime.modes.length || runtime.modes.includes("default") ? "default" : mode;
   }
 
@@ -469,12 +509,17 @@ export class GeminiAdapter implements ProviderAdapter {
     this.sink.updateSession(session.id, { engineModel: runtime.set.model ?? model, engineEffort: runtime.set.effort });
   }
 
-  async send(session: Session & { access: AccessMode; plan?: boolean }, work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
-    const runtime = await this.runtimeFor(session, work);
+  /**
+   * `session.role`: the role (역할 프로필) chosen for this request. It goes where agy takes client instructions when it
+   * offers that place; otherwise it leads the request text, as 0.5.6 sent it.
+   */
+  async send(session: Session & { access: AccessMode; plan?: boolean; role?: { name: string | null; instructions: string } | null }, work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
+    const role = roleText(session.role);
+    const runtime = await this.runtimeFor(session, work, role);
     this.cancelIdle(runtime);
     await this.applySettings(runtime, session);
     const images = runtime.init.agentCapabilities?.promptCapabilities?.image === true;
-    const blocks = promptBlocks(text, files, { images });
+    const blocks = promptBlocks(runtime.role === role ? text : `${role}\n\n${text}`, files, { images });
     runtime.turn = { key: turnKey, startedAt: Date.now(), prompts: 0, interrupting: false, failed: null, steered: [], cancelled: false, stopGuard: null };
     runtime.text = null;
     runtime.thought = null;
@@ -592,29 +637,33 @@ export class GeminiAdapter implements ProviderAdapter {
     const options = params.options ?? [];
     const known = params.toolCall ? mergeToolCall(runtime.calls.get(params.toolCall.toolCallId), params.toolCall) : undefined;
     if (!runtime.turn || runtime.turn.interrupting) { runtime.conn.respond(request.id, { outcome: { outcome: "cancelled" } }); return; }
-    // Never into the vault: an edit there is refused with one line, whatever the access. Paths are taken against
-    // the project folder with links followed (a link in the project to the vault is the vault).
-    const roots = this.options.protectedRoots?.() ?? [];
-    const edit = Boolean(known?.kind && ["edit", "delete", "move"].includes(known.kind));
-    const targets = edit ? editTargets(known, runtime.cwd) : [];
-    if (edit && roots.length && targets.some((path) => insideAny(path, roots))) {
+    // An expert's own files (역할.md, 기억.md, 기억/ — bots/experts.ts): an edit there is refused with its own line,
+    // whatever the access, before anything else is decided.
+    const ownRoots = this.options.sessionRoots?.(runtime.sessionId) ?? [];
+    const own = ownRoots.length && known?.kind && ["edit", "delete", "move"].includes(known.kind) ? labelledHit(editTargets(known, runtime.cwd), runtime.cwd, ownRoots) : null;
+    if (own) {
       const optionId = permissionOption(options, "decline");
       runtime.conn.respond(request.id, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
-      this.sink.upsertItem(runtime.sessionId, { kind: "notice", id: `gemini-vault:${String(request.id)}`, level: "info", text: "볼트 안의 파일은 바꾸지 않도록 거절했습니다.", at: Date.now() });
+      this.sink.upsertItem(runtime.sessionId, { kind: "notice", id: `gemini-guard:${String(request.id)}`, level: "info", text: own.reason, at: Date.now() });
       return;
     }
-    // 자동 / 전체 with a vault attached: agy asks about every edit (default mode); one that names where it writes,
-    // outside the vault, goes as accept-edits would have let it. Without a path it is asked of the person.
-    if (edit && runtime.vault && !runtime.planning && targets.length && (runtime.access === "auto" || runtime.access === "full")) {
-      const optionId = permissionOption(options, "accept");
-      if (optionId) { runtime.conn.respond(request.id, { outcome: { outcome: "selected", optionId } }); return; }
+    // What the gateway answers by itself and what it asks of the person: gemini-map.ts `permissionVerdict` (the vault,
+    // "always allow" only, 전체 접근's allow-once). Paths are taken against the project folder with links followed.
+    // 0.5.7 B2: the broker's answer when it has one (a grant, or nobody there to ask).
+    const policy = this.options.policy;
+    const grant = policy?.concerns(runtime.sessionId) ? policy.decide(runtime.sessionId, geminiRequest(known, runtime.cwd)) : null;
+    const verdict = permissionVerdict({ call: known, options, access: runtime.access, planning: runtime.planning, vault: runtime.vault, roots: this.options.protectedRoots?.() ?? [], cwd: runtime.cwd, grant });
+    if (verdict.answer === "allow") {
+      // Shown as the tool's own step (its tool_call), no card and no extra line.
+      runtime.conn.respond(request.id, { outcome: { outcome: "selected", optionId: permissionOption(options, "accept")! } });
+      return;
     }
-    // Gemini allows once at a time: when agy offers only "always allow" there is nothing to allow with, so it is
-    // answered reject once and said in one line (no card that could not be accepted).
-    if (!permissionOption(options, "accept") && options.some((option) => option.kind === "allow_always")) {
+    if (verdict.answer === "decline") {
       const optionId = permissionOption(options, "decline");
       runtime.conn.respond(request.id, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
-      this.sink.upsertItem(runtime.sessionId, { kind: "notice", id: `gemini-always:${String(request.id)}`, level: "info", text: "agy가 '항상 허용'만 제안해 거절했습니다. Gemini에서는 한 번씩만 허용합니다.", at: Date.now() });
+      if (verdict.quiet) return;
+      const tag = verdict.line === VAULT_DECLINED ? "vault" : "always";
+      this.sink.upsertItem(runtime.sessionId, { kind: "notice", id: `gemini-${tag}:${String(request.id)}`, level: "info", text: verdict.line, at: Date.now() });
       return;
     }
     const itemId = `approval:gemini:${runtime.sessionId}:${String(request.id)}`;

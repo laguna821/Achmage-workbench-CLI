@@ -49,6 +49,9 @@ export class SearchProjection {
   private readonly index: SearchIndex;
   private readonly metadata: (row: CachedSearchRow) => Partial<FastFindMetadata>;
 
+  /** The original text of an entry the cache bound cut (search-index.ts boundCache), or null. */
+  private original: (row: CachedSearchRow) => string | null = () => null;
+
   constructor(index: SearchIndex, metadata: (row: CachedSearchRow) => Partial<FastFindMetadata>, service = new SearchService()) {
     this.index = index; this.metadata = metadata;
     this.service = service;
@@ -61,6 +64,9 @@ export class SearchProjection {
       }
     });
   }
+
+  /** Where the original text of a cut entry is read (the finder knows the vault and the conversations). */
+  useOriginals(read: (row: CachedSearchRow) => string | null) { this.original = read; }
 
   state(): SearchProgress { return { ...this.progress, indexed: this.parts.size, total: this.progress.phase === "ready" ? this.parts.size : Math.max(this.progress.total, this.parts.size) }; }
   source(key: string) { return this.sources.get(key) ?? null; }
@@ -123,11 +129,15 @@ export class SearchProjection {
       this.rows.set(row.key, metadata);
       const revision = ++this.revision;
       const canvas = row.path?.toLowerCase().endsWith(".canvas");
-      const text = canvas ? (await this.service.extractCanvas(row.body)).text : row.body;
+      // A body the cache bound cut: the engine gets the original (the cache stays bounded).
+      const body = row.fields.cut ? (safely(() => this.original(row)) ?? row.body) : row.body;
+      const text = canvas ? (await this.service.extractCanvas(body)).text : body;
       const chunks = searchChunks(text);
       // Canvas text has already gone through the original extractor. Its opaque worker key
       // must not make Engine parse the extracted paragraphs as another JSON canvas.
       const base = canvas ? `${row.key}\u001fcanvas.md` : row.key;
+      // The worker takes only its typed fields (`cut` is the cache's own mark).
+      const { cut: _cut, ...typed } = row.fields;
       const parts = chunks.map((chunk, n): Part => ({ key: n ? `${base}\u001f${n}.md` : base, offset: chunk.offset }));
       for (const old of this.parts.get(row.key) ?? []) if (!parts.some((p) => p.key === old.key)) {
         removed.push({ key: old.key, revision }); this.sources.delete(old.key);
@@ -137,7 +147,7 @@ export class SearchProjection {
         const part = parts[n]!;
         this.sources.set(part.key, { source: row.key, offset: part.offset });
         docs.push({ key: part.key, revision, mtime: row.at / 1000, text: chunks[n]!.text,
-          fields: { ...row.fields, title: n ? "" : row.fields.title, aliases: n ? [] : row.fields.aliases,
+          fields: { ...typed, title: n ? "" : row.fields.title, aliases: n ? [] : row.fields.aliases,
             properties: row.fields.properties.map(([key, values]) => ({ key, values: values ?? [] })) },
           metadata: { kind: row.kind, scope: row.scope, workId: row.workId, sessionId: row.sessionId,
             ...this.metadata(row), dedupKey: row.key },
@@ -196,4 +206,8 @@ export class SearchProjection {
     await this.boot?.catch(() => {}); await this.chain;
     await this.service.close();
   }
+}
+
+function safely<T>(read: () => T): T | null {
+  try { return read(); } catch { return null; }
 }

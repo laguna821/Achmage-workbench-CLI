@@ -341,7 +341,9 @@ export const DOC_FIELDS: { id: string; label: string }[] = [
   { id: "proposals", label: "수정안" },
 ];
 
-export const DEFAULT_DOC_FIELDS: Record<"list" | "table", string[]> = {
+export const DEFAULT_DOC_FIELDS: Record<"cards" | "list" | "table", string[]> = {
+  // 0.5.7: a card shows what it showed before (its project, revision and when) until the person picks.
+  cards: ["project", "revision", "modified"],
   list: ["project", "revision", "modified"],
   table: ["project", "format", "revision", "modified", "proposals"],
 };

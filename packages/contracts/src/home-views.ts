@@ -69,7 +69,34 @@ export type HomeView = {
   mindmap?: boolean;
   /** Imported .base criteria, ANDed with the app's editable text filter. */
   baseFilters?: BaseFilter;
+  /**
+   * 0.5.7 (크기): the narrowest a card may be in a card grid (카드 layouts), in px; the grid fits as
+   * many as the width holds. Absent: the layout's own (CARD_WIDTH). Never wider than the pane.
+   */
+  cardWidth?: number;
+  /** 0.5.7 (크기): how tall a card's picture or page preview is — "none" (글만), "low", "high"; absent: 보통. */
+  pictureHeight?: PictureHeight;
+  /** 0.5.7 (크기): a board's columns — "narrow" (좁게), "wide" (넓게); absent: 보통 (they share the width). */
+  boardWidth?: BoardWidth;
+  /** 0.5.7 (표 열 너비): a table column's width in px, by field id ("title" for the first column). */
+  columnWidths?: Record<string, number>;
 };
+
+export type PictureHeight = "none" | "low" | "high";
+export type BoardWidth = "narrow" | "wide";
+
+/** Card widths: the bounds a saved width is held to, and each grid's own steps (작게 · 보통 · 크게 · 아주 크게). */
+export const CARD_WIDTH = {
+  min: 120,
+  max: 640,
+  /** 프로젝트's work cards (보통 = today's 230). */
+  projects: [180, 230, 300, 400],
+  /** 문서's page tiles (보통 = today's 172). */
+  docs: [132, 172, 230, 320],
+} as const;
+
+/** A table column's width bounds (px). */
+export const COLUMN_WIDTH = { min: 60, max: 800 } as const;
 
 export type ModeViews = { views: HomeView[]; current: string };
 
@@ -164,6 +191,28 @@ function look(value: unknown): GroupLook {
   return { colors, border: raw.border === true, tint, heading: raw.heading === true };
 }
 
+/** A whole number of px within bounds (a number outside them is brought to the nearest), or null. */
+function whole(value: unknown, min: number, max: number): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(max, Math.max(min, value))) : null;
+}
+
+/** Column widths as they can be trusted: field ids as the view's fields are, at most one per field and the first column. */
+export function columnWidths(value: unknown): Record<string, number> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [key, width] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= VIEW_LIMITS.fields + 1) break;
+    // A key longer than a field id can be is no field's (cut short, it would name another).
+    const id = key.trim();
+    const px = whole(width, COLUMN_WIDTH.min, COLUMN_WIDTH.max);
+    if (!id || id.length > VIEW_LIMITS.key || px === null || Object.hasOwn(out, id)) continue;
+    out[id] = px;
+    count += 1;
+  }
+  return count ? out : null;
+}
+
 /** One saved view as it can be trusted, or null when it is not one. */
 export function cleanView(mode: HomeViewMode, value: unknown): HomeView | null {
   if (!value || typeof value !== "object") return null;
@@ -191,6 +240,13 @@ export function cleanView(mode: HomeViewMode, value: unknown): HomeView | null {
   if (mode === "flow") view.colorBy = text(raw.colorBy, VIEW_LIMITS.key) || "engine";
   if (layout === "cards" && raw.mindmap === true) view.mindmap = true;
   if (mode === "projects" && raw.baseFilters !== undefined) view.baseFilters = cleanBaseFilter(raw.baseFilters) ?? "false";
+  // 0.5.7 sizes: each read only when it is one; anything else is left out (the view reads as before).
+  const width = whole(raw.cardWidth, CARD_WIDTH.min, CARD_WIDTH.max);
+  if (width !== null) view.cardWidth = width;
+  if (raw.pictureHeight === "none" || raw.pictureHeight === "low" || raw.pictureHeight === "high") view.pictureHeight = raw.pictureHeight;
+  if (raw.boardWidth === "narrow" || raw.boardWidth === "wide") view.boardWidth = raw.boardWidth;
+  const columns = columnWidths(raw.columnWidths);
+  if (columns) view.columnWidths = columns;
   return view;
 }
 

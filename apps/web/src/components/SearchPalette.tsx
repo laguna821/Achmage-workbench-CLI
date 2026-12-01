@@ -1,4 +1,5 @@
-import { withParticle } from "@workbench/contracts";
+import { searchNeedle, SEARCH_STYLE_LABEL, withParticle } from "@workbench/contracts";
+import { useSearchStyle } from "../search-style.ts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ItemIcon, itemKindOf } from "./ItemIcon.tsx";
 import {
@@ -78,7 +79,10 @@ const MESSAGE = new Set<FoundHit["kind"]>(["user", "assistant", "plan", "attachm
 const ICON: Partial<Record<FoundHit["kind"], IconName>> = { work: "project", document: "file", note: "book", decision: "bulb", question: "help", event: "clock" };
 const GROUPS_PER_PAGE = 8;
 const HITS_PER_GROUP = 3;
-const HITS_PER_PAGE = 20;
+/** One opened group ("모두 보기") loads all its hits, this many per request. */
+const HITS_PER_PAGE = 100;
+/** "더 보기" at the bottom loads all remaining groups, this many per request. */
+const GROUPS_PER_MORE = 40;
 
 /** The saved-view query a search becomes ("보기로 저장"): its scope as `kind:`, then its words. Null: no view kind (결정). */
 export function viewQueryFor(query: string, scope: SearchScope): string | null {
@@ -167,7 +171,13 @@ export function SearchPalette({
   const list = useRef<HTMLDivElement>(null);
   const content = mode === "content";
   const commandMode = !content && query.startsWith(">");
-  const needle = (commandMode ? query.slice(1) : query).trim();
+  // Search as you type (0.5.7): the field's text as shown, also while a Korean syllable is still
+  // being composed; a consonant or vowel alone at the end is left out, and the last word still
+  // being typed matches as a beginning (contracts searchNeedle).
+  const typed = commandMode ? { query: query.slice(1).trim(), typing: false } : searchNeedle(query);
+  const needle = typed.query;
+  const typing = typed.typing;
+  const [style, setStyle] = useSearchStyle();
   const lowerNeedle = needle.toLowerCase();
   const first = pages[0] ?? null;
   const searchRun = useRef(0), rankController = useRef<AbortController | null>(null);
@@ -187,17 +197,21 @@ export function SearchPalette({
   }, [needle, scope, provider, archived, workId, filesOnly, propertyFilter]);
 
   const searchOptions = { scope, provider, archived, workId, mode: filesOnly ? "filesOnly" as const : "all" as const,
-    properties: propertyFilter ? [propertyFilter] : [], partial: true };
-  const request = (offset: number, rerank = false, signal?: AbortSignal) =>
-    api.search(needle, { ...searchOptions, legacy: false, offset, rerank, ...(group ? { group: group.key, limit: HITS_PER_PAGE } : { limit: GROUPS_PER_PAGE, per: HITS_PER_GROUP }) }, signal);
+    properties: propertyFilter ? [propertyFilter] : [], partial: true, typing, style };
+  const request = (offset: number, rerank = false, signal?: AbortSignal, groups = GROUPS_PER_PAGE) =>
+    api.search(needle, { ...searchOptions, legacy: false, offset, rerank, ...(group ? { group: group.key, limit: HITS_PER_PAGE } : { limit: groups, per: HITS_PER_GROUP }) }, signal);
+  // The same search answered again (indexing, a changed source): the selected row stays selected.
+  const view = JSON.stringify([needle, typing, style, scope, provider, archived, workId, filesOnly, propertyFilter, group?.key ?? null]);
+  const shownView = useRef(""), keepSelection = useRef(false), selectedKey = useRef<string | null>(null);
 
   // No artificial typing delay. IME composition, stale replies and cancellation are local to
   // this palette; background AI and other windows keep their independent worker requests.
   const sourceVersion = `${state.pkm.vault ?? 0}|${Object.values(state.artifacts).map(a => `${a.id}:${a.revision}`).join(",")}|${Object.values(state.sessions).map(v => `${v.id}:${v.status}:${v.previewAt}`).join(",")}`;
   useEffect(() => {
     ++searchRun.current;
-    if (composing) { setSearching(false); return; }
-    if (commandMode || !needle) { setPages([]); setSearching(false); return; }
+    // No gate while a Korean syllable is composed: every change of the field is searched (the
+    // previous list stays until the new answer arrives; stale answers are dropped below).
+    if (commandMode || !needle) { setPages([]); setSearching(false); shownView.current = ""; return; }
     setSearching(true); setLoadingMore(false);
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController(); rankController.current = controller;
@@ -205,7 +219,17 @@ export function SearchPalette({
       try {
         const page = await request(0, false, controller.signal);
         if (cancelled) return;
+        keepSelection.current = shownView.current === view; shownView.current = view;
         setPages([page]);
+        // One group opened ("모두 보기"): all its hits follow at once, page after page.
+        const total = group ? page.groups[0]?.total ?? 0 : 0;
+        for (let have = page.groups[0]?.hits.length ?? 0, shown = [page]; group && have < total && have < 5000;) {
+          const next = await request(have, false, controller.signal);
+          if (cancelled) return;
+          const count = next.groups[0]?.hits.length ?? 0;
+          if (!count) break;
+          have += count; shown = [...shown, next]; keepSelection.current = true; setPages(shown);
+        }
         if (page.progress?.phase === "indexing") timer = setTimeout(() => void run(), 250);
       } catch (error) {
         if (!cancelled) { setPages([]); setNotice(error instanceof Error ? error.message : "검색을 불러오지 못했습니다."); }
@@ -213,23 +237,27 @@ export function SearchPalette({
     };
     void run();
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
-  }, [api, needle, scope, provider, archived, workId, filesOnly, propertyFilter, group, commandMode, composing, sourceVersion]);
+  }, [api, needle, typing, style, scope, provider, archived, workId, filesOnly, propertyFilter, group, commandMode, sourceVersion]);
 
   const groupHits = group ? pages.flatMap((page) => page.groups[0]?.hits ?? []) : [];
   const shownGroups = group ? 0 : pages.reduce((count, page) => count + page.groups.length, 0);
 
-  /** "더 보기": the next page of groups (or of the open group's hits), added below. */
+  /** "더 보기": all the remaining groups (or the open group's remaining hits), added below. */
   const more = () => {
     if (!first || loadingMore) return;
     const run = searchRun.current, signal = rankController.current?.signal;
+    const wanted = group ? (first.groups[0]?.total ?? 0) : first.groupsTotal;
     setLoadingMore(true);
-    request(group ? groupHits.length : shownGroups, false, signal)
-      .then((page) => {
+    void (async () => {
+      for (let have = group ? groupHits.length : shownGroups; have < wanted;) {
+        const page = await request(have, false, signal, GROUPS_PER_MORE);
         if (searchRun.current !== run) return;
+        const count = group ? page.groups[0]?.hits.length ?? 0 : page.groups.length;
+        if (!count) return;
+        have += count; keepSelection.current = true;
         setPages(current => [...current, page]);
-      })
-      .catch(() => undefined)
-      .finally(() => setLoadingMore(false));
+      }
+    })().catch(() => undefined).finally(() => setLoadingMore(false));
   };
 
   const sections = useMemo((): Section[] => {
@@ -298,7 +326,16 @@ export function SearchPalette({
   }, [state, commands, needle, lowerNeedle, commandMode, content, pages, group, groupHits, shownGroups, first, provider]);
 
   const flat = sections.flatMap((section) => section.entries);
-  useEffect(() => setFocus(0), [needle, scope, provider, archived, workId, filesOnly, propertyFilter, group]);
+  useEffect(() => setFocus(0), [needle, scope, provider, archived, workId, filesOnly, propertyFilter, group, style]);
+  // A refreshed answer to the same search keeps the selected row (it does not jump on each refresh).
+  useEffect(() => {
+    if (!keepSelection.current) return;
+    keepSelection.current = false;
+    const at = selectedKey.current ? flat.findIndex((entry) => entry.key === selectedKey.current) : -1;
+    if (at >= 0 && at !== focus) setFocus(at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages]);
+  useEffect(() => { selectedKey.current = flat[Math.min(focus, flat.length - 1)]?.key ?? null; });
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(".palette-entry.focused")?.scrollIntoView({ block: "nearest" });
   }, [focus]);
@@ -458,6 +495,7 @@ export function SearchPalette({
                 <Marked text={hit.snippet} ranges={hit.ranges} />
               </span>
             ) : null}
+            {hit.excerpts?.map((excerpt, at) => <span key={at} className="palette-snippet search-more-excerpt"><Marked text={excerpt.snippet} ranges={excerpt.ranges} /></span>)}
           </>
         );
       }
@@ -465,7 +503,7 @@ export function SearchPalette({
         return (
           <>
             <Icon name="list" size={15} className="palette-icon" />
-            <span className="palette-title search-more-label">{entry.group.section === "conversation" ? "이 작업의 대화" : entry.group.section ? "이 구역에서" : "이 작업에서"} {entry.group.total - entry.group.hits.length}건 더</span>
+            <span className="palette-title search-more-label">{entry.group.section === "conversation" ? "이 작업의 대화" : entry.group.section ? "이 구역에서" : "이 작업에서"} {entry.group.total - entry.group.hits.length}건 더 · 모두 보기</span>
           </>
         );
       case "more":
@@ -550,6 +588,7 @@ export function SearchPalette({
                 </div>
               ) : null}
               <Marked text={hit.snippet} ranges={hit.ranges} />
+              {hit.excerpts?.map((excerpt, at) => <div key={at} className="search-more-excerpt"><Marked text={excerpt.snippet} ranges={excerpt.ranges} /></div>)}
             </div>
           ) : session?.preview && hit.kind === "session" ? (
             <div className="palette-preview-hit">{session.preview}</div>
@@ -584,12 +623,12 @@ export function SearchPalette({
             <ItemIcon kind="project" size={15} /> {current.group.title}
           </div>
           <div className="palette-preview-hit">이 작업에서 찾은 {current.group.section ? `${SECTION_LABEL[current.group.section]} ` : ""}{current.group.total}건을 모두 봅니다.</div>
-          <div className="palette-preview-foot">Enter 이 작업만 보기 · Esc 돌아가기</div>
+          <div className="palette-preview-foot">Enter 모두 보기 · Esc 돌아가기</div>
         </>
       );
     }
     if (current.kind === "more" || current.kind === "back") {
-      return <div className="palette-preview-empty">{current.kind === "back" ? "모든 작업의 결과로 돌아갑니다." : "아래에 이어서 더 불러옵니다. 잘라 낸 것은 없습니다."}</div>;
+      return <div className="palette-preview-empty">{current.kind === "back" ? "모든 작업의 결과로 돌아갑니다." : "남은 것을 모두 아래에 불러옵니다. 잘라 낸 것은 없습니다."}</div>;
     }
     if (current.kind === "session") {
       return (
@@ -709,9 +748,15 @@ export function SearchPalette({
             <button type="button" disabled={!propertyKey} onClick={() => setPropertyFilter({ key: propertyKey, ...(propertyValue ? { value: propertyValue } : {}) })}>적용</button>
             <button type="button" onClick={() => setPropertyFilter(null)}>해제</button></div>
           </details>
+          <div className="search-style" role="radiogroup" aria-label="찾는 방식">
+            {(["fast", "relevance"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={style === value} tabIndex={-1} title={SEARCH_STYLE_LABEL[value]}
+              className={`filter-chip${style === value ? " on" : ""}`} onMouseDown={(event) => event.preventDefault()} onClick={() => { setStyle(value); input.current?.focus(); }}>
+              {value === "fast" ? "빠르게 찾기" : "꼼꼼히 찾기"}</button>)}
+          </div>
           <button type="button" className="search-preview-toggle" onClick={() => setShowPreview(value => !value)}>{showPreview ? "결과 목록" : "본문 미리보기"}</button>
         </div>}
-        {first?.progress?.phase === "indexing" && <div className="search-indexing" role="status">검색 준비 중 · {first.progress.indexed.toLocaleString()} / {first.progress.total.toLocaleString()}건 · 준비된 항목부터 표시합니다.</div>}
+        {first?.progress?.phase === "indexing" && <div className="search-indexing" role="status">색인 중 … 지금까지 {first.total.toLocaleString()}건 · 아직 다 찾은 것이 아닙니다. 색인이 끝나면 목록을 다시 채웁니다.</div>}
+        {first?.styleUnavailable && style === "relevance" && !commandMode ? <div className="search-notice" role="status">이 검색 방식(꼼꼼히 찾기)은 업데이트 뒤에 쓸 수 있습니다. 지금은 빠르게 찾은 결과입니다.</div> : null}
         <div className="palette-body">
           <div className="palette-list" id="palette-results" role="listbox" aria-busy={searching} ref={list}>
             {needle && first && !commandMode ? (
@@ -721,6 +766,7 @@ export function SearchPalette({
                     ? `${group.title}${group.section ? ` · ${SECTION_LABEL[group.section]}` : ""} · ${first.groups[0]?.total ?? 0}건`
                     : `${scope === "all" ? "총" : SCOPE_LABEL[scope]} ${first.total}건${places ? ` · 작업 ${places}곳` : ""}${vaultShown ? " · 볼트" : ""}`}
                 </span>
+                {first.style === "relevance" ? <span className="muted search-style-note">관련도순</span> : null}
                 {pages.some(page => page.reranked) ? <span className="muted">문서 결과 AI 재정렬</span> : first && canRank(first) && <button type="button" className="search-save" onClick={() => {
                   const run = searchRun.current;
                   setNotice("문서 결과를 AI로 재정렬합니다…");
@@ -743,6 +789,11 @@ export function SearchPalette({
               </div>
             ) : null}
             {notice ? <div className="search-notice">{notice}</div> : null}
+            {needle && first?.vaultCapped && !commandMode ? <div className="search-notice" role="note">볼트가 커서 처음 {first.vaultCapped.toLocaleString()}개 항목(파일·폴더)까지만 찾습니다. 그 뒤에 있는 노트는 찾지 못합니다.</div> : null}
+            {needle && first?.leftOut && !commandMode && !group ? <div className="search-left-out" role="note">
+              {first.leftOut.archived ? <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => setArchived(true)}>보관한 것에 {first.leftOut.archived}건 더 · 보관 포함하여 찾기</button> : null}
+              {first.leftOut.otherProjects ? <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => setWorkId(null)}>다른 프로젝트에 {first.leftOut.otherProjects}건 더 · 모든 프로젝트에서 찾기</button> : null}
+            </div> : null}
             {sections.map((section) => (
               <div key={section.key} data-search-section={section.sourceSection} className={`palette-group${section.key.startsWith("g:") || section.key === "group" ? " search-group" : ""}`}>
                 {section.sourceSection && section.startSection ? <div className="search-section-label" role="heading" aria-level={3}>

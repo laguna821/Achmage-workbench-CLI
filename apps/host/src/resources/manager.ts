@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ResourceSettings, ResourceState, Session } from "@workbench/contracts";
+import type { RequestActor, ResourceSettings, ResourceState, Session } from "@workbench/contracts";
 import type { EngineSource } from "../app-memory.ts";
 import { writeAtomic } from "../atomic-write.ts";
 import { HttpError } from "../errors.ts";
@@ -64,6 +64,8 @@ export type ResourceOptions = {
 };
 
 const busy = (session: Session) => session.status !== "idle" && session.status !== "error";
+/** 0.5.7 F1: background work — a project team's step, a standing mission's wake (they yield to what a person waits on). */
+export const isBackground = (actor: RequestActor | null | undefined) => actor?.kind === "team" || (actor?.kind === "expert" && Boolean(actor.missionId));
 
 export class ResourceManager {
   private readonly hooks: ResourceHooks;
@@ -209,7 +211,7 @@ export class ResourceManager {
       if (busy(session) || session.archivedAt || taken.has(session.id) || !this.hooks.ready(session)) continue;
       for (const entry of session.queued) {
         if (!entry.slot || entry.held) continue;
-        entries.push({ sessionId: session.id, requestId: entry.id, at: entry.at, shown: shown.has(session.id), kind: "conversation", phone: Boolean(entry.origin) });
+        entries.push({ sessionId: session.id, requestId: entry.id, at: entry.at, shown: shown.has(session.id), kind: "conversation", phone: Boolean(entry.origin), ...(isBackground(entry.actor) ? { background: true } : {}) });
       }
     }
     for (const waiter of this.docWaiters) entries.push({ ...waiter, shown: shown.has(waiter.sessionId), phone: false, waiter });
@@ -235,14 +237,14 @@ export class ResourceManager {
    * own "지금 바로 실행"). A request the line handed its slot to (`pump`) passes with that slot.
    * False: it must wait (the caller puts it into the queue with `slot: true`).
    */
-  admit(sessionId: string, requestId: string, options: { forced?: boolean; at?: number } = {}): boolean {
+  admit(sessionId: string, requestId: string, options: { forced?: boolean; at?: number; /** 0.5.7 F1: a team step or a mission wake. */ background?: boolean } = {}): boolean {
     if (this.suspended) return false;
     const own = [...this.tickets.values()].find((ticket) => ticket.sessionId === sessionId && ticket.requestId === requestId);
     if (own) return true;
     if (options.forced) { this.take(sessionId, requestId, true); return true; }
     this.sample();
     const line = this.line().filter((entry) => !(entry.sessionId === sessionId && entry.requestId === requestId));
-    const self: LineEntry = { sessionId, requestId, at: options.at ?? this.now(), shown: this.hooks.shown().has(sessionId), kind: "conversation", phone: false };
+    const self: LineEntry = { sessionId, requestId, at: options.at ?? this.now(), shown: this.hooks.shown().has(sessionId), kind: "conversation", phone: false, ...(options.background ? { background: true } : {}) };
     // Its conversation's older waiting requests stay ahead of it (lineOrder keeps one per conversation, the oldest).
     const order = lineOrder([...line, self], this.now());
     const next = nextToStart({ limit: this.limitNow().limit, pressure: this.pressure, running: this.running(), line: order }, this.now());

@@ -7,9 +7,14 @@ import type { Artifact, ArtifactRevision, Folder, Handoff, HistoryEvent, Proposa
 import type { TurnMark } from "./timeline.ts";
 import { itemEvent, type HistoryCursor, type HistoryQuery, type HistorySource } from "./history.ts";
 import { SearchIndex, documentEntry, documentKey, itemEntries, itemKey, sessionEntry, workEntry, type WorkExtras } from "./search-index.ts";
-import type { HubJournalEntry, RequestOrigin } from "@workbench/contracts";
+import { isActorChain, isRequestActor, type ActorChain, type HubJournalEntry, type RequestActor, type RequestOrigin } from "@workbench/contracts";
 import { isRequestOrigin } from "@workbench/contracts";
 import { ChannelStore } from "./channels/store.ts";
+import { BotStore } from "./bots/store.ts";
+import { ExpertStore } from "./bots/expert-store.ts";
+import { GrantStore } from "./bots/grant-store.ts";
+import { MissionStore } from "./bots/mission-store.ts";
+import { LimitStore } from "./bots/limit-store.ts";
 
 // Local state only: works, folders, sessions, transcript items and request ids.
 // Never place this database in Dropbox (live SQLite must not be synced).
@@ -31,6 +36,9 @@ export const busyError = (error: unknown) => {
 };
 export const COMPACT_RULE = { minFreeBytes: 8 * 1024 * 1024, minFreeShare: 0.2 } as const;
 export type StoreMigration = { from: number; to: number; backupPath: string | null };
+
+/** The sender of a request as the gateway recorded it (0.5.7). */
+export type RequestSender = { actor?: RequestActor; chain?: ActorChain; actorName?: string };
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -133,7 +141,15 @@ export class Store {
     `);
     // Additive, without a schema version: an older gateway names its columns and never reads this one.
     if (!this.db.prepare("SELECT 1 AS found FROM pragma_table_info('requests') WHERE name = 'origin'").get()) this.db.exec("ALTER TABLE requests ADD COLUMN origin TEXT");
+    // 0.5.7: who sent it (actors.ts) — JSON { actor, chain, actorName }, null for a person at this PC.
+    if (!this.db.prepare("SELECT 1 AS found FROM pragma_table_info('requests') WHERE name = 'actor'").get()) this.db.exec("ALTER TABLE requests ADD COLUMN actor TEXT");
     this.channels = new ChannelStore(this.db);
+    // 0.5.7 experts and project teams (bots/store.ts): new tables only.
+    this.bots = new BotStore(this.db);
+    this.experts = new ExpertStore(this.db);
+    this.grants = new GrantStore(this.db);
+    this.missions = new MissionStore(this.db);
+    this.limits = new LimitStore(this.db);
     this.search = new SearchIndex(this.db);
     if (this.getMeta("search.version") !== SEARCH_VERSION) this.rebuildSearch();
     this.db.exec(`PRAGMA user_version = ${STORE_SCHEMA_VERSION}`);
@@ -146,6 +162,15 @@ export class Store {
 
   /** The messenger channel's tables (channels/store.ts): new tables beside the existing ones. */
   readonly channels: ChannelStore;
+  readonly bots: BotStore;
+  /** The experts' tables (0.5.7, bots/expert-store.ts). */
+  readonly experts: ExpertStore;
+  /** The grants, the conversations under them and the broker's record (0.5.7 B2, bots/grant-store.ts). */
+  readonly grants: GrantStore;
+  /** The standing missions and their runs (0.5.7 C3, bots/mission-store.ts). */
+  readonly missions: MissionStore;
+  /** Kept mission wakes and the files watched folders already woke for (0.5.7 F1 / F3, bots/limit-store.ts). */
+  readonly limits: LimitStore;
 
   /** What the project layer adds to a work's search entry (aliases, tags, properties); see search-index.ts. */
   workExtras: ((workId: string) => WorkExtras | null) | null = null;
@@ -773,11 +798,28 @@ export class Store {
     return row ? { sessionId: String(row.session_id), textHash: String(row.text_hash) } : null;
   }
 
-  /** `origin`: who sent it when it was not typed at this PC (a paired messenger chat). */
-  saveRequest(requestId: string, sessionId: string, textHash: string, origin: RequestOrigin | null = null) {
+  /** `origin`: who sent it when it was not typed at this PC (a paired messenger chat); `sender` (0.5.7): its actor and chain. */
+  saveRequest(requestId: string, sessionId: string, textHash: string, origin: RequestOrigin | null = null, sender: RequestSender = {}) {
+    const by = sender.actor || sender.chain ? JSON.stringify({ actor: sender.actor ?? null, chain: sender.chain ?? null, actorName: sender.actorName ?? null }) : null;
     this.db
-      .prepare("INSERT INTO requests (request_id, session_id, text_hash, created_at, origin) VALUES (?, ?, ?, ?, ?)")
-      .run(requestId, sessionId, textHash, Date.now(), origin ? JSON.stringify(origin) : null);
+      .prepare("INSERT INTO requests (request_id, session_id, text_hash, created_at, origin, actor) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(requestId, sessionId, textHash, Date.now(), origin ? JSON.stringify(origin) : null, by);
+  }
+
+  /** Who sent a request and how deep in a chain (0.5.7); empty for a person at this PC or a request of an earlier build. */
+  requestSender(requestId: string): RequestSender {
+    const raw = this.db.prepare("SELECT actor FROM requests WHERE request_id = ?").get(requestId)?.actor;
+    if (typeof raw !== "string") return {};
+    try {
+      const value = JSON.parse(raw) as Record<string, unknown>;
+      return {
+        ...(isRequestActor(value.actor) ? { actor: value.actor } : {}),
+        ...(isActorChain(value.chain) ? { chain: value.chain } : {}),
+        ...(typeof value.actorName === "string" ? { actorName: value.actorName } : {}),
+      };
+    } catch {
+      return {};
+    }
   }
 
   /** Who sent a request, when it came from a paired messenger chat (null: typed at this PC, or unknown). */

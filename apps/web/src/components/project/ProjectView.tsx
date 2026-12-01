@@ -17,6 +17,9 @@ import { LoadingView } from "../Skeleton.tsx";
 import { Icon, type IconName } from "../Icon.tsx";
 import { docPictureComponents } from "../ImageGen.tsx";
 import { SectionLabel, useSectionCollapsed } from "../ui/SectionLabel.tsx";
+import { ProjectTeam } from "../../team/ProjectTeam.tsx";
+import { teamApi } from "../../team/team-api.ts";
+import { botsVersion, useWorkTeam } from "../../team/use-team.ts";
 import { DiffView } from "../docs/DiffView.tsx";
 import { NoteTitle } from "../note/NoteTitle.tsx";
 import { claimStorageNotice, keepField, readField, useField, useStorageRefusing, type FieldDraft } from "./field-drafts.ts";
@@ -180,6 +183,9 @@ function ProjectNotePage({
   onShowInList,
 }: ProjectViewProps) {
   const work: Work | undefined = state.works[workId];
+  // 0.5.7: whether this project has (had) a team: its 업무일지 can then be written again from the gateway's record.
+  const teamRead = useWorkTeam(api, workId, botsVersion(state.pkm));
+  const journaled = Boolean(teamRead.data?.team || teamRead.data?.disbanded);
   const [page, setPage] = useState<ProjectPage | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [recordAll, setRecordAll] = useState(false);
@@ -500,6 +506,8 @@ function ProjectNotePage({
         { kind: "item" as const, label: "노트 고치기", icon: "edit" as const, hint: "E", onSelect: () => body.current?.start() },
         { kind: "item" as const, label: "원문 전체", icon: "text" as const, onSelect: () => body.current?.source() },
       ]),
+      // 0.5.7 AC-10: the note's 업무일지 section written again from the record (a person deleted or broke it).
+      ...(journaled && !note.problem ? [{ kind: "item" as const, label: "일지 다시 쓰기", icon: "refresh" as const, onSelect: () => void teamApi(api).rebuildJournal(workId).then((answer) => onToast({ kind: "info", text: `업무일지를 기록에서 다시 썼습니다(${answer.entries}개).` }), onError) }] : []),
       ...(note.artifactId ? [{ kind: "item" as const, label: "노트를 문서로 열기 (판과 비교)", icon: "page" as const, onSelect: () => onOpenDocument(note.artifactId!, null) }] : []),
       ...(!note.exists && page.noteTemplate ? [{ kind: "item" as const, label: `「${page.noteTemplate.folderName}」 템플릿으로 노트 만들기`, icon: "file" as const, onSelect: () => void api.initializeProjectNote(workId).then((write) => wrote(write)).catch(onError) }] : []),
       ...(api.isRemote ? [] : [
@@ -633,6 +641,8 @@ function ProjectNotePage({
             {facts.running ? figure("running", "진행 중", facts.running, showIn("chats")) : null}
             {figure("activity", "마지막 활동", facts.lastActivity ? ago(facts.lastActivity) || "방금" : "없음")}
           </div>
+          {/* 0.5.7: the project team tile, the run card, the 허락 범위. */}
+          <ProjectTeam api={api} state={state} workId={workId} onOpenSession={onOpenSession} onOpenDocument={(artifactId) => onOpenDocument(artifactId, null)} onOpenWork={onOpenProject} />
           {blank ? (
             <div className="pn-start" role="status">
               <p>이 프로젝트에 아직 대화와 문서가 없습니다. 첫 대화를 시작하거나 문서를 만들면 왼쪽 목록에 모입니다.</p>

@@ -227,8 +227,11 @@ describe("an older gateway", () => {
     const raw = new DatabaseSync(file);
     // What the older gateway checks before it opens a database (store.ts): the version it knows.
     expect(Number(raw.prepare("PRAGMA user_version").get()?.user_version)).toBe(1);
-    // Its own tables keep their columns in place (the new one is added last and may be null).
-    expect(raw.prepare("SELECT name FROM pragma_table_info('requests') ORDER BY cid").all().map((row) => row.name)).toEqual(["request_id", "session_id", "text_hash", "created_at", "origin"]);
+    // Its own tables keep their columns in place (the new ones are added last and may be null: `origin` 0.5.x,
+    // `actor` 0.5.7), and the older gateway's own insert, which names its columns, still works.
+    expect(raw.prepare("SELECT name FROM pragma_table_info('requests') ORDER BY cid").all().map((row) => row.name)).toEqual(["request_id", "session_id", "text_hash", "created_at", "origin", "actor"]);
+    raw.prepare("INSERT INTO requests (request_id, session_id, text_hash, created_at, origin) VALUES (?, ?, ?, ?, ?)").run("r-old", "s1", "h2", Date.now(), null);
+    expect(raw.prepare("SELECT actor FROM requests WHERE request_id = 'r-old'").get()?.actor).toBeNull();
     for (const table of ["folders", "works", "sessions", "items", "meta", "artifacts", "revisions", "hub_deliveries"]) {
       expect(raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)).toBeTruthy();
     }

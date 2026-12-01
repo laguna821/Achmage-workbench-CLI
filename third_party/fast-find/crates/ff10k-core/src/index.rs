@@ -670,6 +670,19 @@ impl Index {
     }
 
     /// All terms starting with `prefix`, in dictionary order. Empty prefix yields nothing.
+    /// Whether some term of any field holds this CJK character or character pair (Workbench:
+    /// a cheap check before trying a completion of a syllable still being typed).
+    pub fn has_cjk_gram(&self, gram: &str) -> bool {
+        self.dicts.iter().any(|d| d.cjk_grams.contains_key(gram))
+    }
+
+    /// Workbench relevance style: the mean body length in words over all docs (BM25's avgdl).
+    pub fn mean_words(&self) -> f32 {
+        let (mut n, mut sum) = (0u64, 0u64);
+        for id in self.ids() { if let Some(d) = self.get(id) { n += 1; sum += d.word_count as u64; } }
+        if n == 0 { 1.0 } else { (sum as f32 / n as f32).max(1.0) }
+    }
+
     pub fn prefix(&self, field: Field, prefix: &str) -> Vec<(&str, &PostingList)> {
         if prefix.is_empty() {
             return Vec::new();

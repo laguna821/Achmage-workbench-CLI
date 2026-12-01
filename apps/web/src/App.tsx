@@ -2,6 +2,11 @@ import { withParticle } from "@workbench/contracts";
 import { recentFramesFor, warmTabsFor } from "./editor-pool.ts";
 import { DesktopTargetPicker } from "./components/DesktopTargetPicker.tsx";
 import { createShownReporter, SHOWN_CLIENT } from "./engine-shown.ts";
+import { teamApi } from "./team/team-api.ts";
+import { PLAN_MIN, PlanPanel } from "./team/PlanPanel.tsx";
+import { ExpertPage } from "./experts/ExpertPage.tsx";
+import { OffersSwitch } from "./experts/OffersSwitch.tsx";
+import { expertsApi } from "./experts/experts-api.ts";
 import { forgetUnread, keepUnread } from "./kept-unread.ts";
 import { MobilePushSettings } from "./components/MobilePushSettings.tsx";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -51,7 +56,7 @@ import { compactInput, usePhoneWidth } from "./mobile-layout.ts";
 import { markNewDocument } from "./doc-new.ts";
 import { DoneSounds, SoundLimiter, doneSoundPrefs, soundPlayer } from "./done-sound.ts";
 import { DoneSoundSettings } from "./components/DoneSoundSettings.tsx";
-import { readNavigator, type RailDest } from "./components/nav/model.ts";
+import { SIDE_WIDTH, readNavigator, type RailDest } from "./components/nav/model.ts";
 import { STARTS_AT_NOW, litPlace, placePrefix, useListFollows, useNavPlace } from "./components/nav/place.ts";
 import { renameFirst } from "./components/nav/menu-order.ts";
 import { homeMenu } from "./messenger-home.ts";
@@ -106,7 +111,7 @@ import { ItemIcon } from "./components/ItemIcon.tsx";
 import { UsageLine } from "./components/UsageCard.tsx";
 import { MemoryReadout, useAppMemory } from "./components/MemoryReadout.tsx";
 import { ResourceLine, ResourceSettingsRows, ResourcesContext } from "./components/ResourceManager.tsx";
-import { readMemoryShown } from "./theme.ts";
+import { readChatWidth, readMemoryShown, setRootChatWidth } from "./theme.ts";
 import { LicenceList } from "./components/LicenceList.tsx";
 import type { EngineActions } from "./components/EngineSetup.tsx";
 import { SessionPicker } from "./components/SessionPicker.tsx";
@@ -653,6 +658,38 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     conversation: (session, work, opened) => showConversation.current(session, work, opened),
   }), [navigateTo]);
   const openSession = entries.open;
+  // 0.5.7 the creator (「팀 꾸리기」 entrance B, 「이 작업을 다음에도 맡기기」 entrance C): the gateway makes its
+  // conversation and sends the first request; the project's open web pages go with it as its tab list. Opened at once.
+  // The gateway's answer can arrive before the event that tells this window about the new conversation (and, the first
+  // time an expert is made, about the creator's place itself): opening it then showed Home instead. Open once both are known.
+  const openWhenKnown = (session: Session) => {
+    const started = Date.now();
+    const attempt = () => {
+      const current = stateRef.current;
+      if ((current.works[session.workId] && current.sessions[session.id]) || Date.now() - started > 5_000) { openSession(session); return; }
+      window.setTimeout(attempt, 50);
+    };
+    attempt();
+  };
+  const startCreatorRef = useRef<(input: { entrance: "team"; work: Work } | { entrance: "repeat"; session: Session }) => void>(() => undefined);
+  startCreatorRef.current = (input) => {
+    if (!api) return;
+    const workId = input.entrance === "team" ? input.work.id : input.session.workId;
+    const tabs = sharedBrowser.getState().pages.filter((page) => page.workId === workId && page.status !== "closed" && /^https?:\/\//i.test(page.url)).slice(0, 20).map((page) => ({ title: page.title, url: page.url }));
+    void teamApi(api).startCreator(input.entrance === "team" ? { entrance: "team", workId, tabs } : { entrance: "repeat", sessionId: input.session.id, tabs }).then((answer) => {
+      openWhenKnown(answer.session);
+      if (answer.problem) setToast({ kind: "error", text: answer.problem });
+    }, fail);
+  };
+  // 0.5.7 C4 「전문가 만들기」 (entrance A): the creator's conversation in its managed place, opened with its plan beside it.
+  const startExpertRef = useRef<(input: { description?: string; starter?: import("@workbench/contracts").ExpertStarter | null }) => void>(() => undefined);
+  startExpertRef.current = (input) => {
+    if (!api) return;
+    void expertsApi(api).startCreator(input).then((answer) => {
+      openWhenKnown(answer.session);
+      if (answer.problem) setToast({ kind: "error", text: answer.problem });
+    }, fail);
+  };
   // Office control waits for an editable view: the document's own tab (desk.edit — beside a
   // conversation it is only read, so its own tab is opened, and the request is always answered).
   const notifyOfficeControl = useOfficeControl(api, !single, artifact => new Promise((resolve, reject) => {
@@ -793,6 +830,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   // 글꼴 (설정 › 화면): the app's UI face through the one font token; old records = Pretendard.
   const uiFont = readUiFont(prefs.uiFont);
   useEffect(() => setRootUiFont(uiFont), [uiFont]);
+  const chatWidth = readChatWidth(prefs.chatWidth);
+  useEffect(() => setRootChatWidth(chatWidth), [chatWidth]);
   // 사용 한도 표시 (설정 › 화면): 목록 칸 아래 (old records), 창 아래 줄, 숨기기.
   const usagePlace = readUsagePlace(prefs.usagePlace);
   // 메모리 표시 (설정 › 화면): the app's memory at the right end of the window's bottom line (old records: on).
@@ -854,7 +893,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const storedSidebarWidth = typeof prefs.sidebarWidth === "number" ? Math.min(480, Math.max(232, prefs.sidebarWidth)) : 264;
+  const storedSidebarWidth = typeof prefs.sidebarWidth === "number" ? Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, prefs.sidebarWidth)) : SIDE_WIDTH.reset;
   const sidebarWidth = mediumShell ? Math.min(240, storedSidebarWidth) : storedSidebarWidth;
   // The right sidebar (개요 · 연결) of the note in the focused pane: closed unless opened, per window.
   // Docked only while the panes keep their least width beside it (one pane when zoomed).
@@ -1174,6 +1213,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       pickSession: (work: Work, exclude: Session | null) =>
         new Promise<Session | null>((resolve) => setPicker({ workId: work.id, excludeSessionId: exclude?.id ?? null, resolve })),
       // From a conversation (the note's ⋯, a file just made or opened there): beside that conversation.
+      repeatLater: (session: Session) => startCreatorRef.current({ entrance: "repeat", session }),
       openArtifact: (artifactId: string) => {
         if (outsidePhone(artifactId)) return;
         void driveReopen(api, artifactId).then(result => {
@@ -2439,6 +2479,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     closeWebTab: session => { if (session.pageAgent) void sharedBrowser.close(session.pageAgent.pageId).catch(fail); },
     openSession: (session) => { openSession(session); chosen(); },
     openWork: (target) => { actions.openProject(target); chosen(); },
+    startTeam: api?.isRemote ? undefined : (target) => { startCreatorRef.current({ entrance: "team", work: target }); chosen(); },
+    startExpert: api?.isRemote ? undefined : (input) => { startExpertRef.current(input); chosen(); },
     openDoc: (artifact: Artifact) => { docActions.openArtifact(artifact.id); chosen(); },
     docRemoval: (artifact) => api ? api.documentRemoval(artifact.id) : Promise.reject(new Error("연결되지 않았습니다.")),
     // The pane's session names the AI; the document view draws that one (also when already open)
@@ -2819,7 +2861,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         item: shown ? { kind: "session", id: shown.id } : { kind: "work", id: owner.id },
       };
     }
-    if (at.kind === "project") return { kindLabel: "프로젝트", title: state.works[at.workId]?.title ?? "프로젝트", icon: <ItemIcon kind="project" size={14} />, item: { kind: "project", id: at.workId } };
+    if (at.kind === "project") return { kindLabel: state.works[at.workId]?.expertHome ? "전문가" : "프로젝트", title: state.works[at.workId]?.title ?? "프로젝트", icon: <ItemIcon kind="project" size={14} />, item: { kind: "project", id: at.workId } };
     if (at.kind === "terminal") return { project: owner?.title, kindLabel: "터미널", title: at.label, icon: <Icon name="terminal" size={14} />, hint: state.workspaces[at.workspaceId]?.cwd, item: null };
     if (at.kind === "browser") {
       const page = browserState.pages.find(entry => entry.pageId === at.pageId);
@@ -3015,6 +3057,18 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       />
     );
     if (at.kind === "document" && owner) return <Suspense fallback={<LoadingView label="문서를 여는 중…" shape="document" />}>{documentView(owner, at.artifactId, at.proposalId, session ?? null)}</Suspense>;
+    if (at.kind === "project" && state.works[at.workId]?.expertHome && api) {
+      // 0.5.7 C4: an expert's place opens as the expert's page (its row in 전문가 leads here).
+      return (
+        <ExpertPage key={at.workId} api={api} state={state} work={state.works[at.workId]!}
+          // A creator the propose route just made may not have reached this window yet: open it once it is known.
+          onOpenSession={(target, itemId) => { openWhenKnown(target); if (itemId) setFocusItem({ sessionId: target.id, itemId, nonce: Date.now() }); }}
+          onOpenDocument={(artifactId) => docActions.openArtifact(artifactId)}
+          onOpenProject={actions.openProject}
+          onAddMission={api.isRemote ? undefined : (expert) => startExpertRef.current({ description: `「${expert.name}」 전문가에게 상시 임무를 하나 더 맡기려고 합니다(새 전문가가 아니라 이 전문가에게 더하기). 무엇을 맡길지는 이 대화에서 말하겠습니다.` })}
+          onToast={(text) => setToast(text)} />
+      );
+    }
     if (at.kind === "project") {
       return (
         <ProjectView
@@ -3076,7 +3130,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           onOpenWork={openWorkNow}
           onOpenProject={actions.openProject}
           onOpenSession={(session, itemId) => {
-            openSession(session);
+            openWhenKnown(session);
             if (itemId) setFocusItem({ sessionId: session.id, itemId, nonce: Date.now() });
           }}
           onOpenDoc={(artifactId) => docActions.openArtifact(artifactId)}
@@ -3119,19 +3173,29 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           if (page) navigateTo({ view: { kind: "browser", pageId: page.pageId }, workId: page.workId, sessionId: page.sessionId }, undefined, true);
         } })
         : null;
+    // 0.5.7: the creator's conversation has its live 작전지도 beside it (plan § 2.3-4). It is the conversation that
+    // gives way when both do not fit: one at a time with the pane's 대화 | 작전지도 key, never the plan over the talk.
+    const planOf = !companion && api && session?.creator && !session.archivedAt ? session.creator.proposalId : null;
+    const plan = planOf && api ? (
+      <PlanPanel api={api} state={state} proposalId={planOf}
+        onOpenSession={(target, itemId) => { openSession(target); if (itemId) setFocusItem({ sessionId: target.id, itemId, nonce: Date.now() }); }}
+        onOpenDocument={(artifactId) => docActions.openArtifact(artifactId)} />
+    ) : null;
     return (
       <Beside
-        chat={workView(owner, session, pinned, paneTabs, ids, { single: Boolean(single), paned: split || !focused || companion !== null, uiState: tabUi, onUiState: uiOf[tabId] }, conversationModes(focused && tabActive))}
-        content={companion}
-        over="content"
+        chat={workView(owner, session, pinned, paneTabs, ids, { single: Boolean(single), paned: split || !focused || companion !== null || plan !== null, uiState: tabUi, onUiState: uiOf[tabId] }, conversationModes(focused && tabActive))}
+        content={companion ?? plan}
+        over={plan ? "chat" : "content"}
+        switchName={plan ? "대화" : undefined}
+        contentIcon={plan ? "list" : undefined}
         // A document is read beside the conversation: the read view's minimum, else it lies over.
-        contentMin={besideDoc ? readMinimum(besideDoc.format) : undefined}
+        contentMin={besideDoc ? readMinimum(besideDoc.format) : plan ? PLAN_MIN : undefined}
         // Its width is this window's (the main window and a session's own window apart), kept in the preferences.
         ratio={readBesideRatio(prefs, single ? "window" : "main")}
         onRatio={(ratio) => savePrefs({ [besideRatioKey(single ? "window" : "main")]: ratio })}
         resetRatio={BESIDE_SHARE}
         chatLabel="대화"
-        contentLabel={beside?.kind === "browser" ? "웹 페이지" : "문서"}
+        contentLabel={plan ? "작전지도" : beside?.kind === "browser" ? "웹 페이지" : "문서"}
         onCovered={(covered) => setCoveredTabs((current) => (Boolean(current[tabId]) === covered ? current : { ...current, [tabId]: covered }))}
       />
     );
@@ -3227,7 +3291,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           savePrefs({ shortcuts: saved });
         }} />}
         onOnboarding={fromSettings(() => setOnboardingAgain(true))} />;
-      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })}
+      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
         windowKeys={windowShell.shell ? { value: windowKeysPref, note: windowKeysNote(windowShell.shell), onChange: (next) => savePrefs({ windowKeys: next }) } : undefined} />;
       case "engines": return <EnginesSection providers={state.providers} connected={state.connected} engineActions={engineActions}
         onRefresh={() => void api.refreshProviders().catch(fail)} browser={state.browser} browserActions={browserActions}
@@ -3237,7 +3301,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         gemini={api.isRemote ? undefined : geminiActions} />;
       case "devices": return <DevicesSection local={!api.isRemote} panel={devicePanel?.()} onConnections={onConnections ? fromSettings(onConnections) : undefined}
         onPush={fromSettings(() => setPushSettingsOpen(true))} onMessenger={api.isRemote ? undefined : () => showSettingsSection("messenger")} />;
-      case "messenger": return <PhoneMessenger key={messengerKind ?? "both"} kind={messengerKind ?? undefined} embedded api={api} openExternal={openExternal} copy={copyText} readClipboard={() => navigator.clipboard.readText()} onClose={closeSettings} />;
+      // 0.5.7 C4/D2: 「전문가의 제안을 메신저로 받기」 under the messengers.
+      case "messenger": return <><PhoneMessenger key={messengerKind ?? "both"} kind={messengerKind ?? undefined} embedded api={api} openExternal={openExternal} copy={copyText} readClipboard={() => navigator.clipboard.readText()} onClose={closeSettings} /><OffersSwitch api={api} /></>;
       case "vault": return <VaultPanel api={api} />;
       case "documents": return <DocumentsSection tools={state.tools} onInstallIeum={fromSettings(() => setIeumAppOpen(true))} onRefreshTools={() => void api.refreshTools().catch(fail)}
         onOfficeSettings={fromSettings(() => setOfficeSettingsOpen(true))} onDropbox={fromSettings(() => setDropboxOpen(true))}

@@ -49,7 +49,7 @@ export type ScheduleHost = {
   getMeta: (key: string) => string | null;
   setMeta: (key: string, value: string) => void;
   sessionExists: (sessionId: string) => boolean;
-  /** Why this conversation takes no schedule (Gemini: a person only); null: it may. */
+  /** Why this conversation takes no schedule (provider-policy.ts: Gemini with its switch off); null: it may. */
   refuse?: (sessionId: string) => string | null;
   /** Send the request (queued when the session is working); throws when it cannot go. */
   send: (schedule: Schedule, requestId: string) => Promise<CommandReceipt | void>;
@@ -61,6 +61,11 @@ export type ScheduleHost = {
   defer?: (schedule: Schedule) => boolean;
   /** Why it may not be turned on (a chat that is locked), or null. */
   mayEnable?: (schedule: Schedule) => string | null;
+  /**
+   * (0.5.7 C3) A check without a model before a due occurrence goes: a reason → the occurrence is recorded as skipped
+   * with it and nothing is sent (a standing mission whose watched places did not change); null → it goes.
+   */
+  precheck?: (schedule: Schedule) => Promise<string | null>;
 };
 
 export class Schedules {
@@ -86,8 +91,8 @@ export class Schedules {
     return this.list;
   }
 
-  /** `origin`: made from a paired messenger chat (never read from an HTTP body). */
-  create(request: CreateScheduleRequest, origin?: RequestOrigin): Schedule {
+  /** `origin`: made from a paired messenger chat; `mission` (0.5.7 C3): a standing mission's schedule (both never read from an HTTP body). */
+  create(request: CreateScheduleRequest, origin?: RequestOrigin, mission?: Schedule["mission"]): Schedule {
     const text = String(request.text ?? "").trim();
     if (!text) throw new HttpError(400, "empty_schedule", "보낼 요청을 적어 주세요.");
     if (!this.host.sessionExists(request.sessionId)) throw new HttpError(404, "session_not_found", "세션을 찾지 못했습니다.");
@@ -98,7 +103,7 @@ export class Schedules {
     const policy = parsePolicy(request.policy, now);
     const nextAt = nextRun(when, now, policy.timezone);
     if (nextAt === null) throw new HttpError(400, "schedule_past", "이미 지난 시각입니다.");
-    const schedule: Schedule = { id: randomUUID(), sessionId: request.sessionId, text: text.slice(0, 8000), when, enabled: true, nextAt, lastAt: null, createdAt: now, policy, runCount: 0, ...(origin ? { origin } : {}), ...(request.draft || origin ? { draft: true } : {}) };
+    const schedule: Schedule = { id: randomUUID(), sessionId: request.sessionId, text: text.slice(0, 8000), when, enabled: true, nextAt, lastAt: null, createdAt: now, policy, runCount: 0, ...(origin ? { origin } : {}), ...(request.draft || origin ? { draft: true } : {}), ...(mission ? { mission: { expertId: mission.expertId, missionId: mission.missionId } } : {}) };
     this.save([...this.list, schedule]);
     return schedule;
   }
@@ -154,13 +159,20 @@ export class Schedules {
       // Not yet: it stays due, as a time missed while the app was closed does, and goes at a later tick.
       if (this.host.defer?.(schedule)) continue;
       const dueAt = schedule.nextAt!, policy = schedule.policy;
+      // A mission's precheck (no model): only for an occurrence that would go now; changed meanwhile → next tick.
+      let checked: string | null = null;
+      if (this.host.precheck && !this.journal.get(`${schedule.id}:${dueAt}`) && !(policy?.expiresAt && now > policy.expiresAt) && !(policy?.maxRuns && (schedule.runCount ?? 0) >= policy.maxRuns) && !(policy?.missed === "skip" && now - dueAt > 60_000)) {
+        checked = await this.host.precheck(schedule);
+        const again = this.list.find((entry) => entry.id === schedule.id);
+        if (!again?.enabled || again.nextAt !== dueAt) continue;
+      }
       const previous = this.journal.get(`${schedule.id}:${dueAt}`);
       const plan = planScheduleTick({ scheduleId: schedule.id, dueAt, now, enabled: schedule.enabled, expiresAt: policy?.expiresAt ?? null,
         mode: policy?.mode ?? "resume_session", previous: previous?.status === "outcome_unknown" ? "outcome_unknown" : previous?.status === "accepted" ? "accepted" : previous ? "completed" : "none" });
       const expired = !!policy?.expiresAt && now > policy.expiresAt;
       const limited = !!policy?.maxRuns && (schedule.runCount ?? 0) >= policy.maxRuns;
       const missed = policy?.missed === "skip" && now - dueAt > 60_000;
-      const skip = expired ? "예약 기한이 지났습니다." : limited ? "설정한 실행 횟수를 마쳤습니다." : missed ? "1분 넘게 지난 예약을 건너뛰었습니다." : undefined;
+      const skip = expired ? "예약 기한이 지났습니다." : limited ? "설정한 실행 횟수를 마쳤습니다." : missed ? "1분 넘게 지난 예약을 건너뛰었습니다." : checked ?? undefined;
       const dispatch = plan.action === "dispatch" && !skip;
       const count = (schedule.runCount ?? 0) + Number(dispatch);
       const next = { ...schedule, lastAt: dispatch ? now : schedule.lastAt, runCount: count,

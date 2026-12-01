@@ -984,6 +984,15 @@ export class Projects {
   }
 
 
+  /**
+   * 0.5.7 B3: one guarded body span the gateway writes for a team's plan (`## 작전지도`, bots/provision-note.ts), only
+   * from the revision it read (`baseRevision`): checked as a body edit, so the front matter, decisions, open questions
+   * and every heading outside the span stay as they were. `span` null: nothing to write.
+   */
+  writePlanSpan(workId: string, summary: string, span: (text: string) => Span | null, baseRevision: number | null): ProjectWrite {
+    return this.write(workId, summary, (text) => { const planned = span(text); return planned && { span: planned, scope: { kind: "body" } }; }, { baseRevision });
+  }
+
   /** The body as edited in the app; refused when the note changed since the editor read it. */
   setBodyText(workId: string, body: string, baseRevision: number | null, access?: DocumentAccess): ProjectWrite {
     return this.write(workId, "노트 본문 고침", (text) => ({ span: { start: bodyStart(text), end: text.length, replacement: body }, scope: { kind: "body-all" } }), { baseRevision, access });

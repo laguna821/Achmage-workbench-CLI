@@ -453,6 +453,50 @@ fn typo_budget(len: usize, fuzzy: FuzzyLevel) -> Option<u16> {
     Some(base + fuzzy.loose as u16)
 }
 
+/// Workbench relevance style (0.5.7): small typos IN THE BODY. The body has no field strings, so
+/// the matcher runs over the body's distinct words that begin with the term's first letter (a
+/// typo after the first letter; the dictionary's range scan keeps it cheap), with the same
+/// acceptance rules as title typos. Latin words of 5+ letters only (1 typo; 2 from 10 letters).
+/// Returns Fuzzy Body hits for docs not in `skip`, and the body words that matched (for marks).
+pub fn match_body_fuzzy(index: &Index, term: &Term, skip: &DocSet) -> (Vec<TermHit>, Vec<String>) {
+    let Some(full) = term.parts.first() else { return (Vec::new(), Vec::new()) };
+    if term.parts.len() != 1 || crate::cjk::has_paired(full) { return (Vec::new(), Vec::new()); }
+    let len = full.chars().count();
+    if len < 5 { return (Vec::new(), Vec::new()); }
+    let typos: u16 = if len >= 10 { 2 } else { 1 };
+    let first: String = full.chars().take(1).collect();
+    let pool = index.prefix(Field::Body, &first);
+    let words: Vec<(&str, &PostingList)> = pool.into_iter().filter(|(t, _)| {
+        let n = t.chars().count();
+        *t != full.as_str() && n + typos as usize >= len && n <= len + typos as usize
+    }).collect();
+    if words.is_empty() { return (Vec::new(), Vec::new()); }
+    let config = Config { max_typos: Some(typos), sort: SortStrategy::Unsorted, ..Default::default() };
+    let mut m = Matcher::new(full.as_str(), &config);
+    let self_score = m.match_list(&[full.as_str()]).first().map_or(0, |x| x.score) as f32;
+    if self_score <= 0.0 { return (Vec::new(), Vec::new()); }
+    let rules = FuzzyRules { self_score, typos: typos as usize, needle_chars: len, max_span: len + 2 * typos as usize + 1 };
+    let hay: Vec<&str> = words.iter().map(|(t, _)| *t).collect();
+    let mut by_doc: HashMap<DocId, TermHit> = HashMap::new();
+    let mut matched = Vec::new();
+    for r in m.match_list_indices(&hay) {
+        if r.score == 0 || r.exact { continue; }
+        let Some((ratio, _)) = rules.judge(hay[r.index as usize], r.score, &r.indices) else { continue };
+        let (word, list) = words[r.index as usize];
+        matched.push(word.to_string());
+        let quality = 0.9 * ratio;
+        for p in list.iter().filter(|p| !skip.contains(p.doc)) {
+            let hit = by_doc.entry(p.doc).or_insert_with(|| TermHit { doc: p.doc, field: Field::Body, kind: MatchKind::Fuzzy, quality,
+                positions: SmallVec::new(), heading_idx: None, char_ranges: SmallVec::new(), expanded: false });
+            hit.quality = hit.quality.max(quality);
+            hit.positions.extend_from_slice(p.positions);
+        }
+    }
+    let mut hits: Vec<TermHit> = by_doc.into_values().map(|mut h| { h.positions.sort_unstable(); h.positions.dedup(); h }).collect();
+    hits.sort_by_key(|h| h.doc);
+    (hits, matched)
+}
+
 /// All hits of one term, at most one per (doc, field), sorted by (doc, field).
 ///
 /// Allowed kinds by the char length of `term.parts[0]`: ≤ 3 → Exact (plus Prefix when

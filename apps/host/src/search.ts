@@ -25,10 +25,10 @@ import {
 } from "@workbench/contracts";
 import type { EventBus } from "./bus.ts";
 import { noteDate, noteTags, parseFrontmatter, splitFrontmatter, valuesOf } from "./frontmatter.ts";
-import { itemKey, noteKey, type IndexEntry, type MatchedRow, type SearchIndex } from "./search-index.ts";
+import { documentEntry, itemKey, noteKey, type IndexEntry, type MatchedRow, type SearchIndex } from "./search-index.ts";
 import { SearchProjection } from "./search-projection.ts";
 import type { FastFindHit, FastFindScope } from "./search-service.ts";
-import { fold, parseQuery, snippetOf, type ParsedQuery } from "./search-text.ts";
+import { fold, parseQuery, snippetOf, typingFallback, type ParsedQuery } from "./search-text.ts";
 import { noteTitle, type NoteEntry, type VaultMirror } from "./vault.ts";
 import { shownArg } from "./spool-folders.ts";
 
@@ -45,6 +45,8 @@ export type FinderHost = {
   /** Proposals (a revision an applied proposal made shows as a proposal card in its turn). */
   proposals: () => Proposal[];
   items: (sessionId: string) => TranscriptItem[];
+  /** 0.5.7: a document's searchable text as kept on disk (latest revision), or null. */
+  documentText?: (artifactId: string) => string | null;
   /** Archived itself, in an archived work, or under an archived folder. */
   hidden: (workId: string, sessionId?: string | null) => boolean;
 };
@@ -73,7 +75,14 @@ export type SearchOptions = {
   signal?: AbortSignal;
   /** Internal source identities to omit before ranking (the AI caller's active turn). */
   excludedKeys?: string[];
+  /** 0.5.7: the last word is still being typed (the palette; contracts `searchNeedle`). */
+  typing?: boolean;
+  /** 0.5.7: "relevance" = 꼼꼼히 찾기 (when the worker has it). */
+  style?: "fast" | "relevance";
 };
+
+/** What is sent to the worker for a search: the query, and the 0.5.7 fields it understands. */
+type EngineQuery = { query: string; typing?: true; style?: "relevance"; styleUnavailable: boolean };
 
 /** A hit before it is shown: the matched row, where it belongs and its final score. */
 type Candidate = MatchedRow & {
@@ -124,9 +133,49 @@ export class Finder {
       // A host-only group id lets work scope admit vault entries without widening other works.
       workId: row.kind === "note" ? "vault" : row.workId,
     }));
+    this.projection.useOriginals((row) => this.original(row));
   }
 
   async close() { await this.projection.close(); }
+
+  /**
+   * The query as the worker takes it. An older worker (no "typing" / "relevance" in its status) gets
+   * neither field: typing falls back to leaving out a last syllable still open (typingFallback), and
+   * the relevance style answers in the Fast Find style with `styleUnavailable`.
+   */
+  private async engineQuery(query: string, options: SearchOptions): Promise<EngineQuery> {
+    const features = await this.projection.service.features().catch(() => new Set<string>());
+    const out: EngineQuery = { query, styleUnavailable: false };
+    if (options.typing) {
+      if (features.has("typing")) out.typing = true;
+      else out.query = typingFallback(query);
+    }
+    if (options.style === "relevance") {
+      if (features.has("relevance")) out.style = "relevance";
+      else out.styleUnavailable = true;
+    }
+    return out;
+  }
+
+  /** The original text of an entry whose cached body the bound cut: the vault file, or the message. */
+  private original(row: MatchedRow): string | null {
+    if (row.kind === "note" && row.path && this.vault?.current && this.vault.root) {
+      const note = this.vault.current.notes.get(row.path);
+      return note ? (readNote(this.vault, this.vault.root, note)?.body ?? null) : null;
+    }
+    if ((row.kind === "user" || row.kind === "assistant" || row.kind === "plan") && row.sessionId && row.itemId && this.host.sessions().has(row.sessionId)) {
+      const item = this.host.items(row.sessionId).find((entry) => entry.id === row.itemId);
+      if (item?.kind === "user" || item?.kind === "assistant") return item.text;
+      if (item?.kind === "approval") return item.detail ?? null;
+    }
+    if (row.kind === "document" && row.artifactId && this.host.documentText) {
+      const artifact = this.host.artifact(row.artifactId);
+      const text = artifact ? this.host.documentText(row.artifactId) : null;
+      // The same body the index entry was made from (front matter of a Markdown page taken off).
+      return artifact && text !== null ? (documentEntry(artifact, null, text)?.body ?? null) : null;
+    }
+    return null;
+  }
 
   private async prepare(options: SearchOptions) {
     options.signal?.throwIfAborted();
@@ -218,8 +267,10 @@ export class Finder {
   /** Native candidates retain upstream tier and score. Bodies are read only for the page. */
   private async rank(query: string, options: SearchOptions, strict = false, allScopes = false): Promise<Candidate[]> {
     await this.prepare(options);
-    const result = await this.projection.service.search(query, { scope: this.nativeScope(options, allScopes),
-      mode: options.mode, includeCandidates: true, limit: 0, nowSecs: Date.now() / 1000 }, options.signal);
+    const engine = await this.engineQuery(query, options);
+    const result = await this.projection.service.search(engine.query, { scope: this.nativeScope(options, allScopes),
+      mode: options.mode, includeCandidates: true, limit: 0, nowSecs: Date.now() / 1000,
+      ...(engine.typing ? { typing: true } : {}), ...(engine.style ? { style: engine.style } : {}) }, options.signal);
     const candidates = result.candidates ?? [];
     const out: Candidate[] = [];
     for (const hit of candidates) {
@@ -234,15 +285,18 @@ export class Finder {
     // Default search finds raw conversation text before titles/files across the entire
     // candidate set, not just the visible page. Preserve native rank within each section.
     const priority = (hit: Candidate) => conversationFirst(options) && CONVERSATION_KINDS.has(hit.kind) ? 0 : 1;
+    // Relevance style: one score over all fields; only partial matches (tier 4) stay last.
+    if (engine.style === "relevance") return out.sort((a, b) => priority(a) - priority(b) || Number(a.tier === 4) - Number(b.tier === 4) || b.score - a.score || b.at - a.at);
     return out.sort((a, b) => priority(a) - priority(b) || a.tier - b.tier || Number(b.own) - Number(a.own) || b.score - a.score || b.at - a.at);
   }
 
   private async detail(query: string, hits: Candidate[], options: SearchOptions) {
     const selected = hits.flatMap((hit) => [hit, ...(hit.answer?.matched ? [hit.answer.matched] : [])]);
     if (!selected.length) return;
-    const result = await this.projection.service.search(query, { scope: this.nativeScope(options),
+    const engine = await this.engineQuery(query, options);
+    const result = await this.projection.service.search(engine.query, { scope: this.nativeScope(options),
       mode: options.mode, detailKeys: [...new Set(selected.map((hit) => hit.workerKey))], limit: 500,
-      nowSecs: Date.now() / 1000 }, options.signal);
+      nowSecs: Date.now() / 1000, ...(engine.typing ? { typing: true } : {}), ...(engine.style ? { style: engine.style } : {}) }, options.signal);
     const details = new Map(result.hits.map((hit) => [hit.path, hit]));
     for (const hit of selected) hit.native = details.get(hit.workerKey);
   }
@@ -312,6 +366,10 @@ export class Finder {
       terms: parsed.parts.map((part) => part.term),
     };
     if (!query.trim()) return page;
+    const engine = await this.engineQuery(query, options);
+    page.style = engine.style ?? "fast";
+    if (engine.styleUnavailable) page.styleUnavailable = true;
+    if (engine.query !== query) page.terms = parseQuery(engine.query).parts.map((part) => part.term);
     const all = await this.rank(query, options, false, true);
     for (const hit of all) {
       counts.all += 1;
@@ -356,7 +414,17 @@ export class Finder {
       };
     });
     if (options.legacy !== false) this.legacy(page, all, parsed);
+    // Few found: say what a rule of this search left out that would match (one click widens it).
+    if (page.total <= 5 && !options.group && (!options.archived || options.workId)) {
+      const wider = (more: SearchOptions) => this.rank(query, { ...options, ...more }, false, true).then((hits) => hits.length).catch(() => 0);
+      const archived = options.archived ? 0 : Math.max(0, (await wider({ archived: true })) - all.length);
+      const otherProjects = options.workId ? Math.max(0, (await wider({ workId: null })) - all.length) : 0;
+      page.leftOut = archived || otherProjects ? { archived, otherProjects } : null;
+    }
     page.engine = "fast-find";
+    // A vault too large for the walk is never silently partial (the bound is kept, but said).
+    const capped = this.vault?.current?.capped;
+    if (capped && (scope === "all" || scope === "vault")) page.vaultCapped = capped;
     page.progress = this.projection.state();
     if (this.vaultRemaining) page.progress = { ...page.progress, phase: "indexing", total: page.progress.total + this.vaultRemaining };
     page.tookMs = Math.round(performance.now() - started);
@@ -425,6 +493,7 @@ export class Finder {
       heading: hit.native?.heading ?? null,
       line: hit.native?.line ?? null,
       chunkOffset: this.projection.source(hit.workerKey)?.offset ?? 0,
+      ...(hit.native?.excerpts?.length ? { excerpts: hit.native.excerpts.map(clean) } : {}),
       answer: answer ? { sessionId: answer.sessionId, itemId: answer.itemId, at: answer.at, snippet: answerSnippet.snippet, ranges: answerSnippet.ranges, matched: Boolean(answer.matched) } : null,
       detail,
     };
@@ -466,7 +535,9 @@ export class Finder {
     if (!hit) return { key, found: false };
     const allowed = await this.projection.service.preview(this.projection.keys(key)[0] ?? key, this.nativeScope(options), options.signal);
     if (!allowed.found || !this.selected(key, options)) return { key, found: false };
-    const raw = this.index.texts([hit.id]).get(hit.id)?.body ?? "";
+    const cached = this.index.texts([hit.id]).get(hit.id);
+    // A body the cache bound cut opens from its original (the file, the message) where there is one.
+    const raw = (cached?.cut ? this.original(hit) : null) ?? cached?.body ?? "";
     const body = hit.path?.toLowerCase().endsWith(".canvas") ? (await this.projection.service.extractCanvas(raw)).text : raw;
     // Lines are zero-based, as in the upstream preview/open contract. Long messages open near
     // their matching chunk and never send the entire transcript to a webview or AI tool.
@@ -523,6 +594,7 @@ export class Finder {
     let scope: SearchScope = "all";
     let offset = 0;
     let limit = 40;
+    let style: "fast" | "relevance" = "fast";
     for (let index = 0; index < args.length; index += 1) {
       const arg = args[index]!;
       const value = (name: string) => {
@@ -536,6 +608,7 @@ export class Finder {
       else if (arg.startsWith("--scope")) scope = parseSearchScope(value("--scope"));
       else if (arg.startsWith("--offset")) offset = Math.max(0, Number(value("--offset")) || 0);
       else if (arg.startsWith("--limit")) limit = Math.max(1, Math.min(100, Number(value("--limit")) || 40));
+      else if (arg.startsWith("--style")) style = /^(relevance|꼼꼼히|thorough)$/i.test(value("--style") ?? "") ? "relevance" : "fast";
       else if (arg === "--") {
         words.push(...args.slice(index + 1));
         break;
@@ -552,12 +625,15 @@ export class Finder {
     const turnStart = working ? (this.host.items(session.id).findLast((item) => item.kind === "user")?.at ?? Infinity) : Infinity;
     const excludedKeys = session ? this.host.items(session.id).filter((item) => item.at >= turnStart).flatMap((item) =>
       [itemKey(session.id, item.id), `attach:${session.id}:${item.id}`]) : [];
-    const options: SearchOptions = { archived, workId: onlyWork, scope, excludedKeys };
+    const options: SearchOptions = { archived, workId: onlyWork, scope, excludedKeys, style };
+    const engine = await this.engineQuery(query, options);
+    // The relevance style keeps partial matches out as the default does (strict), but orders by relevance.
     const ranked = (await this.rank(query, options, true)).filter((hit) => scope === "all" || hit.scope === scope);
     const where = onlyWork && work ? `작업 「${work.title}」` : "모든 작업과 볼트";
     // The query is shown back only in its short one-line form (security review of 0.5.6: an answer echoes no raw argument text).
     const shownQuery = shownArg(query, 80);
-    const head = `${FIND_HEAD} · "${shownQuery}" · ${where}${scope !== "all" ? ` · ${SCOPE_LABEL[scope]}` : ""}${archived ? " · 보관 포함" : ""} · 총 ${ranked.length}건`;
+    const styleNote = style === "relevance" ? (engine.styleUnavailable ? " · 꼼꼼히 찾기는 업데이트 뒤에 쓸 수 있어 빠르게 찾았습니다" : " · 꼼꼼히 찾기(관련도순)") : "";
+    const head = `${FIND_HEAD} · "${shownQuery}" · ${where}${scope !== "all" ? ` · ${SCOPE_LABEL[scope]}` : ""}${archived ? " · 보관 포함" : ""}${styleNote} · 총 ${ranked.length}건`;
     const lines = [head];
     if (!ranked.length) {
       lines.push(onlyWork ? "찾은 기록이 없습니다. 다른 작업과 볼트까지 찾으려면 --all을 붙이세요." : "찾은 기록이 없습니다.");
@@ -567,7 +643,7 @@ export class Finder {
     await this.detail(query, slice, options);
     const texts = this.index.texts(slice.flatMap((hit) => [hit.id, ...(hit.answer?.matched ? [hit.answer.matched.id] : [])]));
     const bytes = (text: string) => Buffer.byteLength(text, "utf8");
-    const flags = [all ? "--all" : null, archived ? "--archived" : null, scope !== "all" ? `--scope=${scope}` : null].filter(Boolean).join(" ");
+    const flags = [all ? "--all" : null, archived ? "--archived" : null, scope !== "all" ? `--scope=${scope}` : null, style === "relevance" ? "--style=relevance" : null].filter(Boolean).join(" ");
     const more = (from: number) => `… 총 ${ranked.length}건 중 ${offset + 1}–${from}건을 보였습니다. 나머지: workbench-find ${flags ? `${flags} ` : ""}--offset=${from} ${shownQuery === query ? `"${query.replace(/"/g, '\\"')}"` : "(같은 질의)"}`;
     let used = bytes(`${head}\n`);
     let shownCount = 0;
@@ -737,8 +813,9 @@ export function findToolInstructions(): string {
 /** `workbench-find --help`. */
 export function findUsage(): string {
   return [
-    '사용법: workbench-find [--all] [--archived] [--scope=전체|프로젝트|세션|문서|결정|볼트] [--offset=N] [--limit=N] "질의"',
+    '사용법: workbench-find [--all] [--archived] [--scope=전체|프로젝트|세션|문서|결정|볼트] [--style=relevance] [--offset=N] [--limit=N] "질의"',
     "질의: 낱말은 모두 들어간 기록을 찾고(조사는 떼어 봄, 띄어 쓴 말과 붙여 쓴 말을 함께 찾음), \"따옴표 구절\"은 그대로 이어진 것을 찾습니다.",
     "기본은 이 세션의 작업만 찾습니다. --all은 모든 작업과 볼트 노트(숨긴 폴더 제외), --archived는 보관한 것도 넣습니다.",
+    "--style=relevance(꼼꼼히 찾기): 본문 낱말의 앞부분·작은 오타까지 찾아 관련도순으로 보입니다. 기본은 제목 우선(빠르게 찾기).",
   ].join("\n");
 }

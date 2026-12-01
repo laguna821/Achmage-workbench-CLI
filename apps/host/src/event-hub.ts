@@ -47,6 +47,8 @@ export class EventHub {
   private closed = false;
   private readonly dispatching = new Set<string>();
   private pendingReconcile = false;
+  /** 0.5.7 F3: told of every SIGNED event once (its connector, source, type and delivery id) — team waits with a key. */
+  onDelivered: ((event: { connectorId: string; kind: string; source: string; eventType: string; deliveryId: string }) => void) | null = null;
   private readonly options: {
     dataDir: string; store: Store; manager: SessionManager; bus: EventBus;
     ingress: () => HubSnapshot["ingress"];
@@ -125,6 +127,7 @@ export class EventHub {
     connector.lastReceivedAt = Date.now(); this.options.store.setMeta(CONNECTORS, JSON.stringify(connectors));
     if (!verified.event) return verified;
     const event = verified.event, now = Date.now(), hash = digest(bytes), { store } = this.options;
+    try { this.onDelivered?.({ connectorId: connector.id, kind: connector.kind, source: event.source, eventType: event.eventType, deliveryId: event.deliveryId }); } catch { /* a wait is the team's, never the event's */ }
     for (const workflow of this.workflows().filter(w => w.connectorId === connector.id)) {
       if (store.hubDuplicate(connector.id, event.deliveryId, hash, workflow.id)) continue;
       const session = this.options.manager.view.sessions.get(workflow.sessionId);
@@ -159,8 +162,11 @@ export class EventHub {
       this.save(entry, "rejected", "실행 전에 워크플로 또는 연결이 변경되었습니다."); return;
     }
     try { this.target(workflow); } catch { this.save(entry, "rejected", "실행 대상이 변경되었습니다."); return; }
+    // 0.5.7 C3: a workflow whose target is a standing mission's conversation wakes that mission (bots/missions.ts).
+    const mission = this.options.manager.missions?.hubWake(entry.command, entry.delivery.workflowId) ?? null;
+    if (mission && "refused" in mission) { this.save(entry, "rejected", mission.refused); return; }
     this.dispatching.add(id); this.save(entry, "accepted");
-    try { await this.options.manager.tasks.submit(entry.command); }
+    try { await this.options.manager.tasks.submit(mission ? mission.command : entry.command, undefined, undefined, mission ? mission.actor : { kind: "hub", workflowId: entry.delivery.workflowId }); }
     catch { this.save(entry, "outcome_unknown", "전달 결과를 확인해야 합니다. 같은 사건을 자동 재전송하지 않습니다."); }
     finally { this.dispatching.delete(id); this.reconcile(id); }
   }

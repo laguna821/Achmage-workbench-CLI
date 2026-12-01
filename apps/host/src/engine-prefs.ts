@@ -35,9 +35,13 @@ export class EnginePrefs {
   }
 }
 
-export type GeminiSettings = { googleOptIn: boolean };
-const GEMINI_DEFAULT: GeminiSettings = { googleOptIn: false };
-/** Only the opt-in is kept: an API-key or Enterprise choice stored before the owner's 2026-11-21 decision is dropped. */
+/**
+ * `googleOptIn`: the one-time acknowledgement (off until the person agrees). `unattended` (0.5.7): "예약 · 자동 실행 ·
+ * 다른 대화가 넘기는 일에도 쓰기" — on unless the person switched it off (provider-policy.ts).
+ */
+export type GeminiSettings = { googleOptIn: boolean; unattended: boolean };
+const GEMINI_DEFAULT: GeminiSettings = { googleOptIn: false, unattended: true };
+/** The opt-in and the switch are kept: an API-key or Enterprise choice stored before the owner's 2026-11-21 decision is dropped. */
 function parseGemini(value: Record<string, unknown>): GeminiSettings {
-  return { googleOptIn: value.googleOptIn === true };
+  return { googleOptIn: value.googleOptIn === true, unattended: value.unattended !== false };
 }
