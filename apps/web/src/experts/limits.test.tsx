@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MissionLimits, StepWaiting, WorkflowRun, WorkflowStep } from "@workbench/contracts";
 import type { Api } from "../api.ts";
 import { heldStepRowState, limitStepRowState, missionRunRowState } from "../row-state.ts";
@@ -11,7 +11,7 @@ import { MissionLimitLines, fileNames } from "./ExpertPage.tsx";
 // 0.5.7 F1 / F3 on screen: the budget-style card by its cause (the grant's limit, the engine's usage with when it frees,
 // a repeat), 이어서 하기 sending once past the limit, the mission's limit lines, and the state words (never "작업 중").
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const run = { id: "r1" } as WorkflowRun;
 const step = (cause: "budget" | "usage" | "repeat", until: number | null = null): WorkflowStep => ({
@@ -51,6 +51,9 @@ describe("the budget-style card by its cause", () => {
 });
 
 describe("a mission's limit lines and run rows", () => {
+  // The lines say only the hour for a time today and add the date otherwise: "today" is pinned (the release build runs
+  // in another time zone and on another day than the laptop).
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(2026, 11, 2, 9, 0)); });
   const limits: MissionLimits = {
     today: 24, perDay: 24,
     lastRefusal: { at: Date.UTC(2026, 11, 2, 2), why: "오늘 한도를 다 써서 깨우지 않았습니다 (24번).", kind: "budget" },
