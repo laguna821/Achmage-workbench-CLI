@@ -8,7 +8,7 @@ import { Store } from "../store.ts";
 import { canonicalJson, provisionId, revisionHash } from "./hash.ts";
 import { DRAFT_LIMITS, readDraft } from "./draft.ts";
 import { PROPOSAL_CHANGED } from "./service.ts";
-import { botKit, cleanBotKits, draftJson } from "./test-kit.ts";
+import { AT, botKit, cleanBotKits, draftJson } from "./test-kit.ts";
 
 // Proposals with immutable, hashed revisions (0.5.7 B1; plan § 3.5, AC-04, AC-01's proposal half, AC-17's tool half):
 // the same draft is the same revision; a change is a new one; approval is bound to the newest revision's hash; the
@@ -156,7 +156,8 @@ describe("approval bound to the hash", () => {
     const hash = kit.store.bots.current(kit.proposal.id)!.revision.hash;
     expect(rejection(() => kit.service.approve(kit.proposal.id, hash)).message).toBe("역할과 단계가 정해지지 않아 승인할 수 없습니다.");
     const snoozed = kit.service.snooze(kit.proposal.id);
-    expect(snoozed.snoozedUntil).toBeGreaterThan(Date.now() - 1);
+    // Against the kit's own clock (it starts at AT): compared with the real clock this passed only until 2026-12-02 05:00 UTC.
+    expect(snoozed.snoozedUntil! - AT).toBeGreaterThan(86_000_000);
     expect(snoozed.state).toBe("interviewing");
     expect(kit.service.decline(kit.proposal.id).state).toBe("declined");
     expect(kit.service.decline(kit.proposal.id).state).toBe("declined");
