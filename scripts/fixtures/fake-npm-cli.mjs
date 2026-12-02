@@ -7,6 +7,7 @@
 import { copyFileSync, mkdirSync, writeFileSync, appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { standInHelpers } from "./stand-in-helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -46,7 +47,7 @@ for (let step = 0; step < 8; step += 1) {
   await sleep(250);
 }
 // The modules the stand-in engines import, copied next to them.
-const HELPERS = ["png.mjs", "sample-reply.mjs", "fake-remote.mjs", "fake-peers.mjs"];
+const HELPERS = standInHelpers();
 if (name === "@openai/codex") {
   mkdirSync(join(root, "bin"), { recursive: true });
   writeFileSync(join(root, "package.json"), JSON.stringify({ name, version: "0.0.0-fake", type: "module", bin: { codex: "bin/codex.js" } }));

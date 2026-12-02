@@ -27,13 +27,29 @@ export type Result = { step: string; ok: boolean; detail: string };
 const cmdShim = (target: string) =>
   `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`;
 
+/**
+ * The modules a stand-in engine imports (`./x.mjs`, followed through their own imports), found by reading the files —
+ * the same rule as scripts/fixtures/stand-in-helpers.mjs (a hand-kept list was forgotten in 0.5.2 and again in 0.5.7).
+ */
+function standInHelpers(entries: string[]): string[] {
+  const found = new Set<string>(), queue = [...entries];
+  while (queue.length) {
+    const text = readFileSync(join(fixtures, queue.pop()!), "utf8");
+    for (const match of text.matchAll(/(?:from\s+|import\s*\(\s*)"\.\/([A-Za-z0-9._-]+\.mjs)"/g)) {
+      if (found.has(match[1]!) || entries.includes(match[1]!)) continue;
+      found.add(match[1]!); queue.push(match[1]!);
+    }
+  }
+  return [...found].sort();
+}
+
 /** A package folder with a stand-in engine as its JavaScript entry. */
 function standInPackage(dir: string, name: string, entry: string, fake: string) {
   mkdirSync(dirname(join(dir, entry)), { recursive: true });
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "0.0.0-fake", type: "module" }));
   copyFileSync(join(fixtures, fake), join(dir, entry));
   // The modules the stand-in engines import, next to them.
-  for (const helper of ["png.mjs", "sample-reply.mjs", "fake-remote.mjs", "fake-peers.mjs"]) copyFileSync(join(fixtures, helper), join(dirname(join(dir, entry)), helper));
+  for (const helper of standInHelpers([fake])) copyFileSync(join(fixtures, helper), join(dirname(join(dir, entry)), helper));
   return join(dir, entry);
 }
 
