@@ -73,6 +73,7 @@ function NoteEmbed({ path, heading, label, components, version }: EmbedProps & {
  */
 export function VaultNoteView({ path, location }: { path: string; location?: { line: number; heading?: string } }) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const scrolledTo = useRef<string | null>(null);
   const pkm = usePkm();
   const [note, setNote] = useState<VaultNote | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -150,10 +151,14 @@ export function VaultNoteView({ path, location }: { path: string; location?: { l
     const target = (heading ? rows.find(row => Boolean(row.querySelector("h1,h2,h3,h4,h5,h6")) && row.textContent?.normalize("NFC").trim() === heading) : undefined)
       ?? rows.filter(row => Number(row.dataset.sourceLine) <= line && Number(row.dataset.sourceEnd) >= line).at(-1)
       ?? rows.find(row => Number(row.dataset.sourceLine) >= line);
-    target?.scrollIntoView({ block: "center" });
+    // Scrolled to once per place; MARKED again whenever the note's rows are drawn anew (the drawing parts change with the
+    // vault's state, the rows are then new elements and the mark put on the old ones was lost — seen as a missing mark
+    // in about half the runs of the find check).
+    const place = `${location.line}|${location.heading ?? ""}|${note.body.length}`;
+    if (scrolledTo.current !== place) { target?.scrollIntoView({ block: "center" }); scrolledTo.current = place; }
     target?.classList.add("search-open-target");
     return () => target?.classList.remove("search-open-target");
-  }, [note, location]);
+  }, [note, location, components, markdown]);
 
   return (
     <main className="pkm-view pkm-note-view">
