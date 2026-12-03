@@ -20,7 +20,7 @@ const SCOPE_WORD: Record<string, string> = {
   "groups:write": "프로젝트마다 비공개 채널 만들기",
   "groups:write.invites": "그 채널에 나를 초대하기",
   "groups:history": "그 채널에 내가 쓴 글 읽기",
-  "groups:read": "결과 파일을 보낼 때 채널이 비공개이고 나와 봇만 있는지 확인하기",
+  "groups:read": "프로젝트 소식과 파일을 보낼 비공개 채널에 나와 봇만 있는지 확인하기",
   "pins:write": "지금 판을 DM에 고정하기",
 };
 

@@ -144,7 +144,9 @@ export class SharedBrowser {
     try {
       // A failed native listing must not be represented as an empty (all pages closed) list.
       const pages = await this.listNative(); this.nativePages = pages;
-      const results = [...this.results.values()].slice(0, 128), version = this.version;
+      const waiting = [...this.results.values()];
+      const image = waiting.find(result => result.screenshot);
+      const results = image ? [image] : waiting.slice(0, 128), version = this.version;
       const reply = await this.api.poll({ driverId: this.driverId, pages, results });
       for (const result of results) {
         if (this.results.get(result.id) === result) this.results.delete(result.id);
@@ -180,6 +182,7 @@ export class SharedBrowser {
         // Native IPC may have executed before transport loss. Report, never repeat the job.
         result = { id: job.id, pageId: job.pageId, outcome: "unknown", error: `결과 확인 필요: ${message(error)}` };
       }
+      if (job.action.kind === "capture-preview") { this.lastPresentation = ""; this.schedulePresentation(); }
       this.results.set(job.id, result);
     });
     this.lanes.set(job.pageId, lane);

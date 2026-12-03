@@ -19,6 +19,22 @@ const workOf = (r: Rig, id: string) => r.manager.view.works.get(r.store.bots.pro
 const rejection = async (run: () => Promise<unknown>): Promise<HttpError> => { try { await run(); } catch (error) { return error as HttpError; } throw new Error("not refused"); };
 
 describe("a new project from an approved proposal", () => {
+  it("enables the project browser for team members and respects a saved opt-out when loading legacy sessions", async () => {
+    const dir = newDir();
+    const r = rig(dir);
+    const proposal = approved(r);
+    const operation = await r.provisions.start(proposal.id);
+    const members = [...r.manager.view.sessions.values()].filter(s => s.teamMember && s.workId === operation.workId);
+    expect(members.length).toBe(2);
+    expect(members.every(s => s.browser)).toBe(true);
+    const [legacy, disabled] = members;
+    r.store.saveSession({ ...legacy!, browser: undefined });
+    r.manager.updateSession(disabled!.id, { browser: false });
+    await r.stop();
+    const restored = rig(dir);
+    expect(restored.manager.view.sessions.get(legacy!.id)?.browser).toBe(true);
+    expect(restored.manager.view.sessions.get(disabled!.id)?.browser).toBe(false);
+  });
   it("makes one project in the default place, its note with the properties and the plan, one team, a conversation per member", async () => {
     const r = rig(newDir());
     const p = approved(r);

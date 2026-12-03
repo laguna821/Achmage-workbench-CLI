@@ -29,7 +29,7 @@ function fixture(deliver?: (payload: AttentionPayload) => Promise<{ status: "sen
     bus.publish({ type: "item.upserted", sessionId: session.id, item }); await settle();
   };
   const end = (id = "done", status: "completed" | "failed" = "completed") => publish({ kind: "turnEnd", id, status, durationMs: 5, requestId: "request", at: now });
-  return { store, bus, service, session, hooks, items, publish, end, advance: () => { now += 41_000; }, hide: () => { hidden = true; }, disable: () => { enabled = false; } };
+  return { store, bus, service, session, hooks, items, publish, end, advance: (milliseconds = 41_000) => { now += milliseconds; }, hide: () => { hidden = true; }, disable: () => { enabled = false; } };
 }
 
 it("produces once with no UI, keeps exact child/run identity and sends no sensitive text", async () => {
@@ -120,4 +120,24 @@ it("reads every notice at once, keeps open approvals unread, and honours a work 
   await f.publish({ kind: "approval", id: "open", title: "PRIVATE COMMAND", detail: null, reason: null, decision: "accept", at: 1000 });
   expect(restored.readAll()).toMatchObject({ read: 1, kept: 0, list: { unread: 0 } });
   f.hide(); expect(restored.readAll()).toMatchObject({ read: 0, kept: 0, list: { events: [] } });
+});
+
+it("keeps a snoozed project's questions pending across restart and resumes delivery tomorrow", async () => {
+  const deliver = vi.fn(async () => ({ status: "sent" as const }));
+  const f = fixture(deliver);
+  const { until } = f.service.snoozeTomorrow(f.session.workId);
+  f.service.close();
+  const restored = new Notifications(f.store, f.bus, f.hooks);
+  cleanup.push(() => restored.close());
+  await f.publish({ kind: "approval", id: "pending", title: "질문", detail: null, reason: null, decision: null, at: 1000 });
+  const question = restored.list().events[0]!;
+  expect(question).toMatchObject({ readAt: null, resolvedAt: null, delivery: "suppressed", snoozedUntil: until });
+  expect(restored.readAll().kept).toBe(1);
+  expect(restored.deliverable(question.id)).toBe(false);
+  expect(deliver).not.toHaveBeenCalled();
+  f.advance(until - 1000);
+  expect(restored.snoozedUntil(f.session.workId)).toBeNull();
+  expect(restored.deliverable(question.id)).toBe(true);
+  await f.end();
+  expect(deliver).toHaveBeenCalledTimes(1);
 });

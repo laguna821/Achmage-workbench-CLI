@@ -2,7 +2,9 @@
 
 Claude Code와 Codex를 한 화면에서 쓰는 데스크톱 작업실입니다. 여러 세션과 문서(워드·PPT·엑셀·한글·PDF·마크다운·디자인)를 한곳에서 다루고, AI가 고친 내용은 수정안으로 받아 확인한 뒤 반영합니다.
 
-**0.3.0 다운로드:** [Windows 설치 파일](https://github.com/laguna821/Achmage-workbench-CLI/releases/download/v0.3.0/Achmage.Workbench_0.3.0_x64-setup.exe) · [모든 OS와 변경·검증 내용](https://github.com/laguna821/Achmage-workbench-CLI/releases/tag/v0.3.0). 편집기 집중 화면·문서별 독립 AI, 프로젝트 탐색 개선, 공식 이음오피스 독립 앱 자동 설치·연결, Fast Find 검색을 포함합니다. Windows 다운로드 약149MB, Workbench 새 설치 파일 합계 약452MB입니다. 별도 이음오피스 앱·선택 OCR·사용자 자료·시스템 WebView 용량은 제외합니다. PDF OCR은 필요할 때 별도 설치하며 Linux 실측 약2.5GiB입니다.
+**Windows 설치 파일(.exe)로 설치한 0.5.7에서 업데이트 확인이 실패하면** [최신 Windows x64 설치 파일](https://github.com/laguna821/Achmage-workbench-CLI/releases/latest/download/Achmage.Workbench.Windows.x64.exe)을 받아 실행하세요. 기존 앱을 종료하고 같은 위치에 설치하면 대화와 문서를 이어서 사용할 수 있습니다. GitHub 로그인은 필요하지 않습니다.
+
+**최신 설치 파일과 변경 사항**은 [공개 릴리스](https://github.com/laguna821/Achmage-workbench-CLI/releases/latest)에서 확인할 수 있습니다.
 
 - 요구사항: [docs/PRD-v1.0.md](docs/PRD-v1.0.md) · 시안: [assets/ui](assets/ui) · 설계: [docs/design](docs/design)
 - 진행 기록: [docs/STATUS.md](docs/STATUS.md)

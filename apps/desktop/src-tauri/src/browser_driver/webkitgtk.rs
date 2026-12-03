@@ -12,6 +12,7 @@ struct Pending { page_id: String, revision: u64, expires: u64, request: Permissi
 thread_local! {
     static REQUESTS: RefCell<HashMap<String, Pending>> = RefCell::new(HashMap::new());
     static DOWNLOADS: RefCell<HashMap<(String, String), Download>> = RefCell::new(HashMap::new());
+    static CAPTURES: RefCell<HashMap<String, (gtk::OffscreenWindow, gtk::Fixed, gtk::Allocation, gtk::glib::SignalHandlerId)>> = RefCell::new(HashMap::new());
     static PAGE_LAYER: RefCell<Option<gtk::Fixed>> = const { RefCell::new(None) };
 }
 
@@ -48,6 +49,52 @@ fn embed_page(webview: &webkit2gtk::WebView) -> Result<(), String> {
     webview.set_size_request(1, 1);
     webview.hide();
     Ok(())
+}
+
+/// Map the SAME WebKit child in a detached GTK surface for a hidden-tab capture. Its page,
+/// profile and script state survive the move; the visible app receives no extra child or focus.
+pub async fn capture_surface(view: &Webview, id: &str, size: Option<(i32, i32)>) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = id.to_owned();
+    view.with_webview(move |native| {
+        let child = native.inner();
+        let result = CAPTURES.with(|held| -> Result<(), String> {
+            let mut held = held.borrow_mut();
+            if let Some((width, height)) = size {
+                let parent = child.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()).ok_or("프로젝트 웹 탭의 GTK 표시 영역을 찾지 못했습니다.")?;
+                if held.contains_key(&id) { return Err("화면 캡처가 진행 중입니다.".into()); }
+                let old = child.allocation();
+                let surface = gtk::OffscreenWindow::new();
+                surface.set_resizable(false);
+                surface.set_default_size(width, height);
+                parent.remove(&child);
+                child.set_size_request(width, height);
+                surface.add(&child);
+                // GtkWindow may allocate the child's previous preferred width on a later
+                // layout pass. Pin the WebView allocation itself for this one shot.
+                let correcting = Cell::new(false);
+                let pin = child.connect_size_allocate(move |widget, actual| {
+                    if (actual.width() != width || actual.height() != height) && !correcting.replace(true) {
+                        widget.size_allocate(&gtk::Allocation::new(0, 0, width, height));
+                        correcting.set(false);
+                    }
+                });
+                surface.show_all();
+                child.size_allocate(&gtk::Allocation::new(0, 0, width, height));
+                held.insert(id.clone(), (surface, parent, old, pin));
+            } else if let Some((surface, parent, old, pin)) = held.remove(&id) {
+                child.disconnect(pin);
+                child.hide();
+                surface.remove(&child);
+                parent.put(&child, old.x(), old.y());
+                child.set_size_request(old.width(), old.height());
+                surface.close();
+            }
+            Ok(())
+        });
+        let _ = tx.send(result);
+    }).map_err(|e| e.to_string())?;
+    crate::webview_capture::wait(rx).await
 }
 
 pub fn set_bounds(view: &Webview, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {

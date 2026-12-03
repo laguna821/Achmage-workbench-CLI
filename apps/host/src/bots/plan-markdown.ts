@@ -153,7 +153,8 @@ export function planMarkdown(revision: ProposalRevision, names: PlanNames = {}):
   for (const item of revision.readiness) {
     // 0.5.8 51d: a question for the person is neither 됨 nor 안 됨.
     if (item.ask) out.push(`- 물어볼 것: ${line(item.ask)}${item.detail ? ` (${line(item.detail)})` : ""}`);
-    else if (item.ok) out.push(`- 됨: ${line(item.label)}${item.detail ? ` (${line(item.detail)})` : ""}`);
+    // Capacity fluctuates between checks. The approval depends on whether a slot is available.
+    else if (item.ok) out.push(`- 됨: ${line(item.label)}${item.id !== "room" && item.detail ? ` (${line(item.detail)})` : ""}`);
     else out.push(`- 안 됨: ${line(item.label)}${item.detail ? ` — ${line(item.detail)}` : ""}${item.fix ? ` → 고치는 길: ${line(item.fix)}` : ""}`);
   }
 

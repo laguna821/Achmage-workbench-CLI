@@ -43,6 +43,11 @@ export function LedgerList({ ledger }: { ledger: PersonLedger }) {
           {group.rows.length ? group.rows.map((row, index) => <dd key={index}>{row}</dd>) : <dd className="ledger-quiet">{group.empty}</dd>}
         </Fragment>
       ))}
+      <dt>권한 요청 기록</dt>
+      {ledger.permissionLoops?.length ? ledger.permissionLoops.map((row, index) => (
+        <dd key={index}>{row.stepSeq}단계 · 명령 {index + 1} · 관측된 허용 {row.approvals}회 (같은 명령 반복 {row.repeatedApprovals}회)
+          {" · "}거부된 권한 재시도 {row.refusedRetries}회 · 최근 허용 후 공유 탭 실행 확인 {row.executionDelayMs == null ? "모름" : `${(row.executionDelayMs / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 3 })}초`}</dd>
+      )) : <dd className="ledger-quiet">같은 명령에 연결된 권한 기록이 없어 측정할 수 없습니다.</dd>}
     </dl>
   );
 }

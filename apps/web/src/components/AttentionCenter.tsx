@@ -30,6 +30,7 @@ export function AttentionCenter({ inbox, state, onOpen, onClose }: {
   return <dialog ref={dialog} className="attention-center" aria-labelledby="attention-center-title" onCancel={event => { event.stopPropagation(); onClose(); }}>
     <header><div><h2 id="attention-center-title">알림</h2><p aria-live="polite">읽지 않음 {feed.list.unread}개</p></div><button type="button" className="icon-button" aria-label="알림 닫기" onClick={onClose}><Icon name="x" /></button></header>
     <div className="attention-center-filter"><label><input type="checkbox" checked={unreadOnly} onChange={event => setUnreadOnly(event.target.checked)} /> 읽지 않은 알림만</label><span className="attention-center-keys"><button type="button" className="ghost-button small" aria-busy={busy === "all" ? true : undefined} disabled={busy !== null || feed.supported !== true || !feed.list.unread} title="확인이 필요한 승인·질문은 답할 때까지 남습니다" onClick={() => void readAll()}>모두 읽음</button><button type="button" className="ghost-button small" disabled={feed.loading || feed.supported !== true} onClick={() => void inbox.refresh()}>새로고침</button></span></div>
+    {inbox.canSnoozeAll() && <button type="button" className="ghost-button small" disabled={busy !== null || feed.supported !== true} onClick={() => void act("snooze", async () => { await inbox.snoozeProject(null); setCleared("내일까지 모든 프로젝트의 알림을 미뤘습니다. 승인과 질문은 계속 열려 있습니다."); })}>모든 알림 내일까지 미루기</button>}
     {cleared ? <p className="attention-center-cleared" role="status">{cleared}</p> : null}
     {feed.error ? <div className="attention-center-error" role="alert">{feed.error}<button type="button" className="text-button" onClick={inbox.clearError}>닫기</button></div> : null}
     <div className="attention-center-list" aria-busy={feed.loading}>
@@ -43,6 +44,7 @@ export function AttentionCenter({ inbox, state, onOpen, onClose }: {
           <time dateTime={new Date(entry.createdAt).toISOString()}>{new Date(entry.createdAt).toLocaleString()}</time>
           {entry.deliveryError ? <details className="attention-delivery"><summary>시스템 알림 전달 상태</summary>{entry.deliveryError}</details> : null}
           <div className="attention-entry-actions"><button aria-busy={busy === entry.id ? true : undefined} type="button" className="button small" disabled={busy !== null} onClick={() => void act(entry.id, () => onOpen(entry.id))}>{busy === entry.id ? "처리 중…" : "원문 열기"}</button>
+            <button type="button" className="ghost-button small" disabled={busy !== null || Boolean(entry.snoozedUntil && entry.snoozedUntil > Date.now())} onClick={() => void act(entry.id, () => inbox.snoozeProject(entry.workId))}>{entry.snoozedUntil && entry.snoozedUntil > Date.now() ? "내일까지 프로젝트 알림 보류 중" : "프로젝트 알림 내일까지 미루기"}</button>
             {entry.readAt === null ? <button type="button" className="ghost-button small" disabled={busy !== null} onClick={() => void act(entry.id, () => inbox.read(entry.id))}>읽음 표시</button> : null}
           </div>
         </article>;

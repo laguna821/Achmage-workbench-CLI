@@ -1,7 +1,8 @@
+import { projectHtmlPath } from "../project-html-preview.ts";
 import { lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { isPersonActor, type ApprovalGrant, type OutsideEffect, type PermissionRequest, type PolicyDecision, type Provider, type RequestActor } from "@workbench/contracts";
+import { browserSessionName, isPersonActor, type ApprovalGrant, type OutsideEffect, type PermissionRequest, type PolicyDecision, type Provider, type RequestActor } from "@workbench/contracts";
 import { shellWrites } from "../pkm-guard.ts";
 import { walkPath } from "./policy-request.ts";
 import { isCoveredFetchProgram, isFetchProgram, privateHost, readFetch, splitTarget } from "./policy-net.ts";
@@ -37,6 +38,8 @@ export type PolicyContext = {
   gatewayServers?: string[];
   /** Owner selected local work for this team's member and this turn. */
   localTeam?: boolean;
+  projectPreview?: boolean;
+  sessionId?: string;
   /** For the deny list: the best place a word reaches, also through a broken link (default `denyResolve`). */
   denyResolve?: (path: string, cwd: string) => string | null;
   /** For coverage: a word or path as a real path, links followed (null: only the shell knows it, or a broken link). */
@@ -254,7 +257,10 @@ export function placeOutside(parsed: Extract<ParsedLine, { ok: true }>, cwd: str
     // Options that make a program take its places from the data it reads (an archive's absolute names): not covered.
     if (name === "tar" && args.some((word, position) => word === "--absolute-names" || word === "--absolute-paths" || (/^-?[A-Za-z]*P[A-Za-z]*$/.test(word) && (word.startsWith("-") || position === 0)))) return "tar -P";
     if (name === "unzip" && args.some((word) => /^-[A-Za-z]*:/.test(word))) return "unzip -:";
-    for (const word of args) {
+    for (const [position, word] of args.entries()) {
+      // A jq object projection is data syntax. Still check every input pathname and every option.
+      if (name === "jq" && position === 0 && word.startsWith("{") && word.endsWith("}")
+        && word.slice(1, -1).split(",").every(field => /^\s*\w+(?:\s*:\s*\(\.\w+\s*\|\s*keys\))?\s*$/.test(field))) continue;
       const candidates: string[] = [];
       if (word.startsWith("--")) {
         const eq = word.indexOf("=");
@@ -323,9 +329,25 @@ function insideGrant(context: PolicyContext, request: PermissionRequest, resolve
     }
     case "command":
       return commandInside(context, request, resolveWord, writable, readable);
-    default:
-      return null;
+    case "other":
+      return context.localTeam && request.tool === "Skill" && request.targets.length === 1 && /^[\p{L}\p{N}._:-]+$/u.test(request.targets[0]!) ? "team:local-skill" : null;
   }
+}
+
+/** Only the session's own gateway wrapper can hand a browser action on to the native tab. */
+export function ownBrowserArgs(args: string[], sessionId?: string): string[] | null {
+  const selectors = args.filter(arg => /^(?:-s|--session)(?:=|$)/.test(arg));
+  if (!selectors.length) return args;
+  if (!sessionId || selectors.length !== 1 || selectors[0] !== args[0]) return null;
+  const expected = browserSessionName(sessionId);
+  if (args[0] === "-s" || args[0] === "--session") return args[1] === expected ? args.slice(2) : null;
+  return args[0] === `-s=${expected}` || args[0] === `--session=${expected}` ? args.slice(1) : null;
+}
+
+/** Public web, or a development server explicitly addressed on this PC. Gateway ports are checked separately. */
+function teamBrowserUrl(url: URL): boolean {
+  if (!url.port && !privateHost(url.hostname)) return true;
+  return Number(url.port) >= 1024 && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
 }
 
 /** A command inside the grant: every part covered, its folder and every file it writes inside the write scope, its network inside the network rule. */
@@ -349,6 +371,34 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
   const literal = toolText !== null ? plainLine(toolText, "literal") : plainLine(line, quotes === "literal" ? "plain" : quotes);
   if (!literal && !(context.localTeam && (context.platform ?? process.platform) !== "win32" && parsed.opaque.length === 0)) return null;
   const toolLine = toolText !== null;
+  const [single] = parsed.commands;
+  if (!parsed.opaque.length && parsed.commands.length === 1 && single && !single.redirects.length) {
+    const [program, ...args] = single.words;
+    const browser = program === "playwright-cli" || program === "workbench-browser";
+    const words = browser ? ownBrowserArgs(args, context.sessionId) : args;
+    if (!words) return null;
+    if (browser && context.projectPreview && inside(context.project, cwd)) {
+      const [action, ...args] = words;
+      if ((action === "screenshot" && (args.length === 0 || (args.length === 2 && args.every(n => /^\d{2,4}$/.test(n)))))
+        || (action === "snapshot" && args.length === 0) || (action === "press" && args.length === 1 && ["ArrowRight", "ArrowLeft", "PageUp", "PageDown"].includes(args[0]!))) return "team:project-preview";
+    }
+    if (browser && words[0] === "project-preview") {
+      if (words.length !== 2 || !projectHtmlPath(words[1]!) || !inside(context.project, cwd)) return null;
+      const file = resolveWord(words[1]!, context.project);
+      return file && inside(context.project, file) && readable(file) ? "team:project-preview" : null;
+    }
+    if (browser && ["tab-use", "tab-open", "tab-new", "goto", "open"].includes(words[0]!) && words.length > 1) {
+      if (words.length !== 2 || !/^https?:\/\//i.test(words[1]!)) return null;
+      let url: URL;
+      try { url = new URL(words[1]!); } catch { return null; }
+      if (url.username || url.password || context.fixed.gatewayPorts.includes(Number(url.port || (url.protocol === "https:" ? 443 : 80)))) return null;
+      const listed = toolCommand(grant.tools, parsed);
+      if (!writable(cwd) && !inside(context.project, cwd)) return null;
+      if (listed) return listed;
+      if (context.localTeam && teamBrowserUrl(url)) return "team:browser";
+      return null;
+    }
+  }
   // The line names no place outside the write scope, from a folder inside it, following each `cd` (third review T1).
   // One narrow exception: a line that is only a Workbench tool the grant lists (`workbench-peers …`) may also run from and
   // name places in the project when the grant writes nowhere there (the read-only grant), and any place the grant may
@@ -451,7 +501,7 @@ function toolCommand(tools: string[], parsed: Extract<ParsedLine, { ok: true }> 
     const item = at >= 0 ? args[at + 1] : args.find((word, index) => index > 0 && !word.startsWith("-"));
     return item && tools.includes(`credential:${item}`) ? `tools:credential:${item}` : null;
   }
-  if (name === "playwright-cli") {
+  if (name === "playwright-cli" || name === "workbench-browser") {
     const domains = tools.filter((tool) => tool.startsWith("browser:")).map((tool) => tool.slice(8));
     if (!domains.length) return null;
     const hosts = urlHosts(args);

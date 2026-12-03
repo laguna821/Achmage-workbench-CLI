@@ -13,6 +13,40 @@ afterEach(async () => { await cleanMobileKits(); await cleanProvisionRigs(); });
 
 const REQUEST: PermissionRequest = { kind: "command", targets: ["make report --from 회신.pdf"], title: "make", detail: null, cwd: "/p/HNMR", tool: "Bash" };
 
+it("creates the private project room and invites its owner as soon as a team exists", async () => {
+  const teams = [{ teamId: "prepared", workId: "lab", title: "연구팀", members: ["조사", "검토"] }];
+  const k = await mobileKit({ teams: () => teams, slackScopes: ["groups:write", "groups:history", "groups:write.invites", "groups:read"] });
+  await k.pair(k.slack);
+  k.mobile.schedule(); await k.settle();
+  k.mobile.schedule(); await k.settle();
+  expect(k.slack.channels).toHaveLength(1);
+  expect(k.slack.channels[0]!.members).toEqual(["U0HONG"]);
+  const roster = k.slack.sent.filter(m => m.out.text.includes("팀 구성을 마쳤습니다"));
+  expect(roster).toHaveLength(1);
+  expect(roster[0]!.out.text).toContain("조사\n검토");
+});
+it("opens the project feed for a PC run before a decision card and updates the same message on a pause", async () => {
+  const teams: { workId: string; title: string; teamId: string; members: string[] }[] = [];
+  const k = await mobileKit({ teams: () => teams, slackScopes: ["groups:write", "groups:history", "groups:write.invites", "groups:read"] });
+  k.telegram.topicsAllowed = true;
+  const tg = await k.pair(k.telegram), sl = await k.pair(k.slack);
+  const { run } = await k.startedRun();
+  teams.push({ workId: run.workId, teamId: run.teamId, title: "연구팀", members: ["자료 점검", "검토"] });
+  k.mobile.schedule(); await k.settle();
+  const messages = [k.telegram, k.slack].map(a => a.sent.filter(m => m.out.text.includes("팀원 · 자료 점검 / 검토")));
+  expect(messages.map(rows => rows.length)).toEqual([1, 1]);
+  expect(messages[0]![0]!.out.thread).toBe(k.telegram.topics[0]!.thread);
+  expect(messages[1]![0]!.chat.chatId).toBe(k.slack.channels[0]!.id);
+  await k.cards.pauseFrom("pc", run.id);
+  k.mobile.schedule(); await k.settle();
+  for (const [index, binding] of [tg, sl].entries()) {
+    const m = messages[index]![0]!;
+    const saved = k.t.store.channels.mobile.progress(binding.id, run.id, m.chat.chatId, m.out.thread ?? "");
+    expect(saved?.message_id).toBe(m.messageId);
+    expect(saved?.text).toContain("멈춤");
+  }
+});
+
 async function heldRun(k: MobileKit) {
   const started = await k.startedRun();
   const worker = started.member("자료 점검");
@@ -235,7 +269,7 @@ describe("places", () => {
     expect(bare.slack.channels).toEqual([]);
     expect(cardMessages(bare.slack)[0]!.chat.chatId).toBe("U0HONG");
 
-    const full = await mobileKit({ slackScopes: ["chat:write", "im:history", "files:read", "files:write", "users:read", "groups:write", "groups:write.invites", "groups:history", "pins:write"] });
+    const full = await mobileKit({ slackScopes: ["chat:write", "im:history", "files:read", "files:write", "users:read", "groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"] });
     await full.pair(full.slack);
     const { run } = await heldRun(full);
     expect(full.slack.channels).toHaveLength(1);

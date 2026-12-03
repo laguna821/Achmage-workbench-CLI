@@ -58,6 +58,19 @@ async function runToEnd(t: RunRig, options: { pauseWhileAsked?: boolean } = {}) 
 }
 
 describe("a run's ledger from the run service's records", () => {
+  it("keeps legacy permission timings unknown and leaves the nine versioned units unchanged", async () => {
+    const t = kit();
+    const { run } = await startedRun(t);
+    const ledger = ledgerOf(t);
+    const before = ledger.runLedger(run.id);
+    expect(before.permissionLoops).toBeNull();
+    const event = t.store.grants.permissionEvent(run.id, run.steps[0]!.id, "opaque-fixture", "approved", 1000);
+    t.store.grants.observedExecution(event, 1750);
+    const after = ledger.runLedger(run.id);
+    expect(after.counts).toEqual(before.counts);
+    expect(after.steps).toBe(before.steps);
+    expect(after.permissionLoops).toEqual([{ stepSeq: 1, approvals: 1, repeatedApprovals: 0, refusedRetries: 0, executionDelayMs: 750 }]);
+  });
   it("counts by rule; when the run ends the note gets 「## 사람의 장부」 once; the outside answer rewrites it; asked once", async () => {
     const t = kit();
     const ledger = ledgerOf(t);

@@ -333,6 +333,7 @@ export class BotService {
     const current = this.options.store.current(id);
     if (!current) throw new HttpError(409, "proposal_empty", "아직 계획이 없습니다.");
     if (input.hash !== undefined && input.hash !== current.revision.hash) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+    if (place === "phone" && typeof input.hash !== "string") throw new HttpError(400, "revision_required", "보고 있는 작전지도 판이 필요합니다.");
     const batch = input.answers !== undefined;
     if (batch && (typeof input.hash !== "string" || input.questionId !== undefined || input.answer !== undefined)) throw new HttpError(400, "answers", "일괄 답변에는 확인한 판과 질문별 답이 필요합니다.");
     const rows = batch ? input.answers : [input];

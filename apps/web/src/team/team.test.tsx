@@ -158,6 +158,23 @@ describe("the live 작전지도 beside the creator", () => {
     ]));
   });
 
+  it("restores a draft on reopen and requires review when the question wording changed", async () => {
+    let shown = revision(HASH_1, { openQuestions: [{ id: "remount", text: "어디?" }] });
+    const api = fakeApi(() => proposalView([shown]));
+    const first = panel(api);
+    fireEvent.change(await screen.findByRole("textbox", { name: "어디? 답" }), { target: { value: "서울" } });
+    first.unmount();
+    forgetTeamReads(); // A reopened browser gets a fresh proposal from the host.
+    shown = revision(HASH_2, { openQuestions: [{ id: "remount", text: "어디에서 출발?" }] });
+    panel(api);
+    expect((await screen.findByRole("textbox", { name: "어디에서 출발? 답" }) as HTMLTextAreaElement).value).toBe("서울");
+    expect((screen.getByRole("button", { name: "이렇게 답하기" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "작성한 답 사용" }));
+    expect(api.calls.filter(call => call.method === "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "이렇게 답하기" }));
+    await waitFor(() => expect(api.calls.find(call => call.path.endsWith("/answers"))?.body).toEqual({ questionId: "remount", answer: "서울", hash: HASH_2 }));
+  });
+
   it("another team in the project: the line naming it, nothing else", async () => {
     const api = fakeApi((call) => (call.method === "GET" ? proposalView([revision(HASH_1)]) : refuse(409, "team_exists", "이 프로젝트에는 이미 팀이 있습니다: 「수정 요청서 다시 내기」.")));
     panel(api);

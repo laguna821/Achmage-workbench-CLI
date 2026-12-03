@@ -20,6 +20,9 @@ pub fn new_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(target_os = "linux")]
+pub use webkitgtk::capture_surface;
+
 pub fn set_bounds(view: &Webview, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     { webkitgtk::set_bounds(view, x, y, width, height) }

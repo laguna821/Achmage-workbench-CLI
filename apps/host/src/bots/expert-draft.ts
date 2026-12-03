@@ -304,7 +304,7 @@ export function expertPlanMarkdown(revision: Pick<ProposalRevision, "title" | "w
   if (!revision.readiness.length) out.push("- 아직 점검하지 않았습니다.");
   else if (!failed.length) out.push("- 모두 됨");
   for (const item of revision.readiness) {
-    if (item.ok) out.push(`- 됨: ${line(item.label)}${item.detail ? ` (${line(item.detail)})` : ""}`);
+    if (item.ok) out.push(`- 됨: ${line(item.label)}${item.id !== "room" && item.detail ? ` (${line(item.detail)})` : ""}`);
     else out.push(`- 안 됨: ${line(item.label)}${item.detail ? ` — ${line(item.detail)}` : ""}${item.fix ? ` → 고치는 길: ${line(item.fix)}` : ""}`);
   }
 

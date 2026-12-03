@@ -104,7 +104,17 @@ export type LedgerBaseline = { today: number | null | undefined; plan: number | 
 
 export type LedgerCounts = Record<Exclude<LedgerUnitId, "waited_on_me" | "outside">, number>;
 
+/** Observations with exact command identity. A legacy run or an unidentified operation has no measurement. */
+export type PermissionLoop = {
+  stepSeq: number;
+  approvals: number;
+  repeatedApprovals: number;
+  refusedRetries: number;
+  /** Time from the most recent approval to the first observed successful shared-browser response, when linked. */
+  executionDelayMs: number | null;
+};
 export type PersonLedger = {
+  permissionLoops?: PermissionLoop[] | null;
   people?: { creator: number | null; recipient: number | null };
   waitIncomplete?: boolean;
   version: typeof LEDGER_VERSION;

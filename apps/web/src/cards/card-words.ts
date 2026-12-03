@@ -29,6 +29,7 @@ export const NOTHING_UNTIL_PRESSED = "누르기 전에는 아무것도 바뀌지
 /** The quiet rows (passages): what they are, on the 지금 list and the run card. */
 export const PASSAGE_TITLE: Record<PassageKind, string> = {
   usage_wait: "사용 한도로 기다림 — 저절로 이어 감",
+  waiting_tool: "도구 복구 대기",
   waiting_external: "회신 기다림",
   answered_again: "이미 답한 질문에 기록으로 답함",
   paused: "멈춤",

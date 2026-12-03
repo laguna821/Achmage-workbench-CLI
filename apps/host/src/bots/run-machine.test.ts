@@ -11,37 +11,39 @@ const ALLOWED: Record<Exclude<StepEvent, "turn_completed">, Partial<Record<StepS
   start: { pending: "dispatched", rework: "dispatched" },
   retry: { needs_check: "dispatched+", failed: "dispatched+" },
   check_turn: { needs_check: "dispatched" },
-  skip: { pending: "skipped", turn_done: "skipped", waiting_person: "skipped", waiting_external: "skipped", rework: "skipped", failed: "skipped", needs_check: "skipped", taken_over: "skipped" },
+  skip: { pending: "skipped", turn_done: "skipped", waiting_person: "skipped", waiting_tool: "skipped", waiting_external: "skipped", rework: "skipped", failed: "skipped", needs_check: "skipped", taken_over: "skipped" },
   answer: { waiting_person: "dispatched" },
   signal: { waiting_external: "dispatched" },
+  retry_tool: { waiting_tool: "dispatched" },
   lost: { dispatched: "needs_check", running: "needs_check" },
   rejected: { dispatched: "failed" },
   turn_started: { dispatched: "running", running: "running", needs_check: "running" },
   ask: { dispatched: "waiting_person", running: "waiting_person" },
-  hold: { dispatched: "waiting_person", running: "waiting_person" },
+  hold: { waiting_tool: "waiting_person", dispatched: "waiting_person", running: "waiting_person" },
+  wait_tool: { dispatched: "waiting_tool", running: "waiting_tool" },
   wait: { dispatched: "waiting_external", running: "waiting_external" },
   declare: { dispatched: "dispatched", running: "running" },
-  turn_failed: { dispatched: "failed", running: "failed", needs_check: "failed", waiting_person: "waiting_person", waiting_external: "waiting_external" },
+  turn_failed: { dispatched: "failed", running: "failed", needs_check: "failed", waiting_person: "waiting_person", waiting_tool: "waiting_tool", waiting_external: "waiting_external" },
   // A restart at EVERY state: only a step in flight changes, and only to needs_check (never dispatched again).
   restart: { pending: "pending", dispatched: "needs_check", running: "needs_check", turn_done: "turn_done", verified: "verified", waiting_person: "waiting_person",
-    waiting_external: "waiting_external", rework: "rework", failed: "failed", needs_check: "needs_check", skipped: "skipped", taken_over: "taken_over" },
+    waiting_tool: "waiting_tool", waiting_external: "waiting_external", rework: "rework", failed: "failed", needs_check: "needs_check", skipped: "skipped", taken_over: "taken_over" },
   pass: { turn_done: "verified" },
   rework: { turn_done: "rework+", verified: "rework+" },
   reset: { turn_done: "pending+", verified: "pending+" },
-  budget: { pending: "waiting_person", rework: "waiting_person", needs_check: "waiting_person", failed: "waiting_person", waiting_external: "waiting_person" },
+  budget: { pending: "waiting_person", rework: "waiting_person", needs_check: "waiting_person", failed: "waiting_person", waiting_tool: "waiting_person", waiting_external: "waiting_person" },
   // 0.5.8 53a (plan § 5 B1 · B4): the person's hands. Taking over: from a step running, waiting or failed (or not started);
   // never from a finished one. Again: a step that ran in this attempt. Restore: anything but a skipped step.
-  take_over: { pending: "taken_over+", rework: "taken_over+", dispatched: "taken_over+", running: "taken_over+", waiting_person: "taken_over+", waiting_external: "taken_over+", failed: "taken_over+", needs_check: "taken_over+" },
+  take_over: { pending: "taken_over+", rework: "taken_over+", dispatched: "taken_over+", running: "taken_over+", waiting_person: "taken_over+", waiting_tool: "taken_over+", waiting_external: "taken_over+", failed: "taken_over+", needs_check: "taken_over+" },
   hand_in: { taken_over: "turn_done" },
   give_back: { taken_over: "pending+" },
-  again: { dispatched: "dispatched+", running: "dispatched+", turn_done: "dispatched+", verified: "dispatched+", waiting_person: "dispatched+", waiting_external: "dispatched+", rework: "dispatched+", failed: "dispatched+", needs_check: "dispatched+" },
-  restore: { pending: "turn_done+", dispatched: "turn_done+", running: "turn_done+", turn_done: "turn_done+", verified: "turn_done+", waiting_person: "turn_done+", waiting_external: "turn_done+", rework: "turn_done+", failed: "turn_done+", needs_check: "turn_done+", taken_over: "turn_done+" },
-  set_back: { dispatched: "pending+", running: "pending+", turn_done: "pending+", verified: "pending+", waiting_person: "pending+", waiting_external: "pending+", rework: "pending+", failed: "pending+", needs_check: "pending+", taken_over: "pending+" },
+  again: { dispatched: "dispatched+", running: "dispatched+", turn_done: "dispatched+", verified: "dispatched+", waiting_person: "dispatched+", waiting_tool: "dispatched+", waiting_external: "dispatched+", rework: "dispatched+", failed: "dispatched+", needs_check: "dispatched+" },
+  restore: { pending: "turn_done+", dispatched: "turn_done+", running: "turn_done+", turn_done: "turn_done+", verified: "turn_done+", waiting_person: "turn_done+", waiting_tool: "turn_done+", waiting_external: "turn_done+", rework: "turn_done+", failed: "turn_done+", needs_check: "turn_done+", taken_over: "turn_done+" },
+  set_back: { dispatched: "pending+", running: "pending+", turn_done: "pending+", verified: "pending+", waiting_person: "pending+", waiting_tool: "pending+", waiting_external: "pending+", rework: "pending+", failed: "pending+", needs_check: "pending+", taken_over: "pending+" },
 };
 
 /** turn_completed by the plan: declared + outputs found → turn_done; declared, outputs missing → needs_check; no done → one nudge, then needs_check. */
 function turnCompleted(state: StepState, facts: TurnFacts): Expect | "nudge" | null {
-  if (state === "waiting_person" || state === "waiting_external") return state;
+  if (state === "waiting_person" || state === "waiting_tool" || state === "waiting_external") return state;
   if (state !== "dispatched" && state !== "running" && state !== "needs_check") return null;
   if (facts.declared) return facts.outputsOk ? "turn_done" : "needs_check";
   if (facts.checking || state === "needs_check" || facts.nudged) return "needs_check";
@@ -57,9 +59,9 @@ for (const state of STEP_STATES) for (const event of STEP_EVENTS) {
 describe("step machine (generated table)", () => {
   it("covers every state and event", () => {
     // 0.5.8 53a: + taken_over, + take_over / hand_in / give_back / again / restore / set_back.
-    expect(STEP_STATES).toHaveLength(12);
-    expect(STEP_EVENTS).toHaveLength(26);
-    expect(rows.length).toBe(12 * 25 + 12 * 16);
+    expect(STEP_STATES).toHaveLength(13);
+    expect(STEP_EVENTS).toHaveLength(28);
+    expect(rows.length).toBe(13 * 27 + 13 * 16);
   });
 
   it.each(rows.map(([state, event, facts]) => [`${state} × ${event}${facts ? ` ${JSON.stringify(facts)}` : ""}`, state, event, facts] as const))("%s", (_name, state, event, facts) => {

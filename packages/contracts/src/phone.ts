@@ -41,6 +41,7 @@ export const PHONE_ROUTES: readonly PhoneRoute[] = [
   { method: "GET", path: "/api/bots/journal/:workId", action: "read", scope: "workParam", why: "업무일지" },
   { method: "GET", path: "/api/bots/proposals", action: "read", scope: "workQuery", why: "프로젝트의 작전지도 목록" },
   { method: "GET", path: "/api/bots/proposals/:proposalId", action: "read", scope: "proposal", why: "작전지도 읽기 (승인은 그 카드로)" },
+  { method: "POST", path: "/api/bots/proposals/:proposalId/answers", action: "decide", scope: "proposal", why: "보고 있는 작전지도의 질문에 답하기" },
   { method: "GET", path: "/api/grants", action: "read", scope: "workQuery", why: "팀의 허락 범위 읽기 (바꾸기는 PC)" },
   { method: "POST", path: "/api/bots/runs/:runId/pause", action: "halt", scope: "run", why: "멈춤" },
   { method: "POST", path: "/api/bots/runs/:runId/resume", action: "decide", scope: "run", why: "이어 가기 (다시 보내기 시작)" },

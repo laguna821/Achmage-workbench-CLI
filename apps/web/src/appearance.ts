@@ -246,7 +246,7 @@ const N1_DARK: Palette = {
 };
 /** Radius of a look before v7 (the cards now take the system's 10px). */
 const V6_RADIUS = 12;
-const furrowLook = (palette: Palette): Look => ({ ...higLook(palette), radius: 10 });
+const furrowLook = (palette: Palette, glow: Glow = "soft"): Look => ({ ...higLook(palette), radius: 10, glow });
 export const DEFAULT_APPEARANCE: Appearance = {
   claude: { mode: "follow", light: furrowLook(N1_LIGHT), dark: furrowLook(N1_DARK) },
   codex: { mode: "follow", light: furrowLook(N1_LIGHT), dark: furrowLook(N1_DARK) },
@@ -255,8 +255,8 @@ export const DEFAULT_APPEARANCE: Appearance = {
 };
 /** The frame's look (menus opened on the frame): the paper (--color-paper) under the sheet. */
 export const NEUTRAL_LOOK: Record<Theme, Look> = {
-  light: furrowLook({ ...N1_LIGHT, bg: "#ffffff" }),
-  dark: furrowLook({ ...N1_DARK, bg: "#101113", surface: "#18191b" }),
+  light: furrowLook({ ...N1_LIGHT, bg: "#ffffff" }, "off"),
+  dark: furrowLook({ ...N1_DARK, bg: "#101113", surface: "#18191b" }, "off"),
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -287,7 +287,6 @@ const sameValue = (a: unknown, b: unknown) => (typeof a === "string" && typeof b
 
 function upgradeLook(stored: Partial<Look>, base: Look, legacy: (typeof LEGACY_DEFAULTS)[Provider][Theme]): Partial<Look> {
   const next: Partial<Look> = { ...stored };
-  if (sameValue(stored.glow, legacy.glow)) next.glow = base.glow;
   if (sameValue(stored.radius, legacy.radius)) next.radius = base.radius;
   if (legacy.bubble && sameValue(stored.bubble, legacy.bubble)) next.bubble = base.bubble;
   if (isObject(stored.palette)) {
@@ -323,7 +322,7 @@ export function readAppearance(stored: unknown): Appearance {
     if (version < 3) {
       const migrated: Partial<Look> = { ...given };
       for (const key of Object.keys(previous) as (keyof Look)[]) {
-        if (key !== "palette" && sameValue(given[key], previous[key])) Object.assign(migrated, { [key]: base[key] });
+        if (key !== "palette" && key !== "glow" && sameValue(given[key], previous[key])) Object.assign(migrated, { [key]: base[key] });
       }
       if (isObject(given.palette)) {
         const palette = { ...given.palette };

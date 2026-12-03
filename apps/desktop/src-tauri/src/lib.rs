@@ -15,6 +15,7 @@ mod office_cli;
 pub mod office_executor;
 mod office_browser;
 mod shared_browser;
+mod webview_capture;
 mod notifications;
 mod window_keys;
 mod host_credentials;

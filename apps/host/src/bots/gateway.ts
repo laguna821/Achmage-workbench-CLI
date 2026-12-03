@@ -1,3 +1,4 @@
+import { memberToolLines } from "@workbench/contracts";
 import { accessSync, constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -73,7 +74,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
   const facts = (folder: string | null): ReadinessFacts => ({
     engine: (provider) => { const status = manager.engineStatus(provider); return status ? { installed: status.installed, loggedIn: status.loggedIn } : null; },
     refuses: (provider, actor) => manager.refusal({ provider }, actor),
-    skills: async (root) => (await manager.userSkills.list(root ? { projectRoot: root } : {})).map((skill) => ({ name: skill.name, dir: skill.dir, enabled: skill.state.enabled, shadowed: Boolean(skill.shadowedBy), problem: skill.problem })),
+    skills: async (root, provider) => (await manager.userSkills.list({ ...(root ? { projectRoot: root } : {}), provider })).map((skill) => ({ name: skill.name, dir: skill.dir, enabled: skill.state.enabled, shadowed: Boolean(skill.shadowedBy), problem: skill.problem })),
     geminiHomeSkill: (name) => existsSync(join(home, ".gemini", "config", "skills", name, "SKILL.md")),
     home,
     folder,
@@ -197,7 +198,12 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
     documentAt: (workId, path) => { const found = manager.documents.list().find((artifact) => artifact.workId === workId && artifact.path === path); return found ? { name: found.name, revision: found.revision } : null; },
     changed: (draft) => options.bus.publish({ type: "bots.changed", proposalId: null, workId: draft.workId, runId: draft.runId, cards: true }),
   });
-  const team = new TeamTool({ dataDir: options.dataDir, sessions: () => manager.view.sessions, bus: options.bus, commands: teamCommands(runs, outward), hide: options.hide, released: (session) => provisions.releasedFor(session) });
+  const team = new TeamTool({ dataDir: options.dataDir, sessions: () => manager.view.sessions, bus: options.bus, commands: teamCommands(runs, outward, async sessionId => {
+    const member = manager.view.sessions.get(sessionId)?.teamMember;
+    if (!member || !provisions.hooks.inspectMembers) return [];
+    const [row] = await provisions.memberReadiness(member.teamId, member.memberId);
+    return row ? memberToolLines(row) : [];
+  }), hide: options.hide, released: (session) => provisions.releasedFor(session) });
   // 0.5.8 51a: the cards over the runs and the proposals (cases, memory and grants are handed in by main.ts).
   const OPEN = new Set(["draft", "offered", "interviewing"]);
   const cards = new CardService({
@@ -219,6 +225,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
       open: () => options.store.bots.list(null).filter((record) => OPEN.has(record.state)).map((record) => ({ id: record.id, workId: record.workId ?? null, snoozedUntil: record.snoozedUntil ?? null, state: record.state })),
       current: (id) => options.store.bots.current(id),
       view: (id) => service.view(id),
+      teamCreationBlocker: (id, workId, revision) => service.reentryOf(id) ? null : provisions.teamCreationBlocker(id, workId, revision),
       // As POST /api/bots/proposals/:id/approve does it: refused first when the project has another team, approved bound to
       // the hash, then the provisioning started (its problem is said, the approval stands).
       approve: async (id, hash, proceed, localAccess = false) => {

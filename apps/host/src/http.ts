@@ -407,7 +407,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         if (path === "/api/browser/pages" && method === "GET") return sendJson(res, 200, manager.sharedBrowser.list());
         if (path === "/api/browser/pages" && method === "POST") return sendJson(res, 200, manager.sharedBrowser.create(await readJson(req) as unknown as import("@workbench/contracts").BrowserPageCreate));
         if (path === "/api/browser/profiles" && method === "POST") return sendJson(res, 200, manager.sharedBrowser.profile((await readJson(req)).name));
-        if (path === "/api/browser/driver/poll" && method === "POST") return sendJson(res, 200, manager.sharedBrowser.poll(await readJson(req, 2 * 1024 * 1024) as unknown as import("@workbench/contracts").BrowserDriverPoll));
+        if (path === "/api/browser/driver/poll" && method === "POST") return sendJson(res, 200, manager.sharedBrowser.poll(await readJson(req, 12 * 1024 * 1024) as unknown as import("@workbench/contracts").BrowserDriverPoll));
         if (parts[1] === "jobs" && parts.length === 3 && method === "GET") return sendJson(res, 200, manager.sharedBrowser.receipt(parts[2]!));
         if (parts[1] === "pages" && parts.length === 4 && method === "POST") {
           const id = parts[2]!, body = await readJson(req);
@@ -426,6 +426,12 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
           if (parts[3] === "control") return sendJson(res, 200, await manager.sharedBrowser.control(id, body.owner, body.expectedGeneration));
           if (parts[3] === "action") return sendJson(res, 200, await manager.sharedBrowser.human(id, body as unknown as { requestId: string; action: unknown; expected?: import("@workbench/contracts").BrowserObservation }));
         }
+      }
+      if (path === "/api/attention/snooze-all" && method === "POST") return sendJson(res, 200, manager.notifications.snoozeTomorrow(null));
+      if (parts[0] === "attention" && parts[1] === "projects" && parts[3] === "snooze" && parts.length === 4 && method === "POST") {
+        const workId = parts[2]!;
+        if (!manager.view.works.has(workId)) throw new HttpError(404, "work_missing", "프로젝트를 찾을 수 없습니다.");
+        return sendJson(res, 200, manager.notifications.snoozeTomorrow(workId));
       }
       if (path === "/api/attention" && method === "GET") return sendJson(res, 200, manager.notifications.list());
       if (path === "/api/attention/read-all" && method === "POST") return sendJson(res, 200, manager.notifications.readAll());

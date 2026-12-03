@@ -22,8 +22,9 @@ export function attachMobile(options: {
   interrupt?: (sessionId: string) => Promise<boolean>;
   offered?: (proposalId: string) => boolean;
   /** Rule 14: 52a's attention number (`talkWire.attention`), wired at the merge; absent: everything is said. */
+  snooze?: import("./cardmsg.ts").MobileCardsOptions["snooze"];
   saidFirst?: SaidFirstGate;
-  teams?: () => { workId: string; title: string }[];
+  teams?: import("./cardmsg.ts").MobileCardsOptions["teams"];
   questions?: import("./cardmsg.ts").MobileQuestions;
   log?: ChannelLog;
   /** 0.5.8 53a (M4): the run service's hand functions (take over, hand in, again, a corrected hand-over). */
@@ -48,6 +49,7 @@ export function attachMobile(options: {
     ...(options.teams ? { teams: options.teams } : {}),
     ...(options.questions ? { questions: options.questions } : {}),
     ...(options.offered ? { offered: options.offered } : {}),
+    ...(options.snooze ? { snooze: options.snooze } : {}),
     ...(options.saidFirst ? { saidFirst: options.saidFirst } : {}),
     ...(options.hands ? { hands: options.hands, handStore: channel.mobile.hands } : {}),
     ...(options.request ? { request: options.request } : {}),

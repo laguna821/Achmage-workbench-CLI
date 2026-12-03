@@ -137,6 +137,51 @@ it("rejects old document identity while preserving the same page through pane mo
   expect(() => assertFreshTarget({ ...a, target: { ...a.target, navigationRevision: 3 }, documentNonce: "doc-b" }, a)).toThrow("STALE_DOCUMENT");
   expect(() => assertFreshTarget({ ...a, target: { ...a.target, pageId: "b" } }, a)).toThrow("STALE_DOCUMENT");
 });
+it("connects an explicitly named project tab without reloading it or attaching another workspace or member", async () => {
+  const { registry, driverId, create, sessions } = fixture();
+  const page = create(), state = native(page);
+  const member = { id: "member", workId: "work", workspaceId: "workspace" } as Session;
+  sessions.set(member.id, member);
+  sessions.set("other", { ...member, id: "other", workspaceId: "other-space" });
+  state.url = "https://example.com/articles/1?read=private";
+  state.title = "열어 둔 글";
+  registry.poll({ driverId, pages: [state], results: [] });
+  expect(registry.projectTabs("other")).toEqual([]);
+  expect(registry.projectTabs(member.id)).toEqual([{ site: "https://example.com", title: "열어 둔 글" }]);
+  await expect(registry.openAgentPage("other", page.url, true)).rejects.toThrow("찾지 못했습니다");
+  const pending = registry.openAgentPage(member.id, "https://example.com", true);
+  const { jobs } = registry.poll({ driverId, pages: [state], results: [] });
+  expect(jobs.map(job => job.action.kind)).toEqual(["control"]);
+  state.control = jobs[0]!.control;
+  registry.poll({ driverId, pages: [state], results: [{ id: jobs[0]!.id, pageId: page.pageId, page: state }] });
+  expect((await pending).pageId).toBe(page.pageId);
+  sessions.set("second", { ...member, id: "second" });
+  expect(registry.projectTabs("second")).toEqual([]);
+  await expect(registry.openAgentPage("second", page.url, true)).rejects.toThrow("찾지 못했습니다");
+  expect(registry.list().pages).toHaveLength(1);
+});
+
+it("waits for the native document to finish loading before dispatching the first control job", async () => {
+  const { registry, driverId, sessions } = fixture();
+  const member = { id: "new-member", workId: "work", workspaceId: "workspace" } as Session;
+  sessions.set(member.id, member);
+  const pending = registry.openAgentPage(member.id, "https://example.com");
+  const page = registry.list().pages[0]!, state = native(page);
+  state.loading = true;
+  registry.poll({ driverId, pages: [state], results: [] });
+  await new Promise(done => setTimeout(done, 70));
+  expect(registry.poll({ driverId, pages: [state], results: [] }).jobs).toHaveLength(0);
+  state.loading = false;
+  registry.poll({ driverId, pages: [state], results: [] });
+  await vi.waitFor(() => {
+    const job = registry.poll({ driverId, pages: [state], results: [] }).jobs[0];
+    expect(job?.action.kind).toBe("control");
+    state.control = job!.control;
+    registry.poll({ driverId, pages: [state], results: [{ id: job!.id, pageId: page.pageId, page: state }] });
+  });
+  expect((await pending).pageId).toBe(page.pageId);
+});
+
 it("opens a real driver page for a main agent while keeping its page chat independent", async () => {
   const { registry, sessions, driverId } = fixture();
   const main = { id: "main", workId: "work", workspaceId: "workspace" } as Session;

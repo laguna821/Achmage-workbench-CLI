@@ -99,9 +99,7 @@ describe("engine line above the input", () => {
         return false;
       }
     }).map((rule) => rule.style);
-    expect(own.some((rule) => rule.getPropertyValue("border-top-width") === "2px" && rule.getPropertyValue("border-top-color") === "var(--engine-line)")).toBe(true);
-    // Skin 2 (S9): the edge is the input's own, the same for both engines (the engine colour is on its mark only).
-    expect(style.getPropertyValue("--engine-line").trim()).toBe("var(--composer-border)");
+    expect(own.some((rule) => rule.getPropertyValue("border-top-width") === "2px")).toBe(false);
     // The pass is the "at work" teal: state, not the engine's colour.
     expect(style.getPropertyValue("--engine-pass").trim()).toBe("var(--color-teal)");
 
@@ -109,8 +107,8 @@ describe("engine line above the input", () => {
     expect(rules.some((rule) => !["", "none", "normal"].includes(rule.getPropertyValue("content")))).toBe(true);
     expect(animated(rules, "composer-working")).toBe(true);
     // Exactly on the line, not beside or across it.
-    expect(last(rules, "top")).toBe("-2px");
-    expect(last(rules, "height")).toBe("2px");
+    expect(last(rules, "top")).toBe("calc(0px - var(--e-border))");
+    expect(last(rules, "height")).toBe("var(--e-border)");
     const paint = last(rules, "background") + last(rules, "background-image");
     expect(paint).toMatch(/var\(--engine-pass\)/);
     expect(paint).not.toMatch(/--accent|--engine-claude|--motion/);
@@ -122,13 +120,16 @@ describe("engine line above the input", () => {
     expect(drawn).toHaveLength(0);
   });
 
-  it("with the light on, adds the orbit and keeps the pass on the line", () => {
+  it("with the light on, uses the actual border for a single moving stroke", () => {
     load(SHEETS);
     const element = composer("soft", "waiting", "claude");
     expect(animated(pseudoRules(element, "::after"), "composer-orbit")).toBe(true);
     const line = pseudoRules(element, "::before");
-    expect(animated(line, "composer-working")).toBe(true);
-    expect(last(line, "top")).toBe("-2px");
+    expect(last(line, "content")).toBe("none");
+    const ring = pseudoRules(element, "::after");
+    expect(last(ring, "inset")).toBe("calc(0px - var(--e-border))");
+    expect(last(ring, "padding")).toBe("var(--e-border)");
+    expect(last(ring, "border-radius")).toBe("inherit");
   });
 
   it("under reduced motion stands still yet still differs from idle", () => {

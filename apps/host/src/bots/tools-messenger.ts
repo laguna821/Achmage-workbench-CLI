@@ -29,7 +29,7 @@ export class ToolsMessenger implements ChannelExtension {
     const chatId = event.chat.chatId;
     const origin = this.store.originAt(binding.id, chatId, event.thread, event.replyTo);
     const place = event.thread ? this.store.placeByRef(binding.id, event.thread, chatId) : null;
-    const card = event.replyTo ? this.store.byMessage(binding.id, event.replyTo) : null;
+    const card = event.replyTo ? this.store.byMessage(binding.id, event.replyTo, event.chat.chatId) : null;
     const key = place?.key ?? this.store.channelPlace(chatId)?.key;
     const workId = origin?.workId ?? (card?.chatId === chatId ? card.card.workId : null)
       ?? (key?.startsWith("project:") ? key.slice(8) : key?.startsWith("run:") ? this.bots.runs.run(key.slice(4))?.workId : null);

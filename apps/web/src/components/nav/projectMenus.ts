@@ -87,7 +87,13 @@ export function projectActions(shared: NavShared, clearPicked: () => void) {
     if (!base) return;
     const items: MenuEntry[] = base.items.map((entry) => (entry.kind === "submenu" && entry.label === "옮기기" ? moveMenu(works) : entry));
     const pinAt = items.findIndex((entry) => entry.kind === "item" && (entry.label === "고정" || entry.label === "고정 풀기"));
-    const extras = [shortcutEntry(works), stageMenu(works), tagEntry(works, x, y)];
+    const extras: MenuEntry[] = [shortcutEntry(works), stageMenu(works), tagEntry(works, x, y)];
+    if (!api.isRemote) {
+      const work = works[0]!;
+      extras.push({ kind: "item", label: "프로젝트 알림 내일까지 미루기", onSelect: () => {
+        void api.snoozeProjectAttention(work.id).then(() => shared.toast({ text: `「${work.title}」 알림을 내일까지 미뤘습니다.` }), shared.fail);
+      } });
+    }
     if (pinAt === -1) items.push({ kind: "separator" }, ...extras);
     else items.splice(pinAt + 1, 0, ...extras);
     // A messenger's place keeps its name and place while its messenger is registered (the entries say why).

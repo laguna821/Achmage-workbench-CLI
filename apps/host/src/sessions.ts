@@ -465,6 +465,9 @@ export class SessionManager {
   missions: import("./bots/missions.ts").MissionHooks | null = null;
   /** 0.5.7 B2 (bots/grant-broker.ts sets it): the conversation works under a grant — never 전체 접근 (the engine would not ask). */
   grantGate: ((sessionId: string) => boolean) | null = null;
+  previewReader?: (sessionId: string) => (file: string) => boolean;
+  observeSharedCommand?: (sessionId: string, args: string[], cwd: string) => { approved(): void; executed(): void } | null;
+  takeBrowserApproval?: (sessionId: string, args: string[], cwd: string) => boolean;
 
   /** Hides stored credential values in what conversations keep and show (credentials/scrubber.ts). */
   scrubber: import("./credentials/scrubber.ts").TranscriptScrubber | null = null;
@@ -570,6 +573,8 @@ export class SessionManager {
     this.services = new WorkspaceServices(store, this.workspaces, this.terminals, id => this.requireWork(id));
     this.sharedBrowser = new BrowserRegistry(store, {
       closed: pageId => {
+        const parent = this.sharedBrowser.get(pageId).agentSessionId;
+        if (parent) this.options.browse?.closeProjectPreview(parent);
         // Keep every provider's conversation in the archive. A parent session is independent.
         for (const session of this.sessions.values()) if (session.pageAgent?.pageId === pageId) {
           if (!["idle", "error"].includes(session.status)) void this.interrupt(session.id).catch(() => undefined);
@@ -705,6 +710,7 @@ export class SessionManager {
     }
     for (const session of store.sessions()) this.sessions.set(session.id, {
         ...session,
+        ...(session.teamMember && !session.archivedAt && session.browser === undefined ? { browser: true } : {}),
         effort: session.effort ?? null,
         engineModel: session.engineModel ?? null,
         engineEffort: session.engineEffort ?? null,
@@ -795,6 +801,9 @@ export class SessionManager {
       deliver: options.deliverNotification,
     });
     options.browse?.bind({
+      previewReader: id => this.previewReader?.(id) ?? (() => false),
+      observeSharedCommand: (id, args, cwd) => this.observeSharedCommand?.(id, args, cwd) ?? null,
+      takeApproval: (sessionId, args, cwd) => this.takeBrowserApproval?.(sessionId, args, cwd) ?? false,
       lookup: (sessionId) => {
         const session = this.sessions.get(sessionId);
         const project = session ? this.works.get(session.workId) : undefined;
@@ -805,10 +814,18 @@ export class SessionManager {
       upsertItem: (sessionId, item) => this.sink.upsertItem(sessionId, item),
       updateSession: (sessionId, patch) => this.sink.updateSession(sessionId, patch),
       publish: (status) => this.bus.publish({ type: "browser.status", status }),
+      waitForPage: (id, url) => this.sharedBrowser.waitForPage(id, url),
+      pageUrl: id => this.sharedBrowser.agentPage(id)?.native?.url,
       pageControl: id => this.sharedBrowser.generation(id),
       wakePage: id => this.sharedBrowser.wake(id),
       hasPage: id => Boolean(this.sharedBrowser.agentPage(id)),
-      openPage: (id, url) => this.sharedBrowser.openAgentPage(id, url),
+      openPage: async (id, url, existing) => {
+        const previousId = this.sharedBrowser.agentPage(id)?.pageId;
+        const page = await this.sharedBrowser.openAgentPage(id, url, existing);
+        // A newly created webview has already navigated, including any redirects.
+        return { needsNavigation: !existing && previousId === page.pageId && page.native?.url !== url };
+      },
+      projectTabs: id => this.sharedBrowser.projectTabs(id),
       pageCommand: (id, requestId, command, args, control) => this.sharedBrowser.agent(id, requestId, command, args, control),
     });
   }
@@ -3710,7 +3727,8 @@ export class SessionManager {
   markTeamMember(sessionId: string, teamMember: { teamId: string; memberId: string }, expertId?: string): Session {
     // 0.5.7 D2: an expert lent to the team — the member's conversation is that expert's too (its role and memory per
     // request, its two files protected, never 전체 접근), working in the project under the team's grant.
-    const session = { ...this.requireSession(sessionId), teamMember: { teamId: teamMember.teamId, memberId: teamMember.memberId }, ...(expertId ? { expert: { expertId } } : {}) };
+    const current = this.requireSession(sessionId);
+    const session = { ...current, browser: current.browser ?? true, teamMember: { teamId: teamMember.teamId, memberId: teamMember.memberId }, ...(expertId ? { expert: { expertId } } : {}) };
     this.saveSession(session);
     return session;
   }
@@ -3734,6 +3752,11 @@ export class SessionManager {
   /** 0.5.7 B1 readiness: one engine's status as it is now (installed, signed in); null when there is no adapter for it. */
   engineStatus(provider: Provider) {
     return this.adapters.get(provider)?.status() ?? null;
+  }
+
+  async memberMcp(session: Session) {
+    try { return await this.adapters.get(session.provider)?.memberMcp?.(session) ?? null; }
+    catch { return null; } // An engine ending its turn between lookup and response is an unknown inventory.
   }
 
   /** The folder a work runs in (images pasted into its documents are kept under it). */

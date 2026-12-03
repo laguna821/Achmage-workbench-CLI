@@ -1,6 +1,6 @@
 // Upload an accepted candidate to a prepared preview or stable draft without rebuilding it.
 import { execFileSync } from "node:child_process";
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyProvenance } from "./verify-provenance.ts";
@@ -65,7 +65,13 @@ async function main() {
     console.log(JSON.stringify({ tag, sourceRun, sourceSha, prepared: result.files.length }));
   } else if (mode === "upload") {
     const dir = resolve(process.argv[3] ?? "release-files");
-    if (channel.version) verifySignedRelease(dir, channel.version);
+    if (channel.version) {
+      const manifest = verifySignedRelease(dir, channel.version);
+      const installer = manifest.assets.nsis!;
+      const alias = "Achmage.Workbench.Windows.x64.exe";
+      copyFileSync(join(dir, installer.name), join(dir, alias), constants.COPYFILE_EXCL);
+      appendFileSync(join(dir, "SHA256SUMS.txt"), `${installer.sha256}  ${alias}\n`);
+    }
     else if (existsSync(join(dir, "update.json")) || existsSync(join(dir, "update.json.sig"))) throw Error("A preview release carries no update manifest");
     const files = readdirSync(dir).sort().map(name => join(dir, name));
     gh(["release", "upload", tag, "--repo", repository, ...files]);

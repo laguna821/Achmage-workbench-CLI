@@ -2,6 +2,9 @@
 //! Document windows have no app capability; only their creating parent drives them.
 use std::{collections::HashMap, sync::{mpsc, Arc, Mutex}, time::Duration};
 use base64::Engine;
+use crate::webview_capture::{Clip, snapshot, wait};
+#[cfg(target_os = "windows")]
+use crate::webview_capture::cdp;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{Manager, WebviewWindow, WebviewWindowBuilder, WebviewUrl};
@@ -9,9 +12,6 @@ use tauri::{Manager, WebviewWindow, WebviewWindowBuilder, WebviewUrl};
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Viewport { width: f64, height: f64, device_scale_factor: f64 }
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Clip { x: f64, y: f64, width: f64, height: f64, page_x: f64, page_y: f64 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum BrowserCommand {
@@ -32,6 +32,7 @@ struct BrowserJob {
 }
 #[derive(Default)]
 pub struct BrowserJobs(Mutex<HashMap<String, Arc<BrowserJob>>>);
+
 
 fn trace(message: impl std::fmt::Display) {
     if std::env::var_os("WORKBENCH_BROWSER_TRACE").is_some() { eprintln!("[office-browser] {message}"); }
@@ -59,11 +60,6 @@ fn validate_viewport(v: Viewport) -> Result<(), String> {
     Ok(())
 }
 
-async fn wait<T: Send + 'static>(rx: mpsc::Receiver<Result<T, String>>) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(35))
-        .map_err(|_| "문서 변환 화면이 응답하지 않습니다.".to_string())?)
-        .await.map_err(|e| e.to_string())?
-}
 
 async fn resize(view: &WebviewWindow, viewport: Viewport) -> Result<(), String> {
     validate_viewport(viewport)?;
@@ -91,7 +87,7 @@ async fn resize(view: &WebviewWindow, viewport: Viewport) -> Result<(), String> 
     #[cfg(target_os = "windows")]
     {
         view.set_size(tauri::LogicalSize::new(viewport.width, viewport.height)).map_err(|e| e.to_string())?;
-        cdp(view, "Emulation.setDeviceMetricsOverride", json!({"width":viewport.width as u32,"height":viewport.height as u32,"deviceScaleFactor":viewport.device_scale_factor,"mobile":false})).await?;
+        cdp(view.as_ref(), "Emulation.setDeviceMetricsOverride", json!({"width":viewport.width as u32,"height":viewport.height as u32,"deviceScaleFactor":viewport.device_scale_factor,"mobile":false})).await?;
     }
     Ok(())
 }
@@ -178,7 +174,7 @@ pub async fn office_browser(window: WebviewWindow, app: tauri::AppHandle, comman
                 || clip.width < 1.0 || clip.height < 1.0 || clip.x + clip.width > v.width + 1.0 || clip.y + clip.height > v.height + 1.0 {
                 return Err("캡처할 영역이 문서 변환 화면 밖에 있습니다.".into());
             }
-            let result = snapshot(&view, clip, v.device_scale_factor, transparent).await;
+            let result = snapshot(view.as_ref(), clip, v.device_scale_factor, transparent).await;
             trace(format!("snapshot {trace_id} {}x{} at {},{}: {:?}", clip.width, clip.height, clip.x, clip.y, result.as_ref().map(Vec::len)));
             let bytes = result?;
             if bytes.len() > 64 * 1024 * 1024 { return Err("문서의 그림이 너무 큽니다.".into()); }
@@ -202,57 +198,15 @@ async fn evaluate(view: &WebviewWindow, expression: String) -> Result<Value, Str
     wait(rx).await
 }
 
-#[cfg(target_os = "linux")]
-async fn snapshot(view: &WebviewWindow, clip: Clip, scale: f64, transparent: bool) -> Result<Vec<u8>, String> {
-    use webkit2gtk::WebViewExt;
-    let (tx, rx) = mpsc::channel();
-    view.with_webview(move |platform| {
-        platform.inner().snapshot(webkit2gtk::SnapshotRegion::Visible, if transparent { webkit2gtk::SnapshotOptions::TRANSPARENT_BACKGROUND } else { webkit2gtk::SnapshotOptions::empty() }, None::<&webkit2gtk::gio::Cancellable>, move |result| {
-            let result = (|| {
-                let source = result.map_err(|e| e.to_string())?;
-                let image = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, (clip.width * scale).round() as i32, (clip.height * scale).round() as i32).map_err(|e| e.to_string())?;
-                let canvas = gtk::cairo::Context::new(&image).map_err(|e| e.to_string())?;
-                canvas.set_source_surface(&source, -clip.x * scale, -clip.y * scale).map_err(|e| e.to_string())?;
-                canvas.paint().map_err(|e| e.to_string())?;
-                let mut png = Vec::new(); image.write_to_png(&mut png).map_err(|e| e.to_string())?; Ok(png)
-            })(); let _ = tx.send(result);
-        });
-    }).map_err(|e| e.to_string())?;
-    wait(rx).await
-}
 
-#[cfg(target_os = "windows")]
-async fn cdp(view: &WebviewWindow, method: &str, params: Value) -> Result<Value, String> {
-    use windows::core::HSTRING;
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
-    let (tx, rx) = mpsc::channel(); let method = method.to_owned();
-    view.with_webview(move |platform| { unsafe {
-        let failed = tx.clone();
-        let result = platform.controller().CoreWebView2().and_then(|webview| webview.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params.to_string()),
-            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, result| {
-                let value = status.map_err(|e| e.to_string()).and_then(|_| serde_json::from_str(&result).map_err(|e| e.to_string()));
-                let _ = tx.send(value); Ok(())
-            }))));
-        if let Err(error) = result { let _ = failed.send(Err(error.to_string())); }
-    }}).map_err(|e| e.to_string())?;
-    wait(rx).await
-}
 
 #[cfg(target_os = "windows")]
 async fn evaluate(view: &WebviewWindow, expression: String) -> Result<Value, String> {
-    let reply = cdp(view, "Runtime.evaluate", json!({"expression":format!("(async()=>({{value:await ({expression})}}))()"),"awaitPromise":true,"returnByValue":true})).await?;
+    let reply = cdp(view.as_ref(), "Runtime.evaluate", json!({"expression":format!("(async()=>({{value:await ({expression})}}))()"),"awaitPromise":true,"returnByValue":true})).await?;
     if let Some(error) = reply.get("exceptionDetails") { return Err(error.to_string()); }
     Ok(reply.pointer("/result/value/value").cloned().unwrap_or(Value::Null))
 }
 
-#[cfg(target_os = "windows")]
-async fn snapshot(view: &WebviewWindow, clip: Clip, _scale: f64, transparent: bool) -> Result<Vec<u8>, String> {
-    if transparent { cdp(view, "Emulation.setDefaultBackgroundColorOverride", json!({"color":{"r":0,"g":0,"b":0,"a":0}})).await?; }
-    let result = cdp(view, "Page.captureScreenshot", json!({"format":"png","captureBeyondViewport":true,"clip":{"x":clip.page_x,"y":clip.page_y,"width":clip.width,"height":clip.height,"scale":1}})).await;
-    if transparent { let _ = cdp(view, "Emulation.setDefaultBackgroundColorOverride", json!({})).await; }
-    let reply = result?;
-    base64::engine::general_purpose::STANDARD.decode(reply.get("data").and_then(Value::as_str).ok_or("그림 캡처를 받지 못했습니다.")?).map_err(|e| e.to_string())
-}
 
 #[cfg(target_os = "macos")]
 async fn evaluate(view: &WebviewWindow, expression: String) -> Result<Value, String> {
@@ -269,33 +223,6 @@ async fn evaluate(view: &WebviewWindow, expression: String) -> Result<Value, Str
             let _ = tx.send(result);
         });
         webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(&NSString::from_str(&format!("return JSON.stringify({{value:await ({expression})}});")), None, None, &WKContentWorld::pageWorld(objc2::MainThreadMarker::new().unwrap()), Some(&done));
-    }}).map_err(|e| e.to_string())?;
-    wait(rx).await
-}
-
-#[cfg(target_os = "macos")]
-async fn snapshot(view: &WebviewWindow, clip: Clip, scale: f64, _transparent: bool) -> Result<Vec<u8>, String> {
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-    use objc2_foundation::{NSDictionary, NSError, NSPoint, NSRect, NSSize};
-    use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
-    let (tx, rx) = mpsc::channel();
-    view.with_webview(move |platform| { unsafe {
-        let webview = &*(platform.inner() as *const WKWebView);
-        let config = WKSnapshotConfiguration::new(MainThreadMarker::new().unwrap());
-        config.setRect(NSRect::new(NSPoint::new(clip.x * scale, clip.y * scale), NSSize::new(clip.width * scale, clip.height * scale)));
-        config.setAfterScreenUpdates(true);
-        let done = block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
-            let result = (|| {
-                if !error.is_null() { return Err((&*error).localizedDescription().to_string()); }
-                if image.is_null() { return Err("문서 그림을 받지 못했습니다.".into()); }
-                let tiff = (&*image).TIFFRepresentation().ok_or("문서 그림을 읽지 못했습니다.")?;
-                let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff).ok_or("문서 그림을 해독하지 못했습니다.")?;
-                let png = bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()).ok_or("문서 그림을 변환하지 못했습니다.")?;
-                Ok(png.to_vec())
-            })(); let _ = tx.send(result);
-        });
-        webview.takeSnapshotWithConfiguration_completionHandler(Some(&config), &done);
     }}).map_err(|e| e.to_string())?;
     wait(rx).await
 }

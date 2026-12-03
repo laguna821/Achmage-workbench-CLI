@@ -16,7 +16,7 @@ export type ReadinessFacts = {
   /** Why this engine does not take a request from this sender now (null: it does) — see `providerRefusal`. */
   refuses(provider: Provider, actor: RequestActor): string | null;
   /** The skills the library lists for a project root (the project's own and the home folders'). */
-  skills(projectRoot: string | null): Promise<SkillSighting[]>;
+  skills(projectRoot: string | null, provider?: Provider): Promise<SkillSighting[]>;
   /** Whether Gemini's own home skill folder (`~/.gemini/config/skills/<name>/SKILL.md`) has it. */
   geminiHomeSkill(name: string): boolean;
   home: string;
@@ -70,6 +70,14 @@ const SKILL_FIX: Record<Exclude<SkillReadiness["state"], "ready">, (name: string
   missing: (name) => `설정 › 스킬에서 「${name}」 스킬을 가져오거나, 이 역할에서 빼 주세요.`,
 };
 
+/** The engine's search order can shadow another copy differently for two members of the same team. */
+export async function inspectRoleSkills(roles: ProposalRole[], facts: ReadinessFacts): Promise<ProposalRole[]> {
+  const providers = new Set(roles.filter(role => role.skills.length).map(role => role.provider));
+  const inventories = new Map(await Promise.all([...providers].map(async provider => [provider, await facts.skills(facts.folder, provider)] as const)));
+  return roles.map(role => ({ ...role, skills: role.skills.map(skill =>
+    skillReadiness(skill.name, role.provider, inventories.get(role.provider) ?? [], facts, facts.folder)) }));
+}
+
 /** The readiness list of a draft (roles' skills are filled in place with their state). */
 export async function checkReadiness(draft: ProposalDraft, facts: ReadinessFacts): Promise<{ roles: ProposalRole[]; items: ReadinessItem[] }> {
   const items: ReadinessItem[] = [];
@@ -89,11 +97,7 @@ export async function checkReadiness(draft: ProposalDraft, facts: ReadinessFacts
       ? { id: `policy:${provider}`, label: `${label}가 팀의 요청 받기`, ok: false, detail: refusal, fix: `이 역할의 엔진을 다른 엔진으로 바꾸거나, 설정 › AI 엔진에서 ${label}가 자동 요청을 받게 해 주세요.` }
       : { id: `policy:${provider}`, label: `${label}가 팀의 요청 받기`, ok: true, detail: null, fix: null });
   }
-  const sightings = draft.roles.some((role) => role.skills.length) ? await facts.skills(facts.folder) : [];
-  const roles = draft.roles.map((role) => ({
-    ...role,
-    skills: role.skills.map((skill) => skillReadiness(skill.name, role.provider, sightings, facts, facts.folder)),
-  }));
+  const roles = await inspectRoleSkills(draft.roles, facts);
   for (const role of roles) for (const skill of role.skills) {
     const label = `「${role.name}」의 스킬 ${skill.name}`;
     items.push(skill.state === "ready"

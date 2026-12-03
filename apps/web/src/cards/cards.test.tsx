@@ -179,6 +179,24 @@ describe("one id everywhere: 지금, the member's conversation, the messenger", 
     expect(await screen.findByText(`정함: 거절 · 텔레그램에서 · ${clock12(AT + 120_000)}`)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "이번만 허용" })).toBeNull();
   });
+  it("keeps four settled team decisions under one disclosure while a fifth question stays actionable", async () => {
+    const resolved = Array.from({ length: 4 }, (_, i) => cardOf("hold", { id: `hold:st1:${i}` }));
+    let list = listOf(resolved);
+    const api = fakeApi(() => list);
+    const draw = (n: number) => <RunCards api={api} state={stateWith(n)} runId="r1" steps={new Set(["st1"])} keep />;
+    const view = render(draw(1));
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(4));
+    list = listOf([cardOf("question")], [], resolved.map((card, i) => ({ cardId: card.id, revision: REV, choiceId: "once", place: "pc", at: AT + i, again: false, line: `선택 ${i}` })));
+    view.rerender(draw(2));
+    const summary = await screen.findByText("정함 4건");
+    const history = summary.closest("details")!;
+    expect(history.open).toBe(false);
+    expect(history.querySelectorAll('[data-state="settled"]')).toHaveLength(4);
+    expect(screen.getByRole("button", { name: "요청서까지" }).closest("details")).toBeNull();
+    fireEvent.click(summary);
+    expect(history.open).toBe(true);
+    expect(within(history).getByText("선택 3")).toBeTruthy();
+  });
   it("deciding in 지금 settles the same card in the member's conversation (one list entry)", async () => {
     let list = listOf([hold]);
     const api = fakeApi((call) => (call.method === "POST" ? (list = listOf([]), { cardId: hold.id, revision: REV, choiceId: "once", place: "pc", at: AT + 1_000, again: false, line: "PC에서 「이번만 허용」을 골랐습니다." }) : list));

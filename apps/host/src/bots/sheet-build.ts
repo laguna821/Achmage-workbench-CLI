@@ -50,7 +50,7 @@ const FACT_WORD: Record<ResultFactState, string> = { yes: "예", no: "아직", n
 const ENDED = new Set<WorkflowRun["state"]>(["done", "cancelled", "failed"]);
 /** The run's state as a sentence's end (「일감 「…」은 끝났습니다」). */
 const STATE_SENTENCE: Record<WorkflowRun["state"], string> = {
-  planned: "아직 시작 전입니다", running: "진행 중입니다", waiting_person: "내 결정을 기다립니다", waiting_external: "회신을 기다립니다", verifying: "확인 중입니다",
+  planned: "아직 시작 전입니다", running: "진행 중입니다", waiting_person: "내 결정을 기다립니다", waiting_external: "회신을 기다립니다", waiting_tool: "도구 복구를 기다립니다", verifying: "확인 중입니다",
   done: "끝났습니다", failed: "실패로 끝났습니다", cancelled: "취소되었습니다", needs_check: "결과 확인이 필요합니다",
 };
 const STEP_UNITS = new Set(LEDGER_UNITS.filter((unit) => unit.class === "step").map((unit) => unit.id));
@@ -150,6 +150,7 @@ function handoverParts(records: RunRecords, now: number, prefix: string): Handov
     if (unopened) next.push({ text: `- ${prefix}일감은 ${STATE_SENTENCE[run.state]}. 결과 「${inert(unopened.path, 160)}」부터 열어 보세요 — 프로젝트 페이지의 일감 카드 「결과」에 있습니다.`, sources: [src.run(run), src.result(run, unopened.path, unopened.revision, unopened.artifactId)] });
     else next.push({ text: `- ${prefix}일감은 ${STATE_SENTENCE[run.state]}. 같은 일을 다시 하려면 프로젝트 페이지의 「팀 꾸리기」에서 시작합니다.`, sources: [src.run(run)] });
   } else if (current?.state === "taken_over") next.push({ text: `- ${prefix}${stepName(current)}는 내가 넘겨받아 하는 중입니다. 일감 카드의 「결과 넣기」로 이어 갑니다.`, sources: [src.step(run, current)] });
+  else if (current?.state === "waiting_tool" && current.waiting?.kind === "tool") next.push({ text: `- ${prefix}${stepName(current)}의 작업이 도구에서 멈췄습니다. ${inert(current.waiting.for, 120)}. 복구되면 「도구 다시 시도」로 이어 갑니다.`, sources: [src.step(run, current)] });
   else if (current?.state === "waiting_external" && current.waiting?.kind === "external") next.push({ text: `- ${prefix}${stepName(current)}가 「${inert(current.waiting.for, 120)}」을 기다립니다. 오면 일감 카드의 「회신 옴」을 누르거나, 날짜 · 폴더로 저절로 이어 갑니다.`, sources: [src.step(run, current)] });
   else if (current) next.push({ text: `- ${prefix}지금은 ${stepName(current)}가 ${STEP_STATE_LABEL[current.state]}입니다. 누를 것은 없습니다 — 일감 카드에서 지켜보면 됩니다.`, sources: [src.step(run, current)] });
   else next.push({ text: `- ${prefix}일감 「${inert(run.title, 120)}」은 ${STATE_SENTENCE[run.state]}.`, sources: [src.run(run)] });

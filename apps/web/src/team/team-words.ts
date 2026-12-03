@@ -109,6 +109,7 @@ export function requestWords(request: PermissionRequest): { what: string; target
 /** One step's line on the run card: what it waits for, what it handed in, or what it does. */
 export function stepLine(step: WorkflowStep): string {
   if (step.waiting?.kind === "person") return step.waiting.question;
+  if (step.waiting?.kind === "tool") return step.waiting.for;
   if (step.waiting?.kind === "external") return `${step.waiting.for}${step.waiting.until ? `, ${day(step.waiting.until)}까지 조용히 기다립니다` : ""}`;
   if (step.state === "needs_check" || step.state === "failed") return step.problem ?? (step.state === "failed" ? "이 단계가 실패했습니다." : "결과를 모릅니다. 다시 하지 않고 멈춰 두었습니다.");
   if (step.summary && (step.state === "verified" || step.state === "turn_done")) return step.summary;

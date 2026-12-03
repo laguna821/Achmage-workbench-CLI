@@ -83,6 +83,82 @@ describe("answerHold: the person's answer to one folded hold", () => {
     store.close();
   });
 
+  it("keeps an exact browser allowance through restart and passes the decision to the same browser action only", () => {
+    const first = kit();
+    const argv = ["-s=wb-s", "tab-open", "http://127.0.0.1:8763/index.html"];
+    const line = "/usr/bin/bash -lc 'playwright-cli " + argv.join(" ") + "'";
+    const ask = (reason?: string) => codexRequest("item/commandExecution/requestApproval", { command: line, cwd: project, reason }, project);
+    expect(first.broker.decideFor("s", ask("preview")).decision).toBe("hold");
+    first.broker.answerHold("s", "r1", "once");
+    first.store.close();
+    const next = kit(first.dir);
+    next.turn.requestId = "resume";
+    const implicit = bash("workbench-browser " + argv.slice(1).join(" "));
+    expect(next.broker.decideFor("s", implicit)).toMatchObject({ decision: "allow", rule: "once" });
+    expect(next.broker.browserApproval("s", [...argv, "extra"], project)).toBe(false);
+    expect(next.broker.browserApproval("s", argv, elsewhere)).toBe(false);
+    expect(next.broker.browserApproval("s", argv, project)).toBe(true);
+    expect(next.broker.browserApproval("s", argv, project)).toBe(false);
+    expect(next.broker.decideFor("s", ask()).decision).toBe("hold");
+    next.store.close();
+  });
+
+  it("measures repeated exact approvals and a matching successful shared action, excluding permission decisions as execution", () => {
+    const { broker, store, turn } = kit();
+    const argv = ["tab-open", "http://127.0.0.1:8763/private-fixture.html"];
+    const command = bash("playwright-cli " + argv.join(" "));
+    expect(store.grants.permissionLoops("r")).toEqual([]);
+    expect(broker.decideFor("s", command).decision).toBe("hold");
+    const retry = broker.permissionRetryRecorder("s|r1")!;
+    retry.refused();
+    retry.expect("r2");
+    broker.answerHold("s", "r1", "once");
+    turn.requestId = "r2";
+    expect(broker.decideFor("s", command).decision).toBe("allow");
+    // That first allow consumed the expectation; a later occurrence is a different action.
+    const pending = broker.observeSharedCommand("s", argv, project)!;
+    expect(broker.decideFor("s", command).decision).toBe("hold");
+    const nextRetry = broker.permissionRetryRecorder("s|r2")!;
+    broker.answerHold("s", "r2", "once");
+    nextRetry.expect("r3");
+    // A separate allowed turn must not complete the expected retry. Its exact, later re-hold is observed once.
+    turn.requestId = "another-turn";
+    expect(broker.decideFor("s", command).decision).toBe("allow");
+    turn.requestId = "r3";
+    expect(broker.decideFor("s", command).decision).toBe("hold");
+    expect(broker.decideFor("s", command).decision).toBe("hold");
+    pending.executed(); // This older in-flight operation cannot complete the newer approval.
+    broker.observeSharedCommand("s", argv, elsewhere)!.executed();
+    const before = store.grants.permissionLoops("r");
+    expect(before).toEqual([{ stepId: "s", approvals: 2, repeatedApprovals: 1, refusedRetries: 2, executionDelayMs: null }]);
+    const current = broker.observeSharedCommand("s", argv, project)!;
+    current.approved(); // The browser's own confirmation for the same action.
+    current.executed();
+    current.executed();
+    const rows = store.grants.permissionLoops("r");
+    expect(rows).toEqual([{ stepId: "s", approvals: 3, repeatedApprovals: 2, refusedRetries: 2, executionDelayMs: expect.any(Number) }]);
+    expect(JSON.stringify(rows)).not.toContain("private-fixture");
+    store.close();
+  });
+
+  it("offers current-policy retry only when the held request can go through, including a one-time recovery of old unidentified holds", () => {
+    const { store, broker } = kit(undefined, true);
+    const unknown = { kind: "other" as const, targets: [], title: "도구", detail: null, tool: "unknown" };
+    expect(broker.decideFor("s", unknown).decision).toBe("hold");
+    const [hold] = broker.held("s");
+    expect(broker.canRetryHold("s|r1")).toBe(false);
+    store.grants.saveHold({ ...hold!, localAccess: false });
+    expect(broker.canRetryHold("s|r1")).toBe(true);
+    store.grants.saveHold({ ...hold!, requests: [bash("playwright-cli tab-open http://127.0.0.1:8763/")] });
+    expect(broker.canRetryHold("s|r1")).toBe(true);
+    store.grants.saveHold({ ...hold!, requests: [bash("playwright-cli tab-open http://192.168.0.1:8763/")] });
+    expect(broker.canRetryHold("s|r1")).toBe(false);
+    store.grants.saveHold({ ...hold!, requests: [mcp("mcp__gmail__send_email")] });
+    expect(() => broker.answerHold("s", "r1", "once")).toThrow();
+    expect(broker.held("s")).toHaveLength(0);
+    store.close();
+  });
+
   it("matches one Codex approval to the same command and working directory across a retry", () => {
     const { broker, store } = kit();
     const ask = (command: string, cwd = project, reason = "retry") => codexRequest("item/commandExecution/requestApproval", { command, cwd, reason }, project);

@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CARD_CHANGED, OUTWARD_DRAFT_FIRST, STOP_KINDS, type PersonCard } from "@workbench/contracts";
+import { browserSessionName, CARD_CHANGED, OUTWARD_DRAFT_FIRST, STOP_KINDS, type PersonCard } from "@workbench/contracts";
 import { cleanProvisionRigs } from "../bots/provision-kit.ts";
 import { journalText, type JournalFact } from "../bots/journal-text.ts";
 import { readEntry } from "../bots/ledger-read.ts";
@@ -171,7 +171,7 @@ describe("HC-22 / HC-23 — the outward card at every place", () => {
       state: {
         step: [run.steps[0]!.state, run.steps[0]!.waiting?.kind ?? null, Boolean((run.steps[0]!.waiting as { outward?: unknown } | null)?.outward)],
         draft: [drafts.state, drafts.revision, drafts.later ?? 0],
-        sent: k.t.sent.map((entry) => entry.text),
+        sent: k.t.sent.map((entry) => entry.text.replaceAll(`-s=${browserSessionName(entry.sessionId)}`, "-s=fixture-session")),
         journal: journal(k).filter((entry) => entry.kind === "decided").map((entry) => [entry.who, (entry.decision ?? "").replace(/ · (PC|텔레그램|Slack)에서 정함$/, "")]),
         open: (await k.cards.list()).cards.map((entry) => `${entry.kind}:${entry.outward?.phase ?? ""}`),
       },

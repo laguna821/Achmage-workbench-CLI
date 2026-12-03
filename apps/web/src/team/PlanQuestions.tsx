@@ -3,7 +3,7 @@ import type { ProposalQuestion } from "@workbench/contracts";
 import type { Api } from "../api.ts";
 import { codeOf, errorLine, teamApi } from "./team-api.ts";
 
-type Draft = { wording: string; picked: string; own: string; writing: boolean; entered: boolean };
+type Draft = { hash?: string; wording: string; picked: string; own: string; writing: boolean; entered: boolean };
 type Answer = { questionId: string; answer: string };
 const wording = (q: ProposalQuestion) => JSON.stringify([q.text, q.choices ?? []]);
 const initial = (q: ProposalQuestion): Draft => ({
@@ -11,17 +11,31 @@ const initial = (q: ProposalQuestion): Draft => ({
 });
 const valueOf = (d: Draft) => (d.writing ? d.own : d.picked).trim();
 
-export function PlanQuestions({ api, proposalId, hash, questions, disabled, onDone }: {
-  api: Api; proposalId: string; hash: string; questions: ProposalQuestion[]; disabled: boolean; onDone: () => void;
+export function PlanQuestions({ api, hostId, proposalId, hash, questions, disabled, onDone }: {
+  api: Api; hostId: string; proposalId: string; hash: string; questions: ProposalQuestion[]; disabled: boolean; onDone: () => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const storageKey = (questionId: string) => "workbench.plan.draft." + JSON.stringify([hostId, proposalId, questionId]);
+  const stored = (questionId: string): Draft | undefined => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey(questionId)) ?? "null");
+      const d = saved?.versions?.[hash] ?? saved?.versions?.[saved.latest];
+      return d && typeof d.wording === "string" && typeof d.own === "string" && typeof d.picked === "string" && typeof d.writing === "boolean" && d.entered === true ? d : undefined;
+    } catch { return undefined; }
+  };
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState("");
   const sending = useRef(false);
-  const draftOf = (q: ProposalQuestion) => drafts[q.id] ?? initial(q);
-  const edit = (q: ProposalQuestion, patch: Partial<Draft>) => setDrafts((previous) => ({
-    ...previous, [q.id]: { ...(previous[q.id] ?? initial(q)), ...patch, wording: wording(q), entered: true },
-  }));
+  const draftOf = (q: ProposalQuestion) => drafts[q.id] ?? stored(q.id) ?? initial(q);
+  const edit = (q: ProposalQuestion, patch: Partial<Draft>) => {
+    const draft = { ...draftOf(q), ...patch, hash, wording: wording(q), entered: true };
+    setDrafts(previous => ({ ...previous, [q.id]: draft }));
+    try {
+      const key = storageKey(q.id);
+      const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
+      localStorage.setItem(key, JSON.stringify({ latest: hash, versions: { ...saved?.versions, [hash]: draft } }));
+    } catch { /* The editor still works when browser storage is unavailable. */ }
+  };
   const ready = questions.flatMap((q) => {
     const d = draftOf(q);
     const answer = valueOf(d);
@@ -34,11 +48,12 @@ export function PlanQuestions({ api, proposalId, hash, questions, disabled, onDo
       const calls = teamApi(api);
       if (together) await calls.answerQuestions(proposalId, rows, hash);
       else await calls.answerQuestion(proposalId, rows[0]!.questionId, rows[0]!.answer, hash);
-      setDrafts((previous) => {
-        const next = { ...previous };
-        for (const row of rows) delete next[row.questionId];
-        return next;
-      });
+      const next = { ...drafts };
+      for (const row of rows) delete next[row.questionId];
+      setDrafts(next);
+      for (const row of rows) {
+        try { localStorage.removeItem(storageKey(row.questionId)); } catch { /* Storage unavailable. */ }
+      }
       onDone();
     } catch (error) {
       const stale = codeOf(error) === "proposal_changed";

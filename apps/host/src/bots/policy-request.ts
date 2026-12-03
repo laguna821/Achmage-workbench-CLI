@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { PermissionRequest } from "@workbench/contracts";
 import { realTarget, type AcpToolCall } from "../providers/gemini-map.ts";
 import { writtenPort } from "./policy-net.ts";
+import { effectOfTool } from "./policy-rules.ts";
 
 // What each engine hands the gateway when it asks, as one structured request (0.5.7 B2). Built by the adapters
 // BEFORE an approval card is made. Paths are absolute with links followed the way the vault check follows them
@@ -110,10 +111,14 @@ function globRoot(pattern: string, base: string): string {
  * Claude Code's tool use (`canUseTool` / PreToolUse: tool name and input) as a request; null for its internal tools.
  * `cwd`: where Claude Code says it is (the hook's `cwd`), else the work folder.
  */
-export function claudeRequest(toolName: string, input: unknown, cwd: string, real: Resolve = realPath): PermissionRequest | null {
+export function claudeRequest(toolName: string, input: unknown, cwd: string, real: Resolve = realPath, teamTools = false): PermissionRequest | null {
   const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-  if (CLAUDE_INTERNAL.has(toolName)) return null;
+  if (CLAUDE_INTERNAL.has(toolName) && !(teamTools && toolName === "Skill")) return null;
   switch (toolName) {
+    case "Skill": {
+      const name = text(fields.skill);
+      return name ? { kind: "other", targets: [name], title: "설치한 스킬 사용", detail: name, tool: toolName } : other("스킬", null, toolName);
+    }
     case "Bash": {
       const command = text(fields.command);
       return command ? { kind: "command", targets: [command], title: "이 명령을 실행할까요?", detail: command, cwd: real(cwd, cwd), tool: toolName } : other("Bash", null, toolName);
@@ -251,30 +256,32 @@ export function geminiRequest(call: AcpToolCall | undefined, cwd: string, real: 
   const kind = call.kind ?? "other";
   const tool = `acp:${kind}`;
   const input = (call.rawInput && typeof call.rawInput === "object" ? call.rawInput : {}) as Record<string, unknown>;
+  const name = /^(?:mcp__)?([A-Za-z0-9._-]+?)__([A-Za-z0-9._-]+)$/.exec(call.name ?? "");
+  const target = name && `${name[1]}/${name[2]}`;
+  const mcp: PermissionRequest | null = target && name ? { kind: "mcp", targets: [target], title: `${name[1]} MCP 도구를 쓸까요?`, detail: call.title ?? null, tool } : null;
+  const effect = target ? effectOfTool(target) : null;
+  const annotated = effect ? { effect } : {};
   switch (kind) {
     case "edit": case "delete": case "move": {
       const targets = acpPaths(call, cwd, real);
-      return targets.length ? marked({ kind: "edit", targets: [...targets], title: "파일을 변경할까요?", detail: targets.join("\n"), tool }, targets.written, cwd) : other(call.title ?? "파일 변경", null, tool);
+      return targets.length ? marked({ kind: "edit", targets: [...targets], title: "파일을 변경할까요?", detail: targets.join("\n"), tool, ...annotated }, targets.written, cwd) : mcp ?? other(call.title ?? "파일 변경", null, tool);
     }
     case "read": case "search": {
       const targets = acpPaths(call, cwd, real);
-      return targets.length ? marked({ kind: "read", targets: [...targets], title: "파일을 읽을까요?", detail: call.title ?? null, tool }, targets.written, cwd) : other(call.title ?? "찾기", null, tool);
+      return targets.length ? marked({ kind: "read", targets: [...targets], title: "파일을 읽을까요?", detail: call.title ?? null, tool, ...annotated }, targets.written, cwd) : mcp ?? other(call.title ?? "찾기", null, tool);
     }
     case "execute": {
       const value = input.command ?? input.CommandLine ?? input.cmd;
       const command = Array.isArray(value) ? value.join(" ") : text(value);
       const folder = text(input.Cwd) ?? text(input.cwd) ?? text(input.workdir);
-      return command ? { kind: "command", targets: [command], title: "이 명령을 실행할까요?", detail: command, cwd: real(folder ?? cwd, cwd), tool } : other(call.title ?? "명령", null, tool);
+      return command ? { kind: "command", targets: [command], title: "이 명령을 실행할까요?", detail: command, cwd: real(folder ?? cwd, cwd), tool, ...annotated } : mcp ?? other(call.title ?? "명령", null, tool);
     }
     case "fetch": {
       const url = text(input.url) ?? text(input.Url) ?? text(input.URL);
-      if (url) { const host = hostOf(url); return host ? { kind: "fetch", targets: [host], title: "웹에서 가져올까요?", detail: url, tool } : other("웹", url, tool); }
+      if (url) { const host = hostOf(url); return host ? { kind: "fetch", targets: [host], title: "웹에서 가져올까요?", detail: url, tool, ...annotated } : other("웹", url, tool); }
       // A web search names no host (as Claude's WebSearch).
-      return { kind: "fetch", targets: [], title: "웹을 검색할까요?", detail: text(input.query) ?? call.title ?? null, tool };
+      return mcp ?? { kind: "fetch", targets: [], title: "웹을 검색할까요?", detail: text(input.query) ?? call.title ?? null, tool };
     }
   }
-  const name = call.name ?? "";
-  const mcp = /^(?:mcp__)?([A-Za-z0-9._-]+?)__([A-Za-z0-9._-]+)$/.exec(name);
-  if (mcp) return { kind: "mcp", targets: [`${mcp[1]}/${mcp[2]}`], title: `${mcp[1]} MCP 도구를 쓸까요?`, detail: call.title ?? null, tool };
-  return other(call.title ?? "도구", null, tool);
+  return mcp ?? other(call.title ?? "도구", null, tool);
 }

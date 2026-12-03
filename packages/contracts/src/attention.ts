@@ -6,6 +6,7 @@ export type AttentionDelivery = "pending" | "suppressed" | "sent" | "unavailable
 export type AttentionPayload = { title: string; body: string; attentionId: string };
 export type AttentionEvent = {
   id: string; kind: AttentionKind; taskRef: TaskRef; workId: string; itemId: string;
+  snoozedUntil?: number | null;
   createdAt: number; readAt: number | null; resolvedAt: number | null;
   delivery: AttentionDelivery; deliveryError: string | null;
 };

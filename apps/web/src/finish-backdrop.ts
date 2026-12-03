@@ -1,10 +1,4 @@
-// HIG 유리's backdrop, painted ONCE into a small bitmap (finish-058, round 6).
-// Four radial gradients evaluated by the engine on every repaint cost a software-painted WebKitGTK ~4× the frame time
-// (the work sheet's scroll repaints walk the window's background). The same picture as a 320×200 bitmap, scaled to the
-// window, is a blit. Painted on start and whenever the finish, the theme or the skin changes; the colours are the
-// skin's own (--fin-wall, --fin-b1…4, resolved by the engine). Nothing happens unless <html data-finish="hig">.
-// Painted at the window's own device-pixel size (measured: a 320×200 bitmap stretched to the window still cost a scaled
-// blit per repaint, 60 ms a scroll frame in software WebKitGTK; at 1:1 it is a plain copy).
+// Cache the HIG wallpaper at display resolution; resize bursts keep the current bitmap until the final size settles.
 const size = () => ({ width: Math.round(Math.max(1, innerWidth) * Math.min(2, devicePixelRatio || 1)), height: Math.round(Math.max(1, innerHeight) * Math.min(2, devicePixelRatio || 1)) });
 // Where the four blobs sit (fractions of the window) and their radius (fraction of the window's longer side).
 const BLOBS: [number, number, number, string][] = [[0.08, 0.15, 0.58, "--fin-b1"], [0.2, 0.88, 0.52, "--fin-b2"], [0.96, 0.08, 0.62, "--fin-b3"], [0.76, 0.98, 0.52, "--fin-b4"]];
@@ -12,67 +6,90 @@ const WATCHED = ["data-finish", "data-finish-glass", "data-theme", "data-palette
 
 export function watchFinishBackdrop() {
   const root = document.documentElement;
-  let last = "";
+  const flat = matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more)");
   let url = "";
-  // Each render has a number; a bitmap that arrives after a newer render started is dropped (toBlob is asynchronous:
-  // a light render's late bitmap must not land on a dark window).
+  let published = "";
   let generation = 0;
-  const clear = () => { generation += 1; if (!url) return; root.style.removeProperty("--fin-wallpaper-img"); URL.revokeObjectURL(url); url = ""; last = ""; };
-  const render = () => {
-    if (root.dataset.finish !== "hig" || !document.body) { clear(); return; }
-    // The engine resolves the skin's colours (color-mix, relative colours) into sRGB bytes on a 1×1 canvas.
+  let encoding = false;
+  let timer: number | undefined;
+  const enabled = () => root.dataset.finish === "hig" && root.dataset.finishGlass !== "off" && !flat.matches;
+
+  function invalidate(delay = 0) {
+    generation++;
+    window.clearTimeout(timer);
+    if (!enabled()) {
+      root.style.removeProperty("--fin-wallpaper-img");
+      if (url) URL.revokeObjectURL(url);
+      url = published = "";
+      return;
+    }
+    timer = window.setTimeout(render, delay);
+  }
+
+  function render() {
+    timer = undefined;
+    if (encoding || !enabled() || !document.body) return;
+    const { width, height } = size();
+    const key = JSON.stringify([width, height, innerWidth, innerHeight, ...WATCHED.map(name => root.getAttribute(name))]);
+    if (key === published) return;
     const probe = document.createElement("span");
     probe.style.display = "none";
     document.body.append(probe);
-    const one = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-    const rgb = (name: string) => {
+    const swatches = document.createElement("canvas");
+    swatches.width = 1 + BLOBS.length;
+    swatches.height = 1;
+    const one = swatches.getContext("2d", { willReadFrequently: true });
+    if (!one) { probe.remove(); return; }
+    ["--fin-wall", ...BLOBS.map(blob => blob[3])].forEach((name, i) => {
       probe.style.color = `var(${name})`;
-      one.clearRect(0, 0, 1, 1); one.fillStyle = "#000"; one.fillStyle = getComputedStyle(probe).color; one.fillRect(0, 0, 1, 1);
-      const [r, g, b] = one.getImageData(0, 0, 1, 1).data;
-      return [r!, g!, b!] as const;
-    };
-    const wall = rgb("--fin-wall");
-    const blobs = BLOBS.map(([x, y, radius, name]) => ({ x, y, radius, color: rgb(name) }));
+      one.fillStyle = "#000"; one.fillStyle = getComputedStyle(probe).color;
+      one.fillRect(i, 0, 1, 1);
+    });
     probe.remove();
-    const key = JSON.stringify([wall, blobs.map((blob) => blob.color), innerWidth, innerHeight, devicePixelRatio]);
-    if (key === last) return;
-    last = key;
-    const SIZE = size();
+    const colors = one.getImageData(0, 0, swatches.width, 1).data;
+    const rgb = (i: number) => `${colors[i * 4]},${colors[i * 4 + 1]},${colors[i * 4 + 2]}`;
     const canvas = document.createElement("canvas");
-    canvas.width = SIZE.width; canvas.height = SIZE.height;
-    const g = canvas.getContext("2d")!;
-    g.fillStyle = `rgb(${wall.join(",")})`;
-    g.fillRect(0, 0, SIZE.width, SIZE.height);
-    // A blob is round in the WINDOW (radius = a share of its longer side; the colour fades out at 72 %, as the CSS
-    // gradients did); the bitmap is stretched to the window, so in the bitmap it is an ellipse.
+    canvas.width = width; canvas.height = height;
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    g.fillStyle = `rgb(${rgb(0)})`;
+    g.fillRect(0, 0, width, height);
     const W = Math.max(1, innerWidth), H = Math.max(1, innerHeight);
-    for (const blob of blobs) {
-      const reach = blob.radius * Math.max(W, H) * 0.72;
-      const rx = reach * SIZE.width / W, ry = reach * SIZE.height / H;
-      const [cr, cg, cb] = blob.color;
+    BLOBS.forEach(([x, y, radius], i) => {
+      const reach = radius * Math.max(W, H) * 0.72;
+      const rx = reach * width / W, ry = reach * height / H;
       g.save();
-      g.translate(blob.x * SIZE.width, blob.y * SIZE.height);
+      g.translate(x * width, y * height);
       g.scale(1, ry / rx);
       const gradient = g.createRadialGradient(0, 0, 0, 0, 0, rx);
-      gradient.addColorStop(0, `rgba(${cr},${cg},${cb},0.9)`);
-      gradient.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+      gradient.addColorStop(0, `rgba(${rgb(i + 1)},0.9)`);
+      gradient.addColorStop(1, `rgba(${rgb(i + 1)},0)`);
       g.fillStyle = gradient;
       g.fillRect(-rx, -rx, rx * 2, rx * 2);
       g.restore();
-    }
-    const mine = ++generation;
-    canvas.toBlob((blob) => {
-      if (!blob || mine !== generation || root.dataset.finish !== "hig") return;
+    });
+    const mine = generation;
+    encoding = true;
+    canvas.toBlob(blob => {
+      canvas.width = canvas.height = 0;
+      encoding = false;
+      if (!enabled()) return;
+      if (mine !== generation) {
+        if (timer === undefined) render();
+        return;
+      }
+      if (!blob) return;
       const next = URL.createObjectURL(blob);
       root.style.setProperty("--fin-wallpaper-img", `url("${next}")`);
       if (url) URL.revokeObjectURL(url);
       url = next;
+      published = key;
     }, "image/png");
-  };
-  new MutationObserver(render).observe(root, { attributes: true, attributeFilter: WATCHED });
+  }
+  new MutationObserver(() => invalidate()).observe(root, { attributes: true, attributeFilter: WATCHED });
+  flat.addEventListener("change", () => invalidate());
+  addEventListener("resize", () => invalidate(150));
   probeOnce(root);
-  let resize = 0;
-  addEventListener("resize", () => { cancelAnimationFrame(resize); resize = requestAnimationFrame(render); });
   render();
 }
 

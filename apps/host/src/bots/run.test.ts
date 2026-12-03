@@ -323,6 +323,49 @@ describe("outputs are checked by the gateway", () => {
 });
 
 describe("waiting and resuming", () => {
+  it.each(["technical", "legacy"])("%s tool wait survives restart and only an owner retry continues the same attempt", async (mode) => {
+    const dir = newDir();
+    const t = kit(dir);
+    const { run, member } = await startedRun(t);
+    const worker = member("자료 점검");
+    const legacyKey = "slide-browser-command-unblocked";
+    await t.runs.wait(worker, { for: "슬라이드 미리보기", tool: mode === "technical", until: null, key: mode === "legacy" ? legacyKey : null, folder: null });
+    await t.end(worker, t.sent[0]!.commandId);
+    await t.stopAll();
+    const again = kit(dir);
+    await again.runs.resumeAll();
+    await again.runs.tick();
+    expect(await again.runs.hubDelivered(legacyKey)).toBe(0);
+    const view = again.runs.view(run.id);
+    const blocked = view.run.steps[0]!;
+    expect(view.run.state).toBe("waiting_tool");
+    expect(blocked.waiting).toMatchObject({ kind: "tool", for: "슬라이드 미리보기" });
+    expect(view.current?.actions).toEqual(["retry", "skip"]);
+    await expect(again.runs.arrived(run.id, blocked.id, {})).rejects.toThrow();
+    expect(again.sent).toHaveLength(0);
+    await again.runs.retry(run.id, blocked.id);
+    expect(again.sent).toHaveLength(1);
+    expect(again.sent[0]!.text).toContain("막힌 곳에서");
+    expect(again.sent[0]!.commandId).toBe(t.sent[0]!.commandId + ".2");
+    expect(step(again, run.id, 1).attempt).toBe(blocked.attempt);
+    await expect(again.runs.retry(run.id, blocked.id)).rejects.toThrow();
+  });
+
+  it("a grant hold takes precedence over a technical wait and rejects a second request for help", async () => {
+    const t = kit();
+    const { run, member } = await startedRun(t);
+    const worker = member("자료 점검");
+    const wait = { tool: true, for: "도구", until: null, key: null, folder: null };
+    await t.runs.wait(worker, wait);
+    const holdId = worker + "|" + run.steps[0]!.requestId;
+    const held = await t.runs.held(worker, holdId, { kind: "command", targets: ["test"], title: "test", detail: null }, { decision: "hold", grantId: "g1", rule: "command_outside", message: "허락 범위 밖" });
+    expect(held).toBeTruthy();
+    await expect(t.runs.wait(worker, wait)).rejects.toThrow();
+    await expect(t.runs.retry(run.id, run.steps[0]!.id)).rejects.toThrow();
+    expect(step(t, run.id, 1).waiting).toMatchObject({ kind: "person", hold: { id: holdId } });
+    expect(t.sent).toHaveLength(1);
+  });
+
   it("AC-08: an outside wait survives a restart; the same signal twice resumes once; each of the four signals", async () => {
     const signals: ["person" | "time" | "hub" | "folder", (t: RunRig, runId: string, stepId: string, cwd: string) => Promise<unknown>][] = [
       ["person", (t, runId, stepId) => t.runs.arrived(runId, stepId, { note: "왔습니다" })],

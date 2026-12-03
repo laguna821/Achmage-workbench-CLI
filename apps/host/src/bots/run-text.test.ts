@@ -12,6 +12,11 @@ const step = (over: Partial<WorkflowStep> = {}): WorkflowStep => ({
 const base = { projectTitle: "HNMR 재도전 준비", runTitle: "HNMR 수정 요청서 준비 팀", goal: "수정 요청서를 완성한다.", stepsTotal: 3, handovers: [], reviewed: null, criteria: [], reworkNote: null, scrub: (text: string) => text };
 
 describe("the step's request", () => {
+  it("gives each browser-enabled worker its own project-tab command", () => {
+    const input = { ...base, step: step({ sessionId: "member-two" }) };
+    expect(stepRequest({ ...input, browser: true })).toContain("playwright-cli -s=wb-membertwo project-tabs");
+    expect(stepRequest({ ...input, browser: false })).not.toContain("playwright-cli");
+  });
   it("v1: the goal, this step's instruction, what to hand over, where to read, how to finish / ask / wait", () => {
     expect(STEP_REQUEST_VERSION).toBe(1);
     const text = stepRequest({ ...base, step: step() });

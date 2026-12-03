@@ -71,9 +71,13 @@ describe("download", () => {
   });
   it("an oversized small file, a missing file and no network are each refused with their own sentence", async () => {
     await expect(fetchSmall(source(), "big.json", 64 * 1024)).rejects.toMatchObject({ code: "size" });
-    await expect(fetchSmall(source(), "missing.json", 1024)).rejects.toThrow("GitHub가 업데이트 정보를 제대로 주지 않았습니다");
+    await expect(fetchSmall(source(), "missing.json", 1024)).rejects.toThrow(`(${new URL(base).hostname}, HTTP 404)`);
     const offline: Fetch = async () => { throw new TypeError("fetch failed"); };
-    await expect(fetchSmall(updateSource({}), "update.json", 1024, offline)).rejects.toThrow("인터넷에 연결되지 않았습니다");
+    await expect(fetchSmall(updateSource({}), "update.json", 1024, offline)).rejects.toThrow("업데이트 서버에 연결하지 못했습니다");
+  });
+  it("identifies the transport failure without exposing a redirect URL", async () => {
+    const dns: Fetch = async () => { throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } }); };
+    await expect(fetchSmall(updateSource({}), "update.json", 1024, dns)).rejects.toThrow("(github.com, ENOTFOUND)");
   });
   it("not enough room is said before anything is written", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wb-dl-"));

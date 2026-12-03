@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CARD_CHANGED, deviceCommand, matchPhoneRoute, PHONE_ROUTES, phonePermission, type DeviceGrant, type RunView } from "@workbench/contracts";
 import { cleanProvisionRigs } from "../bots/provision-kit.ts";
+import { amendProposal } from "../bots/amend-kit.ts";
 import { startedRun } from "../bots/run-kit.ts";
 import { cleanMobileKits } from "../channels/cardmsg-kit.ts";
 import type { SessionManager } from "../sessions.ts";
@@ -24,6 +25,7 @@ const PINNED = [
   "GET /api/bots/journal/:workId",
   "GET /api/bots/proposals",
   "GET /api/bots/proposals/:proposalId",
+  "POST /api/bots/proposals/:proposalId/answers",
   "GET /api/grants",
   "POST /api/bots/runs/:runId/pause",
   "POST /api/bots/runs/:runId/resume",
@@ -155,6 +157,28 @@ describe("the admitted routes", () => {
 });
 
 describe("the PC's own routes keep their list too (defence in depth: a request the device gateway names)", () => {
+  it("takes individual and batch plan answers on a paired approving device only at the shown revision", async () => {
+    const p = await phoneKit();
+    const { run } = await startedRun(p.t);
+    const plan = await amendProposal(p.t, p.amend, run.id, draft => ({
+      ...draft, openQuestions: ["a", "b", "c"].map(id => ({ id, text: id + "?" })),
+    }));
+    const path = `/api/bots/proposals/${plan.id}/answers`;
+    const writer = await p.enroll([run.workId], ["read", "approve"]);
+    const reader = await p.enroll([run.workId], ["read"]);
+    const one = { hash: plan.revision.hash, questionId: "a", answer: "one" };
+    expect((await p.call(reader.peer, "POST", path, one)).status).toBe(403);
+    expect((await p.call(writer.peer, "POST", path, { questionId: "a", answer: "missing hash" })).status).toBe(400);
+    const first = await p.call(writer.peer, "POST", path, one);
+    expect(first.status).toBe(200);
+    const batch = { answers: [{ questionId: "b", answer: "two" }, { questionId: "c", answer: "three" }] };
+    expect((await p.call(writer.peer, "POST", path, { ...batch, hash: plan.revision.hash })).status).toBe(409);
+    expect((await p.call(writer.peer, "POST", path, { ...batch, hash: first.value.hash })).status).toBe(200);
+    expect(p.t.store.bots.current(plan.id)!.revision.openQuestions.map(q => [q.answer, q.answerPlace])).toEqual([
+      ["one", "phone"], ["two", "phone"], ["three", "phone"],
+    ]);
+  });
+
   it("bots/http.ts refuses a device request off the list; on the list the place is the phone", async () => {
     const p = await phoneKit();
     const { run } = await startedRun(p.t);

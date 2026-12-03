@@ -377,6 +377,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
     if (parts.length === 3 && read && action === "logs") return { permission: "read", workId: service.workId };
     if ((parts.length === 3 && action === "proxy") || (parts.length === 3 && action === "stop" && method === "POST") || (parts.length === 2 && method === "DELETE")) return { permission: "terminal", workId: service.workId };
   }
+  if (parts[0] === "attention" && parts[1] === "projects" && parts[3] === "snooze" && parts.length === 4 && method === "POST") return { permission: "send", workId: parts[2]! };
   if (parts[0] === "attention" && parts[1]) {
     const target = manager.notifications.target(parts[1]);
     if ((read && action === "target") || (method === "POST" && action === "read")) return { permission: "read", workId: target.workId };

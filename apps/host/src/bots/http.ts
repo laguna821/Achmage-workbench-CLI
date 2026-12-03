@@ -173,6 +173,10 @@ async function handleTeams(provisions: ProvisionService, req: IncomingMessage, r
   if (parts.length === 1 && method === "GET") return (sendJson(res, 200, provisions.teams(url.searchParams.get("workId") || null)), true);
   if (!id) return false;
   if (parts.length === 2 && method === "GET") return (sendJson(res, 200, provisions.team(id)), true);
+  if (parts.length === 3 && parts[2] === "readiness" && method === "GET") {
+    if (req.headers["x-workbench-device"] !== undefined) throw new HttpError(403, "pc_only", "팀원 도구 연결은 PC에서 확인할 수 있습니다.");
+    return (sendJson(res, 200, await provisions.memberReadiness(id)), true);
+  }
   if (parts.length === 3 && parts[2] === "access" && method === "POST") {
     const body = await readJson(req);
     if (typeof body.localAccess !== "boolean" || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision)) throw new HttpError(400, "team_access", "팀 접근 방식과 확인한 판이 필요합니다.");

@@ -53,6 +53,7 @@ export type OfferDeps = {
   provisions: ProvisionService;
   runs: RunService | null;
   cases: () => CaseService | null;
+  quietUntil?: (workId: string | null) => number | null;
   sessions: () => ReadonlyMap<string, Session>;
   works: () => ReadonlyMap<string, Work>;
   expert: (id: string) => Expert | null;
@@ -141,6 +142,9 @@ export class OfferService implements ChannelExtension {
   async tick() {
     const ids = new Set([...this.offers.proposals(), ...this.deps.store.list(null).filter((record) => record.caseId && (OPEN.has(record.state) || MADE.has(record.state))).map((record) => record.id)]);
     for (const id of ids) await this.evaluate(id);
+    for (const entry of this.deps.cases()?.open() ?? []) {
+      if (entry.state === "offered" && entry.notice && this.deps.getMeta("offer:quiet-case:" + entry.id) === String(entry.notice.at)) await this.evaluateCase(entry.id);
+    }
   }
 
   // ── the setting (설정: 전문가의 제안을 메신저로 받기, default on) ─────────────────────────────────
@@ -252,6 +256,7 @@ export class OfferService implements ChannelExtension {
     // A no-team answer (unit 51d) has no roles or steps and goes too: it is taken with 「이대로 받기」 (STEP 2e).
     const noTeam = this.deps.service.isNoTeamAnswer(proposalId, hash);
     if (!noTeam && (!current.revision.roles.length || !current.revision.steps.length)) return;
+    if (!proceed && this.deps.quietUntil?.(record.workId ?? current.revision.targetWorkId ?? null)) return;
     if (!proceed && current.revision.openQuestions.some((question) => !question.answer)) return;
     // (rule 14) Said first by the system: only when the number admits it (the same proposal answers the same).
     if (!proceed && this.attention && this.bindings().length && !this.attention.admit("offer", this.now(), `offer:${proposalId}`)) return;
@@ -395,6 +400,11 @@ export class OfferService implements ChannelExtension {
       return;
     }
     const noticeAt = entry.notice.at;
+    if (this.deps.quietUntil?.(entry.workId)) {
+      this.deps.setMeta("offer:quiet-case:" + caseId, String(noticeAt));
+      return;
+    }
+    if (this.deps.getMeta("offer:quiet-case:" + caseId)) this.deps.setMeta("offer:quiet-case:" + caseId, "");
     for (const row of rows) if (LIVE.has(row.state) && row.noticeAt !== noticeAt) await this.retire(row, "replaced", "이 사안의 새 알림을 아래에 보냈습니다.");
     if (!this.setting().messenger || rows.some((row) => row.noticeAt === noticeAt)) return;
     // (rule 14) A case's notice is said first: over the number it stays the PC's notice only (0.5.7's hourly cap stays under it).

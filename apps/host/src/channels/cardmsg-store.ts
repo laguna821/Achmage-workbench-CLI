@@ -13,6 +13,7 @@ import type { MessagePlace } from "./core.ts";
 
 export type RunOrigin = { bindingId: string; workId: string; runId: string; to: MessagePlace; receipt: string };
 
+export type Pending = { cardId: string; revision: string; until: number; chatId: string; thread: string | null; messageId: string; promptId?: string; choiceId: string };
 type Row = Record<string, unknown>;
 
 export type CardMessageRow = {
@@ -33,6 +34,11 @@ export class MobileStore {
   constructor(db: DatabaseSync) {
     this.db = db;
     db.exec(`
+      CREATE TABLE IF NOT EXISTS mobile_pending_replies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, binding_id TEXT NOT NULL, card_id TEXT NOT NULL, revision TEXT NOT NULL,
+        choice_id TEXT NOT NULL, chat_id TEXT NOT NULL, until_ms INTEGER NOT NULL, payload TEXT NOT NULL,
+        UNIQUE(binding_id,card_id,revision,choice_id)
+      );
       CREATE TABLE IF NOT EXISTS mobile_card_messages (
         binding_id TEXT NOT NULL, card_id TEXT NOT NULL, revision TEXT NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL,
         thread TEXT, place_key TEXT NOT NULL, state TEXT NOT NULL, line TEXT, at INTEGER NOT NULL, card TEXT NOT NULL DEFAULT '{}',
@@ -62,7 +68,33 @@ export class MobileStore {
         binding_id TEXT NOT NULL, part INTEGER NOT NULL, message_id TEXT NOT NULL, text TEXT NOT NULL, chat_id TEXT NOT NULL, at INTEGER NOT NULL,
         PRIMARY KEY (binding_id, part)
       );
+      CREATE TABLE IF NOT EXISTS mobile_run_progress (
+        binding_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread TEXT NOT NULL,
+        message_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(binding_id, run_id, chat_id, thread)
+      );
     `);
+  }
+
+  awaitReply(bindingId: string, pending: Pending) {
+    this.db.prepare(`INSERT INTO mobile_pending_replies(binding_id,card_id,revision,choice_id,chat_id,until_ms,payload)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(binding_id,card_id,revision,choice_id) DO UPDATE SET
+      chat_id=excluded.chat_id,until_ms=excluded.until_ms,payload=excluded.payload`).run(bindingId, pending.cardId,
+      pending.revision, pending.choiceId, pending.chatId, pending.until, JSON.stringify(pending));
+  }
+
+  attachReplyPrompt(bindingId: string, cardId: string, revision: string, choiceId: string, promptId: string) {
+    this.db.prepare("UPDATE mobile_pending_replies SET payload=json_set(payload,'$.promptId',?) WHERE binding_id=? AND card_id=? AND revision=? AND choice_id=?")
+      .run(promptId, bindingId, cardId, revision, choiceId);
+  }
+
+  pendingReplies(bindingId: string, chatId: string, now: number): (Pending & { id: number })[] {
+    this.db.prepare("DELETE FROM mobile_pending_replies WHERE until_ms <= ?").run(now);
+    return this.db.prepare("SELECT id,payload FROM mobile_pending_replies WHERE binding_id=? AND chat_id=? ORDER BY id")
+      .all(bindingId, chatId).map(row => ({ ...JSON.parse(String(row.payload)) as Pending, id: Number(row.id) }));
+  }
+
+  takeReply(bindingId: string, id: number) {
+    return this.db.prepare("DELETE FROM mobile_pending_replies WHERE binding_id=? AND id=?").run(bindingId,id).changes > 0;
   }
 
   keepToolsSheet(bindingId: string, chatId: string, messageId: string, thread: string | null, sheet: import("@workbench/contracts").ToolsSheet) {
@@ -92,6 +124,15 @@ export class MobileStore {
 
   originOfRun(runId: string): RunOrigin | null {
     return this.origin(this.db.prepare("SELECT * FROM mobile_run_requests WHERE run_id = ?").get(runId));
+  }
+
+  progress(bindingId: string, runId: string, chatId: string, thread: string) {
+    return this.db.prepare("SELECT message_id, text FROM mobile_run_progress WHERE binding_id=? AND run_id=? AND chat_id=? AND thread=?")
+      .get(bindingId, runId, chatId, thread) as { message_id: string; text: string } | undefined;
+  }
+
+  saveProgress(bindingId: string, runId: string, chatId: string, thread: string, messageId: string, text: string) {
+    this.db.prepare("INSERT OR REPLACE INTO mobile_run_progress VALUES(?,?,?,?,?,?)").run(bindingId, runId, chatId, thread, messageId, text);
   }
 
   /** A Telegram reply may refer to the person's own line. In a shared topic, prefer its exact parent. */
@@ -155,8 +196,8 @@ export class MobileStore {
   }
 
   /** The card message a message id is (the reply chain and the Slack thread find their card / place by it). */
-  byMessage(bindingId: string, messageId: string): CardMessageRow | null {
-    const row = this.db.prepare("SELECT * FROM mobile_card_messages WHERE binding_id = ? AND message_id = ? ORDER BY at DESC LIMIT 1").get(bindingId, messageId) as Row | undefined;
+  byMessage(bindingId: string, messageId: string, chatId: string): CardMessageRow | null {
+    const row = this.db.prepare("SELECT * FROM mobile_card_messages WHERE binding_id = ? AND message_id = ? AND chat_id = ? ORDER BY at DESC LIMIT 1").get(bindingId, messageId, chatId) as Row | undefined;
     return row ? this.card(row) : null;
   }
 

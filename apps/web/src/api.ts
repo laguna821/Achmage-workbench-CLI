@@ -223,6 +223,7 @@ export class Api {
   attention = () => this.request<AttentionList>("GET", "/api/attention");
   readAttention = (id: string) => this.request<AttentionEvent>("POST", `/api/attention/${encodeURIComponent(id)}/read`, {});
   /** 모두 읽음: one call; open approvals/questions stay unread (a device is answered for its own projects). */
+  snoozeProjectAttention = (workId: string | null) => this.request<{ until: number }>("POST", workId === null ? "/api/attention/snooze-all" : `/api/attention/projects/${encodeURIComponent(workId)}/snooze`, {});
   readAllAttention = () => this.request<AttentionReadAll>("POST", "/api/attention/read-all", {});
   attentionTarget = (id: string) => this.request<AttentionTarget>("GET", `/api/attention/${encodeURIComponent(id)}/target`);
   attentionPresence = (presence: AttentionPresence, keepalive = false) => this.request<{ ok: true }>("POST", "/api/attention/presence", presence, { keepalive });

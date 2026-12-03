@@ -58,7 +58,7 @@ export class Notifications {
     if (!kind || !before || !["queued", "running", "waiting_input"].includes(before)) return;
     const id = createHash("sha256").update(JSON.stringify([this.hooks.hostId, runId, kind])).digest("hex");
     if (this.records.has(id)) return;
-    const now = this.now(), seen = this.visible(session.id), enabled = this.hooks.enabled() && !session.muted;
+    const now = this.now(), seen = this.visible(session.id), enabled = this.hooks.enabled() && !this.snoozedUntil(session.workId) && !session.muted;
     const request = this.hooks.items(session.id).findLast(item => item.kind === "user" && (item.id === task.parentRequestId || item.id === "user:" + task.parentRequestId));
     const row: AttentionEvent = { id, kind, workId: session.workId, itemId: task.sourceItemId ?? request?.id ?? "native:" + native.childId,
       createdAt: now, readAt: seen ? now : null, resolvedAt: now,
@@ -73,7 +73,18 @@ export class Notifications {
   subscribeDelivery(listener: (row: AttentionEvent, payload: AttentionPayload) => void) { this.deliveries.add(listener); return () => { this.deliveries.delete(listener); }; }
   deliverable(id: string) {
     const row = this.require(id), session = this.hooks.session(row.taskRef.sessionId)!;
-    return row.readAt === null && this.hooks.enabled() && !session.muted && !this.visible(session.id) && (row.kind !== "input_needed" || row.resolvedAt === null);
+    return row.readAt === null && this.hooks.enabled() && !this.snoozedUntil(session.workId) && !session.muted && !this.visible(session.id) && (row.kind !== "input_needed" || row.resolvedAt === null);
+  }
+  snoozedUntil(workId: string | null) {
+    const until = Math.max(Number(this.store.getMeta("attention:quiet-all")), workId ? Number(this.store.getMeta("attention:quiet:" + workId)) : 0);
+    return until > this.now() ? until : null;
+  }
+  snoozeTomorrow(workId: string | null) {
+    const until = new Date(this.now());
+    until.setHours(24, 0, 0, 0);
+    this.store.setMeta(workId === null ? "attention:quiet-all" : "attention:quiet:" + workId, String(until.getTime()));
+    this.bus.publish({ type: "attention.changed" });
+    return { until: until.getTime() };
   }
   private persist(emit = true) {
     if (this.records.size > MAX_RECORDS) {
@@ -94,7 +105,8 @@ export class Notifications {
   }
   list(): AttentionList {
     const events = [...this.records.values()].filter(row => this.accessible(row)).sort((a, b) => b.createdAt - a.createdAt);
-    return { events, unread: events.filter(row => row.readAt === null).length };
+    const quiet = new Map([...new Set(events.map(row => row.workId))].map(id => [id, this.snoozedUntil(id)]));
+    return { events: events.map(row => ({ ...row, snoozedUntil: quiet.get(row.workId) ?? null })), unread: events.filter(row => row.readAt === null).length };
   }
   private require(id: string) {
     const row = this.records.get(id);
@@ -156,7 +168,7 @@ export class Notifications {
   claim(id: string, clientId: unknown) {
     if (typeof clientId !== "string" || !/^[\w:.-]{1,96}$/.test(clientId)) throw new HttpError(400, "attention_client", "알림을 받을 화면 ID가 필요합니다.");
     const row = this.require(id), session = this.hooks.session(row.taskRef.sessionId)!;
-    if (row.delivery !== "unavailable" || row.readAt !== null || !this.hooks.enabled() || session.muted || this.visible(session.id)) return { claimed: false, payload: null };
+    if (row.delivery !== "unavailable" || row.readAt !== null || !this.hooks.enabled() || this.snoozedUntil(session.workId) || session.muted || this.visible(session.id)) return { claimed: false, payload: null };
     // Persist before replying. Lost replies are not permission to show the notification twice.
     this.records.set(id, { ...row, delivery: "unknown", deliveryError: "화면에 알림 표시를 요청했습니다." }); this.persist();
     return { claimed: true, payload: this.payload(row) };
@@ -189,7 +201,7 @@ export class Notifications {
     const requestId = item.kind === "turnEnd" && item.requestId ? item.requestId : request?.id.replace(/^user:/, "");
     if (!requestId) return;
     const runId = `${session.id}/${requestId}`, parent = this.store.getMeta(`task-parent:${runId}`), now = this.now();
-    const seen = this.visible(session.id), enabled = this.hooks.enabled() && !session.muted;
+    const seen = this.visible(session.id), enabled = this.hooks.enabled() && !this.snoozedUntil(session.workId) && !session.muted;
     const row: AttentionEvent = { id, kind, workId: session.workId, itemId: item.id, createdAt: now,
       readAt: seen ? now : null, resolvedAt: kind === "input_needed" ? null : now,
       delivery: !enabled || seen ? "suppressed" : this.hooks.deliver ? "pending" : "unavailable", deliveryError: null,

@@ -215,22 +215,83 @@ export class BrowserRegistry {
     if (session.pageAgent) return this.get(session.pageAgent.pageId);
     return [...this.pages.values()].reverse().find(page => page.agentSessionId === sessionId);
   }
+  memberBrowser(sessionId: string): import("@workbench/contracts").MemberToolReadiness["browser"] {
+    if (!this.hooks.session(sessionId).browser) return "off";
+    const page = this.agentPage(sessionId);
+    const cutoff = Date.now() - 15000;
+    if (page?.status === "ready" && page.native && (this.drivers.get(page.driverId) ?? 0) > cutoff) return "connected";
+    return [...this.drivers.values()].some(at => at > cutoff) ? "available" : "desktop_offline";
+  }
+  private availableProjectPages(sessionId: string) {
+    const session = this.hooks.session(sessionId), own = this.agentPage(sessionId);
+    return [...this.pages.values()].filter(page =>
+      page.workId === session.workId && page.workspaceId === session.workspaceId
+      && (page.status === "ready" || page.restedAt !== undefined)
+      && /^https?:\/\//i.test(page.native?.url ?? page.url)
+      && (page === own || (!page.agentSessionId && !page.sessionId && page.profileId === "default" && page.control.owner === "human")));
+  }
+  /** Only advertise the site's origin; a signed link's query and fragment stay inside its tab. */
+  projectTabs(sessionId: string) {
+    return this.availableProjectPages(sessionId).map(page => {
+      const origin = new URL(page.native?.url ?? page.url).origin;
+      const title = page.native?.title || page.title;
+      return { site: origin, title: /^https?:\/\//i.test(title) ? origin : title.replace(/[\r\n]/g, " ").slice(0, 120) };
+    });
+  }
   /** Explicit tab-open creates a real desktop page. Background Lightpanda stays separate. */
-  async openAgentPage(sessionId: string, url: string): Promise<BrowserPage> {
+  async openAgentPage(sessionId: string, url: string, existing = false): Promise<BrowserPage> {
     const session = this.hooks.session(sessionId);
     const driverId = [...this.drivers].sort((a, b) => b[1] - a[1]).find(([, at]) => at > Date.now() - 15000)?.[0];
     if (!driverId || !session.workspaceId) throw fail("browser_driver_missing", "웹 탭을 열려면 데스크톱 앱에 연결해 주세요.");
     let page = this.agentPage(sessionId);
+    if (existing) {
+      const address = webUrl(url);
+      const available = this.availableProjectPages(sessionId);
+      const exact = available.filter(candidate => (candidate.native?.url ?? candidate.url) === address);
+      const site = new URL(address).origin;
+      const candidates = exact.length || address !== site + "/" ? exact : available.filter(candidate => new URL(candidate.native?.url ?? candidate.url).origin === site);
+      if (candidates.length !== 1) throw fail("browser_tab_match", "이 작업공간에서 해당 주소의 연결 가능한 웹 탭 하나를 찾지 못했습니다. 주소와 탭을 확인해 주세요.");
+      const target = candidates[0]!;
+      const expectedAddress = target.native?.url ?? target.url;
+      if (page && page !== target && page.status !== "closed") throw fail("browser_already_connected", "이 대화는 이미 다른 웹 탭을 사용 중입니다.");
+      const previous = target.agentSessionId;
+      if (target !== page) target.agentSessionId = sessionId;
+      try {
+        if (target.restedAt !== undefined) await this.awaken(target);
+        if (target.native?.loading) await this.waitForDocument(target);
+        if (target.native?.url !== expectedAddress) throw fail("browser_tab_changed", "탭 주소가 바뀌었습니다. 현재 주소를 확인해 주세요.");
+        await this.control(target.pageId, sessionId, target.control.generation);
+      } catch (error) {
+        if (target !== page && target.agentSessionId === sessionId) target.agentSessionId = previous;
+        this.save();
+        throw error;
+      }
+      if (page && page !== target) delete page.agentSessionId;
+      this.save();
+      return target;
+    }
     if (page) await this.awaken(page);
+    const previousPage = page;
     if (!page || page.status === "interrupted" || page.status === "closed") {
       page = this.create({ requestId: randomUUID(), driverId, workspaceId: session.workspaceId, profileId: "default", url });
       page.agentSessionId = sessionId; this.save();
     }
-    const until = Date.now() + 12000;
-    while (page.status === "opening" && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
-    this.requireReady(page);
+    await this.waitForDocument(page, page !== previousPage && url !== "about:blank");
     await this.control(page.pageId, sessionId, page.control.generation);
     return page;
+  }
+  async waitForPage(sessionId: string, url: string) {
+    const page = this.agentPage(sessionId);
+    if (!page) throw fail("browser_missing", "프로젝트 미리보기 탭 연결이 끝났습니다.");
+    await this.waitForDocument(page, true, url);
+  }
+  private async waitForDocument(page: BrowserPage, expectWebPage = true, url?: string) {
+    const loading = () => page.status === "opening" || (page.status === "ready"
+      && (!page.native || page.native.loading || (url && page.native.url !== url) || (expectWebPage && page.native.url === "about:blank")));
+    const until = Date.now() + 12000;
+    while (loading() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
+    this.requireReady(page);
+    if (loading()) throw fail("browser_page_loading", "웹 탭에서 문서를 여는 중입니다. 문서가 열린 뒤 다시 확인해 주세요.");
   }
   receipt(id: string) { const receipt = this.readReceipt(id); return receipt ? { status: receipt.status, result: receipt.result } : null; }
   async control(pageId: string, owner: unknown, expectedGeneration: unknown): Promise<BrowserPage> {
@@ -275,10 +336,18 @@ export class BrowserRegistry {
       if (args.length > 2 || args.some(value => !/^\d+$/.test(value))) throw fail("browser_read", "read [offset] [limit] 형식으로 사용하세요. limit은 1~24000입니다.");
       action = pageAction({ kind: "read", offset: Number(args[0] ?? 0), limit: Number(args[1] ?? 12000) });
     }
+    else if (command === "project-capture") {
+      if (!page.native?.capabilities.includes("project_capture")) throw fail("preview_capture_unavailable", "연결된 데스크톱이 프로젝트 화면 캡처를 지원하지 않습니다. 같은 버전으로 업데이트한 뒤 다시 연결해 주세요.");
+      const width = Number(args[1]), height = Number(args[2]);
+      if (args[0] !== page.native?.url || !Number.isInteger(width) || !Number.isInteger(height)
+        || width < 160 || height < 160 || width > 2560 || height > 2560 || width * height > 2_100_000) throw fail("preview_size", "현재 프로젝트 미리보기와 화면 크기를 확인하세요. 최대 210만 화소입니다.");
+      action = { kind: "capture-preview", url: args[0]!, width, height };
+    }
     else if (command === "open" || command === "goto") action = pageAction({ kind: "navigate", url: args[0] });
     else if (["go-back", "go-forward", "reload", "close"].includes(command)) action = { kind: command === "go-back" ? "back" : command === "go-forward" ? "forward" : command as "reload" | "close" };
     else if (command === "click") action = pageAction({ kind: "click", ref: args[0] });
     else if (command === "fill" || command === "select") action = pageAction({ kind: command, ref: args[0], value: args.slice(1).join(" ") });
+    else if (command === "press" && args.length === 1 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(args[0]!)) action = { kind: "press-page", key: args[0]! };
     else if (command === "press") action = pageAction({ kind: "press", ref: args[0], key: args[1] });
     else if (command === "scroll") action = pageAction({ kind: "scroll", x: Number(args[0] ?? 0), y: Number(args[1] ?? 0) });
     else throw fail("browser_command_unsupported", `공유 웹 탭은 ${command} 명령을 지원하지 않습니다. playwright-cli --help에서 지원 명령을 확인하세요.`);
@@ -355,7 +424,9 @@ export class BrowserRegistry {
     return { driverId: input.driverId, jobs, ...this.list() } as BrowserDriverReply;
   }
   private finish(receipt: Receipt, result: BrowserJobResult, status: Receipt["status"]) {
-    receipt.status = status; receipt.result = result;
+    receipt.status = status;
+    // Deliver image bytes once to the waiting session. A replay must never revive an old screen.
+    receipt.result = result.screenshot ? { id: result.id, pageId: result.pageId, error: "이 캡처는 이미 전달했습니다. 현재 화면을 새로 찍어 주세요." } : result;
     // Page text is transient: durable receipts keep only identity/result status, not private DOM copies.
     this.persistReceipt(receipt);
     const waiter = this.waiters.get(receipt.job.id);

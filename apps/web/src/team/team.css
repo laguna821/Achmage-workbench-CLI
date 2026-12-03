@@ -124,3 +124,7 @@
 
 /* 0.5.8 51f: a question with an earlier answer — confirmed in one press */
 .team-question-earlier { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-sm); margin: 0; color: var(--text-soft); font: 400 var(--text-sm)/var(--leading-body) var(--font-ui); }
+
+.team-tools { margin-block: .5rem; font-size: var(--text-sm, .875rem); overflow-wrap: anywhere; }
+.team-tools summary { cursor: pointer; }
+.team-tools section { margin-block: .65rem; }

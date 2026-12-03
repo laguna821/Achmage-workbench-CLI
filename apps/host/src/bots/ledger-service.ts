@@ -33,7 +33,7 @@ export type LedgerServiceOptions = {
   store: LedgerStore;
   bots: BotStore;
   cards: CardStore;
-  grants: Pick<GrantStore, "auditRows">;
+  grants: Pick<GrantStore, "auditRows"> & Partial<Pick<GrantStore, "permissionLoops">>;
   team: (id: string) => Team | null;
   works: () => ReadonlyMap<string, Work>;
   notes: LedgerNotes;
@@ -193,11 +193,16 @@ export class LedgerService {
     }
     const received = team?.proposalId && this.options.store.receivedTeam(team.proposalId);
     const localCreator = team?.proposalId && this.options.bots.record(team.proposalId)?.creatorSessionId;
-    return personLedger({
+    const ledger = personLedger({
       run, journal, profileRole: received ? "recipient" : localCreator ? "creator" : null, revision: initial?.revision ?? this.revisionOf(run),
       approval: countSetup && initial ? this.approvalOf({ proposalId: initial.id }) : null, countSetup,
       todayAskedHere: this.todayAskedHere(run), allowed: this.allowedOf(run, team), system, extra, outside: this.outsideOf(run),
     });
+    const loops = this.options.grants.permissionLoops?.(run.id).flatMap(({ stepId, ...facts }) => {
+      const step = run.steps.find(step => step.id === stepId);
+      return step ? [{ stepSeq: step.seq, ...facts }] : [];
+    });
+    return { ...ledger, permissionLoops: loops?.length ? loops : null };
   }
 
   // ── what the routes answer ─────────────────────────────────────────────────────────────────────

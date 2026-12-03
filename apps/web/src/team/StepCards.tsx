@@ -3,6 +3,7 @@ import type { CardPassage, PersonCard, Session } from "@workbench/contracts";
 import type { Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { CardView, DecidedLine, PassageRow } from "../cards/PersonCard.tsx";
+import { DecisionHistory } from "../components/DecisionHistory.tsx";
 import { cardsVersion, useCards, useOpenWhenKnown, useSettled } from "../cards/use-cards.ts";
 import { botsVersion, useWorkTeam } from "./use-team.ts";
 import { RunHands } from "./StepHands.tsx";
@@ -31,13 +32,15 @@ export function RunCards({ api, state, runId, steps, onOpenSession, onOpenCreato
   const cards = useMemo(() => (data?.cards ?? []).filter((card) => ours(card.subject)), [data, runId, steps]);
   // The run's 멈춤 is shown in every place of the run (a member's conversation too).
   const passages = useMemo(() => (data?.passages ?? []).filter((passage: CardPassage) => (passage.kind === "paused" ? withPause && passage.subject.runId === runId : ours(passage.subject))), [data, runId, steps, withPause]);
-  const settled = useSettled(data, cards, (card) => keep && ours(card.subject));
+  const settled = useSettled(data, cards, (card) => keep && ours(card.subject)).filter(({ card }) => ours(card.subject));
   const openCreator = useOpenWhenKnown(state, onOpenCreator);
   if (!cards.length && !passages.length && !settled.length) return null;
   const memberSession = (member: string | null | undefined, workId: string | null) => Object.values(state.sessions).find((session) => session.workId === workId && session.teamMember && session.purpose === member && !session.archivedAt) ?? null;
   return (
     <div className="run-cards" data-run-cards={runId}>
-      {settled.map(({ card, decision }) => <DecidedLine key={`settled:${card.id}`} card={card} decision={decision} />)}
+      {settled.length > 0 && <DecisionHistory key={runId} count={settled.length}>
+        {settled.map(({ card, decision }) => <DecidedLine key={card.id} card={card} decision={decision} />)}
+      </DecisionHistory>}
       {cards.map((card, index) => <CardView key={`${card.id}@${card.revision}`} api={api} card={card} first={index === 0} onReload={reload} onCreator={onOpenCreator ? openCreator : undefined} />)}
       {passages.length ? (
         <ul className="passage-rows" aria-label="저절로 가는 것">
@@ -57,5 +60,5 @@ export function MemberCards({ api, state, session, onOpenDocument }: { api: Api;
   const run = data?.run?.run;
   const steps = useMemo(() => new Set((run?.steps ?? []).filter((step) => step.sessionId === session.id || step.memberId === session.teamMember?.memberId).map((step) => step.id)), [run, session.id, session.teamMember?.memberId]);
   if (!session.teamMember || !run) return null;
-  return <div className="team-member-cards"><RunCards api={api} state={state} runId={run.id} steps={steps} keep />{data?.run && onOpenDocument ? <RunHands api={api} view={data.run} steps={steps} onOpenDocument={onOpenDocument} onActed={reload} /> : null}</div>;
+  return <div className="team-member-cards"><RunCards key={session.id} api={api} state={state} runId={run.id} steps={steps} keep />{data?.run && onOpenDocument ? <RunHands api={api} view={data.run} steps={steps} onOpenDocument={onOpenDocument} onActed={reload} /> : null}</div>;
 }

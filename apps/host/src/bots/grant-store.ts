@@ -33,8 +33,18 @@ export class GrantStore {
       CREATE INDEX IF NOT EXISTS grant_sessions_grant ON grant_sessions(grant_id);
       CREATE TABLE IF NOT EXISTS policy_unattended (request_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS grant_holds (session_id TEXT NOT NULL, request_id TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (session_id, request_id));
+      CREATE TABLE IF NOT EXISTS grant_once (session_id TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (session_id, action));
       CREATE TABLE IF NOT EXISTS grant_usage (grant_id TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS grant_readonly (session_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS permission_loop_events (
+        id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, step_id TEXT NOT NULL, operation TEXT NOT NULL,
+        event TEXT NOT NULL, at INTEGER NOT NULL, executed_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS permission_loop_retry (
+        run_id TEXT NOT NULL, step_id TEXT NOT NULL, operation TEXT NOT NULL, request_id TEXT NOT NULL,
+        PRIMARY KEY(run_id, step_id)
+      );
+      CREATE INDEX IF NOT EXISTS permission_loop_run ON permission_loop_events(run_id, step_id, operation, id);
       CREATE TABLE IF NOT EXISTS policy_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, session_id TEXT NOT NULL, request_id TEXT, actor TEXT, request TEXT NOT NULL,
         decision TEXT NOT NULL, rule TEXT, grant_id TEXT, grant_revision INTEGER
@@ -165,6 +175,15 @@ export class GrantStore {
     return Math.max(0, rows.length - keep);
   }
 
+  rememberOnce(sessionId: string, action: string, at: number) {
+    this.db.prepare("INSERT OR REPLACE INTO grant_once (session_id, action, at) VALUES (?, ?, ?)").run(sessionId, action, at);
+    this.db.prepare("DELETE FROM grant_once WHERE session_id=? AND rowid NOT IN (SELECT rowid FROM grant_once WHERE session_id=? ORDER BY at DESC, rowid DESC LIMIT 100)").run(sessionId, sessionId);
+  }
+
+  takeOnce(sessionId: string, action: string): boolean {
+    return Number(this.db.prepare("DELETE FROM grant_once WHERE session_id=? AND action=?").run(sessionId, action).changes) === 1;
+  }
+
   // ── one request under the read-only rules (the workflow's 원본 확인 턴) ──
 
   setReadOnly(sessionId: string, requestId: string, at: number) {
@@ -192,6 +211,44 @@ export class GrantStore {
   }
 
   // ── the record ──
+
+  permissionEvent(runId: string, stepId: string, operation: string, event: "approved" | "retry_refused", at: number): number {
+    const row = this.db.prepare("INSERT INTO permission_loop_events(run_id,step_id,operation,event,at) VALUES (?,?,?,?,?)").run(runId, stepId, operation, event, at);
+    return Number(row.lastInsertRowid);
+  }
+
+  expectPermissionRetry(runId: string, stepId: string, operation: string, requestId: string) {
+    this.db.prepare("INSERT OR REPLACE INTO permission_loop_retry(run_id,step_id,operation,request_id) VALUES (?,?,?,?)").run(runId, stepId, operation, requestId);
+  }
+
+  finishPermissionRetry(runId: string, stepId: string, operation: string, requestId: string, refused: boolean, at: number) {
+    const args = [runId, stepId, operation, requestId] as const;
+    if (!this.db.prepare("SELECT 1 FROM permission_loop_retry WHERE run_id=? AND step_id=? AND operation=? AND request_id=?").get(...args)) return;
+    this.transaction(() => {
+      const matched = this.db.prepare("DELETE FROM permission_loop_retry WHERE run_id=? AND step_id=? AND operation=? AND request_id=?").run(...args);
+      if (matched.changes && refused) this.permissionEvent(runId, stepId, operation, "retry_refused", at);
+    });
+  }
+
+  latestApproval(runId: string, stepId: string, operation: string): number | null {
+    const row = this.db.prepare("SELECT id FROM permission_loop_events WHERE run_id=? AND step_id=? AND operation=? AND event='approved' ORDER BY id DESC LIMIT 1").get(runId, stepId, operation);
+    return row ? Number(row.id) : null;
+  }
+
+  observedExecution(id: number, at: number) {
+    this.db.prepare("UPDATE permission_loop_events SET executed_at=? WHERE id=? AND executed_at IS NULL AND event='approved' AND at<=?").run(at, id, at);
+  }
+
+  permissionLoops(runId: string) {
+    // Only counts and durations leave this query. The operation digest stays in the local store.
+    return this.db.prepare(`SELECT step_id, COUNT(CASE WHEN event='approved' THEN 1 END) AS approvals,
+      COUNT(CASE WHEN event='retry_refused' THEN 1 END) AS refused,
+      (SELECT b.executed_at-b.at FROM permission_loop_events b WHERE b.run_id=a.run_id AND b.step_id=a.step_id
+       AND b.operation=a.operation AND b.event='approved' ORDER BY b.id DESC LIMIT 1) AS elapsed
+      FROM permission_loop_events a WHERE run_id=? GROUP BY step_id, operation ORDER BY MIN(id)`).all(runId)
+      .map(row => ({ stepId: String(row.step_id), approvals: Number(row.approvals), repeatedApprovals: Math.max(0, Number(row.approvals) - 1),
+        refusedRetries: Number(row.refused), executionDelayMs: row.elapsed == null ? null : Number(row.elapsed) }));
+  }
 
   audit(row: { at: number; sessionId: string; requestId: string | null; actor: RequestActor | null; request: PermissionRequest; decision: PolicyDecision; rule?: string; grantId?: string }): number {
     const { decision } = row;

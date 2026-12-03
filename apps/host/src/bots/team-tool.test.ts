@@ -53,6 +53,14 @@ async function setup() {
 }
 
 describe("workbench-team transport", () => {
+  it("records an explicit tool wait from the member CLI", async () => {
+    const { t, tool, hooks, member, run } = await setup();
+    const env = hooks.sessionEnv(t.manager.view.sessions.get(member("자료 점검"))!);
+    expect((await cli(tool.bin, ["wait", "--tool", "--for", "슬라이드 열기", "--key", "external"], env)).code).toBe(1);
+    expect((await cli(tool.bin, ["wait", "--tool", "--for", "슬라이드 열기"], env)).code).toBe(0);
+    expect(t.runs.view(run.id).run.state).toBe("waiting_tool");
+  });
+
   it("a member's conversation reads its status and hands in done through the command line; the turn's end makes it count", async () => {
     const { t, tool, hooks, member, run, cwd } = await setup();
     const worker = t.manager.view.sessions.get(member("자료 점검"))!;

@@ -29,6 +29,7 @@ pub struct SharedBrowser {
     pages: Arc<Mutex<HashMap<String, Page>>>,
     receipts: Mutex<HashMap<String, Value>>,
     running: Mutex<HashSet<String>>,
+    capturing: Mutex<HashSet<String>>,
     queues: Mutex<HashMap<String, Arc<tauri::async_runtime::Mutex<()>>>>,
     permission_store: Mutex<Option<Arc<platform::permissions::Store>>>,
 }
@@ -94,7 +95,7 @@ async fn create(app: &tauri::AppHandle, caller: &Webview, command: &Value) -> Re
     let control: Control = serde_json::from_value(command["control"].clone()).map_err(|_| "제어권 정보가 올바르지 않습니다.")?;
     let pages = app.state::<SharedBrowser>().pages.clone();
     if pages.lock().unwrap().len() >= 64 { return Err("열린 웹 탭을 닫은 뒤 다시 열어 주세요.".into()); }
-    let mut capabilities: Vec<String> = ["observe", "navigate", "dom_actions", "downloads", "permission_prompt"].iter().map(|s| s.to_string()).collect();
+    let mut capabilities: Vec<String> = ["observe", "navigate", "dom_actions", "downloads", "permission_prompt", "project_capture"].iter().map(|s| s.to_string()).collect();
     #[cfg(not(target_os = "macos"))]
     capabilities.push("persistent_profile".into());
     #[cfg(target_os = "linux")]
@@ -209,7 +210,10 @@ async fn execute(app: &tauri::AppHandle, job: &Value) -> Result<Value, String> {
         result
     } };
     state.running.lock().unwrap().remove(id);
-    state.receipts.lock().unwrap().insert(id.to_string(), result.clone());
+    let receipt = if result.get("screenshot").is_some() {
+        json!({"id":id,"pageId":page_id,"error":"이미 전달한 화면입니다. 현재 화면을 새로 찍어 주세요."})
+    } else { result.clone() };
+    state.receipts.lock().unwrap().insert(id.to_string(), receipt);
     Ok(result)
 }
 async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, String> {
@@ -228,6 +232,78 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
     let expected = &job["expected"];
     if !expected.is_null() && (expected["target"]["pageId"] != page_id || expected["target"]["profileId"] != page.profile_id || expected["target"]["navigationRevision"].as_u64() != Some(page.navigation_revision)) { return Err("STALE_DOCUMENT".into()); }
     let run = format!("api.run({}, {}, {})", action, json!(control), expected.get("documentNonce").unwrap_or(&Value::Null));
+    if kind == "capture-preview" {
+        use base64::Engine;
+        let url = field(action, "url")?;
+        let width = action["width"].as_u64().filter(|n| (160..=2560).contains(n)).ok_or("미리보기 너비를 확인해 주세요.")?;
+        let height = action["height"].as_u64().filter(|n| (160..=2560).contains(n)).ok_or("미리보기 높이를 확인해 주세요.")?;
+        let target = allowed_url(app, url)?;
+        if width * height > 2_100_000 || target.host_str() != Some("127.0.0.1") || !target.path().starts_with("/preview/") {
+            return Err("프로젝트 미리보기 주소와 화면 크기를 확인해 주세요.".into());
+        }
+        let check = || -> Result<(), String> {
+            let current = current(app, page_id)?;
+            if current.control != control || current.navigation_revision != page.navigation_revision || current.loading
+                || current.url != url || view.url().map_err(|e| e.to_string())?.as_str() != url {
+                return Err("프로젝트 미리보기의 페이지 또는 제어권이 바뀌었습니다. 현재 페이지를 확인하세요.".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let state = app.state::<SharedBrowser>();
+        let scale = view.window().scale_factor().map_err(|e| e.to_string())?;
+        let pos = view.position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+        let size = view.size().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+        state.capturing.lock().unwrap().insert(page_id.to_owned());
+        let detached = cfg!(target_os = "linux") && !page.visible;
+        let capture: Result<Vec<u8>, String> = async {
+            #[cfg(target_os = "linux")]
+            if detached { platform::capture_surface(&view, page_id, Some((width as i32, height as i32))).await?; }
+            let (x, y) = if page.visible { (pos.x, pos.y) } else { (-4096.0, 0.0) };
+            if !detached {
+                platform::set_bounds(&view, x, y, width as f64, height as f64)?;
+                view.show().map_err(|e| e.to_string())?;
+                platform::set_bounds(&view, x, y, width as f64, height as f64)?;
+            }
+            let expression = api_expression(&run);
+            let mut measured = Value::Null;
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                let metrics = evaluate(view.clone(), expression.clone()).await?;
+                if let Some(error) = metrics["error"].as_str() { return Err(error.into()); }
+                if metrics["width"] != width || metrics["height"] != height || metrics["ready"] != true {
+                    measured = json!([metrics["width"], metrics["height"], metrics["ready"]]);
+                    if !detached && (metrics["width"] != width || metrics["height"] != height) {
+                        // A queued GTK allocation from the previously shown pane can arrive
+                        // after the first resize. Re-assert until the document observes it.
+                        platform::set_bounds(&view, x, y, width as f64, height as f64)?;
+                    }
+                    continue;
+                }
+                check()?;
+                let png = crate::webview_capture::capture_viewport(&view, width, height,
+                    metrics["scrollX"].as_f64().unwrap_or(0.0), metrics["scrollY"].as_f64().unwrap_or(0.0)).await?;
+                if png.len() > 6 * 1024 * 1024 { return Err("화면이 너무 큽니다. 작은 너비와 높이로 다시 찍어 주세요.".into()); }
+                let after = evaluate(view.clone(), expression.clone()).await?;
+                if let Some(error) = after["error"].as_str() { return Err(error.into()); }
+                if after["documentNonce"] != metrics["documentNonce"] { return Err("캡처 중 문서가 바뀌었습니다.".into()); }
+                if after["width"] != width || after["height"] != height { continue; }
+                check()?;
+                return Ok(png);
+            }
+            Err(format!("프로젝트 화면이 {width}×{height}로 그려지지 않았습니다. 현재 화면 [너비, 높이, 준비] {measured}"))
+        }.await;
+        #[cfg(target_os = "linux")]
+        let reattached = if detached { platform::capture_surface(&view, page_id, None).await } else { Ok(()) };
+        #[cfg(not(target_os = "linux"))]
+        let reattached: Result<(), String> = Ok(());
+        if !page.visible { let _ = view.hide(); }
+        let restored = reattached.and_then(|()| platform::set_bounds(&view, pos.x, pos.y, size.width.max(1.0), size.height.max(1.0)));
+        state.capturing.lock().unwrap().remove(page_id);
+        restored?;
+        let png = capture?;
+        return Ok(json!({"id":id,"pageId":page_id,"screenshot":{"png":base64::engine::general_purpose::STANDARD.encode(png)}}));
+    }
     let expression = if kind == "navigate" {
         let target = allowed_url(app, field(action, "url")?)?;
         api_expression(&format!("(()=>{{const result={run};if(!result.error)location.assign({});return result;}})()", json!(target.as_str())))
@@ -250,7 +326,7 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
             if let Some(error) = checked["error"].as_str() { return Err(error.into()); }
         }
         "close" => { platform::detach(&view, page_id)?; view.close().map_err(|e| e.to_string())?; app.state::<SharedBrowser>().pages.lock().unwrap().remove(page_id); return Ok(json!({"id":id,"pageId":page_id})); }
-        "snapshot" | "read" | "control" | "click" | "fill" | "select" | "press" | "scroll" => (),
+        "snapshot" | "read" | "control" | "click" | "fill" | "select" | "press" | "press-page" | "scroll" => (),
         _ => return Err("지원하지 않는 웹 동작입니다.".into()),
     }
     let fresh = current(app, page_id)?;
@@ -355,6 +431,7 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
             let placements = command["pages"].as_array().ok_or("웹 페이지 위치가 올바르지 않습니다.")?;
             let pages: Vec<Page> = app.state::<SharedBrowser>().pages.lock().unwrap().values().cloned().collect();
             for page in pages {
+                if app.state::<SharedBrowser>().capturing.lock().unwrap().contains(&page.page_id) { continue; }
                 let Some(view) = app.get_webview(&label(&page.page_id)) else { continue };
                 let position = placements.iter().find(|p| p["pageId"] == page.page_id && p["visible"] == true);
                 if let Some(position) = position {

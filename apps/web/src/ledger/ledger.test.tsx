@@ -81,7 +81,8 @@ describe("the run card's line", () => {
     expect(within(list as HTMLElement).getByText("3단계 허락 범위 밖 요청 「make deploy」 → 이번만 허용 · 텔레그램에서 정함 · 1분 기다림")).toBeTruthy();
     expect(within(list as HTMLElement).getByText("2단계 사용 한도가 풀려 저절로 이어 감")).toBeTruthy();
     const titles = [...list.querySelectorAll("dt")].map((dt) => dt.textContent);
-    expect(titles).toEqual(["내가 답한 질문 2", "내가 정한 카드 2", "나를 기다린 시간", "묻지 않고 지나간 것 8", "시스템이 먼저 꺼낸 말 0", "밖에서 손으로 한 일"]);
+    expect(titles).toEqual(["내가 답한 질문 2", "내가 정한 카드 2", "나를 기다린 시간", "묻지 않고 지나간 것 8", "시스템이 먼저 꺼낸 말 0", "밖에서 손으로 한 일", "권한 요청 기록"]);
+    expect(screen.getByText("같은 명령에 연결된 권한 기록이 없어 측정할 수 없습니다.")).toBeTruthy();
     expect(api.calls.map((call) => call.path)).toEqual(["/api/bots/runs/r1/ledger"]);
   });
 

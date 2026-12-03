@@ -550,7 +550,10 @@ export class ChannelCore {
         const { rows, tokens } = this.makeButtons(found, message);
         if (tokens.length) this.channels.setButtonMessage(tokens, messageId);
         try {
-          await adapter.edit(this.chatOf(found, message.to), messageId, this.scrubbed({ text: message.text, buttons: rows, ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}) }, adapter));
+          const to = message.to;
+          const room = found.kind === "slack" && to?.chatId && to.chatId !== found.chatId && this.channels.mobile.channelPlace(to.chatId)?.bindingId === found.id;
+          const privateRecipient = room ? found.userId : message.privateRecipient;
+          await adapter.edit(this.chatOf(found, to), messageId, this.scrubbed({ text: message.text, buttons: rows, ...(privateRecipient ? { privateRecipient } : {}), ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}) }, adapter));
           return "ok";
         } catch (error) {
           this.log.note("edit_failed", error);
@@ -2341,6 +2344,7 @@ export class ChannelCore {
       }
       return;
     }
+    if (this.manager.notifications?.snoozedUntil?.(session.workId)) return;
     const asking = new Set(this.channels.owed().filter((row) => row.sessionId === sessionId && row.key.startsWith("final:")).map((row) => row.bindingId));
     // A plan that waits after its turn ended: the chat that asked for it has its 진행 on the plan's answer.
     const askedFor = item.plan && item.id.startsWith("plan:") ? this.channels.outbox(finalKey(sessionId, item.id.slice(5)))?.bindingId : undefined;

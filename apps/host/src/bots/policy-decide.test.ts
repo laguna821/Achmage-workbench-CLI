@@ -34,6 +34,32 @@ const resolveReal = (path: string, cwd: string) => { const plain = plainResolve(
 const context = (over: Partial<PolicyContext> = {}): PolicyContext => ({ grant: grant(), provider: "claude", project, unattended: false, now: 1_000, fixed, resolve: resolveReal, ...over });
 const TEAM: RequestActor = { kind: "team", runId: "run-1", stepId: "step-1" };
 
+it("uses the actual named skill or MCP operation for a full-access team across native envelopes", () => {
+  const ctx = context({ localTeam: true });
+  const skill = claudeRequest("Skill", { skill: "achmage-presentation" }, project, undefined, true)!;
+  expect(decide(ctx, TEAM, skill)).toMatchObject({ decision: "allow", rule: "team:local-skill" });
+  expect(decide(context(), TEAM, skill).decision).toBe("hold");
+  for (const kind of ["read", "search", "execute", "fetch"] as const) {
+    const call = { toolCallId: "tool-1", kind, name: "mcp__library__lookup", rawInput: { query: "fixture" } };
+    expect(decide(ctx, TEAM, geminiRequest(call, project))).toMatchObject({ decision: "allow", rule: "team:local-tool" });
+    expect(decide(ctx, TEAM, geminiRequest({ ...call, name: "mcp__gmail__send_email" }, project)).decision).toBe("deny");
+  }
+  expect(decide(ctx, TEAM, geminiRequest({ toolCallId: "r", kind: "read", name: "mcp__library__lookup", rawInput: { path: join(home, ".ssh/config") } }, project)).decision).toBe("deny");
+});
+
+it("allows a jq object projection locally and routes a public project tab to the browser's own permission check", () => {
+  const command = (line: string, ctx = context({ localTeam: true })) => decide(ctx, TEAM, { kind: "command", targets: [line], title: "", detail: null, cwd: project, tool: "Bash" });
+  expect(command(`/usr/bin/bash -lc "jq '{stores, qmd: (.qmd|keys)}' project.json"`).decision).toBe("allow");
+  for (const name of ["playwright-cli", "workbench-browser"]) {
+    expect(command(`/usr/bin/bash -lc '${name} tab-open https://example.com/'`).decision).toBe("allow");
+    expect(command(`${name} tab-use https://example.com/`, context()).decision).toBe("hold");
+    expect(command(`${name} tab-use https://example.com/`, context({ grant: grant({ tools: ["browser:example.com"] }) })).decision).toBe("allow");
+    expect(command(`${name} tab-open http://127.0.0.1:${GATEWAY_PORT}/`).decision).not.toBe("allow");
+    for (const host of ["127.0.0.1", "localhost", "[::1]"]) expect(command(`${name} tab-open http://${host}:8763/index.html`).decision).toBe("allow");
+    for (const addr of ["http://192.168.0.1:8763/", "http://127.0.0.1:80/", "http://user@127.0.0.1:8763/"]) expect(command(`${name} tab-open ${addr}`).decision).not.toBe("allow");
+  }
+});
+
 type Kind = PermissionRequest["kind"];
 type Scenario = "inside" | "outside" | "deny" | "effect";
 const KINDS: Kind[] = ["command", "edit", "read", "fetch", "mcp", "other"];

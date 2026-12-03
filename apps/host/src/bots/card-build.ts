@@ -126,6 +126,8 @@ export type RunCardContext = {
   heldRequests?: (holdId: string) => PermissionRequest[] | null;
   additionProblem?: (grantId: string, sessionId: string, request: PermissionRequest) => string | null;
   localAccess?: boolean;
+  toolHasHold?: (step: WorkflowStep) => boolean;
+  canRetryHold?: (holdId: string) => boolean;
   /** A document of the project by path (name and revision) for the basis. */
   document?: (path: string) => { name: string; revision: number } | null;
   /** The project's folder (Work.cwd): places inside it are shown relative to it. */
@@ -239,7 +241,7 @@ function personCard(ctx: RunCardContext, step: WorkflowStep): PersonCard | CardP
         ...(!unidentified && { once: `${these}을 이번 한 번만 허용하고 같은 단계를 이어 갑니다. 허락 범위는 바뀌지 않습니다.` }),
         ...(!addProblem && { add: `${several ? "요청마다 그 줄 · 그 경로 · 그 주소" : ADDS[first.kind] ?? ADDS.other}만 허락 범위에 넣고 이어 갑니다. 다음부터는 묻지 않습니다.` }),
         deny: `실행하지 않고 팀원에게 거절을 알립니다. 팀원은 다른 길로 같은 단계를 이어 갑니다.`,
-      }, ctx.localAccess ? [{ id: "retry_local", label: "현재 팀 권한으로 다시 시도", effect: "지금 막힌 단계에서 필요한 작업을 다시 요청하고 선택한 팀 권한으로 판정합니다.", widens: false, outward: false }] : []),
+      }, ctx.localAccess && (ctx.canRetryHold?.(hold.id) ?? true) ? [{ id: "retry_local", label: "현재 팀 권한으로 다시 시도", effect: "현재 팀 권한에 포함된 요청으로 이 단계를 이어 갑니다.", widens: false, outward: false }] : []),
     }, ctx.scrub);
   }
   if (waiting.budget) {
@@ -322,6 +324,10 @@ export function runCards(ctx: RunCardContext): { cards: PersonCard[]; passages: 
     const made = personCard(ctx, step);
     if (made && "choices" in made) cards.push(made);
     else if (made) passages.push(made);
+  } else if (step.state === "waiting_tool" && step.waiting?.kind === "tool") {
+    if (ctx.toolHasHold?.(step)) return { cards, passages };
+    passages.push(passage("waiting_tool", { id: `tool:${step.id}:${step.requestId}:${step.waiting.since}`, subject: subjectOf(ctx, step), since: step.waiting.since,
+      line: one(step.waiting.for, 200), effects: { retry: "기존 결과를 유지하고 같은 단계에서 막힌 작업을 다시 시도합니다." } }, ctx.scrub));
   } else if (step.state === "waiting_external" && step.waiting?.kind === "external" && step.waiting.outward) {
     // 0.5.8 53b: the step waits on a draft — its card is the outward service's (bots/outward-service.ts), never 「회신 옴」.
   } else if (step.state === "waiting_external" && step.waiting?.kind === "external") {

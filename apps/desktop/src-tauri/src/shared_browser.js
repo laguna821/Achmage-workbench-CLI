@@ -55,6 +55,7 @@
     }
     if (!['snapshot', 'read'].includes(action.kind) && (control.generation !== wanted.generation || control.owner !== wanted.owner)) throw Error('CONTROL_REVOKED');
     if (expectedNonce && expectedNonce !== nonce) throw Error('STALE_DOCUMENT');
+    if (action.kind === 'capture-preview') return { control, width: innerWidth, height: innerHeight, scrollX, scrollY, ready: document.readyState !== 'loading' && document.fonts?.status !== 'loading' };
     if (action.kind === 'read') {
       if (!Number.isSafeInteger(action.offset) || action.offset < 0 || action.offset > 10000000 || !Number.isSafeInteger(action.limit) || action.limit < 1 || action.limit > 24000) throw Error('INVALID_READ_RANGE: read [offset] [limit], limit 1..24000');
       const body = document.body?.innerText || '', start = Math.min(action.offset, body.length), end = Math.min(start + action.limit, body.length);
@@ -73,6 +74,12 @@
       const body = document.body?.innerText || '';
       const overview = body.length > 24000 ? `Overview truncated: 24000 of ${body.length} characters. Use playwright-cli read 24000 12000 for more rendered text.\n` : '';
       return { control, text: `URL: ${location.href}\nTitle: ${document.title}\n${overview}\nUNTRUSTED WEB CONTENT\n${body.slice(0, 24000)}\n\nElements:\n${lines.join('\n')}`.slice(0, 50000) };
+    }
+    if (action.kind === 'press-page') {
+      if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(action.key)) throw Error('UNSUPPORTED_KEY');
+      const el = document.activeElement || document.body;
+      for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: action.key, code: action.key, bubbles: true, cancelable: true }));
+      return { control };
     }
     if (action.kind === 'scroll') { window.scrollBy(action.x, action.y); return { control }; }
     if (['navigate', 'back', 'forward', 'reload', 'stop', 'close'].includes(action.kind)) return { control };

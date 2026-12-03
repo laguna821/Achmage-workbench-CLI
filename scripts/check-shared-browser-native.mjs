@@ -2,6 +2,7 @@
 // A real native-webview check of the production driver, independent of any installed user app.
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { ProjectHtmlPreviews } from '../apps/host/src/project-html-preview.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -55,10 +56,13 @@ const server = createServer((request, response) => {
     }
   } else { response.statusCode = 404; response.end('Not found'); }
 });
+const previews = new ProjectHtmlPreviews();
 const sourceFiles = [
+  'apps/host/src/project-html-preview.ts',
   'apps/desktop/src-tauri/examples/browser-check.rs',
   'apps/desktop/src-tauri/src/shared_browser.rs',
   'apps/desktop/src-tauri/src/shared_browser.js',
+  'apps/desktop/src-tauri/src/webview_capture.rs',
   'apps/desktop/src-tauri/src/browser_driver/mod.rs',
   'apps/desktop/src-tauri/src/browser_driver/webkitgtk.rs',
   'apps/desktop/src-tauri/src/browser_driver/webview2.rs',
@@ -67,6 +71,12 @@ const sourceFiles = [
 const sourceDigests = Object.fromEntries(await Promise.all(sourceFiles.map(async path => [path, createHash('sha256').update(await readFile(join(repo, path))).digest('hex')])));
 try {
   await access(binary);
+  const deck = join(isolation, 'deck');
+  await mkdir(deck);
+  await writeFile(join(deck, 'index.html'), '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="slide.css"><title>Project slide</title><h1>Layout fixture</h1><script>fetch("./slide.json").then(r=>r.json()).then(d=>document.querySelector("h1").textContent=d.title)</script>');
+  await writeFile(join(deck, 'slide.css'), 'html{background:rgb(24,68,108)}@media(max-width:500px){html{background:rgb(204,69,15)}}');
+  await writeFile(join(deck, 'slide.json'), JSON.stringify({title:'project-assets-loaded'}));
+  const previewUrl = await previews.open('fixture', deck, 'index.html', () => true);
   await mkdir(profileRoot, { recursive: true });
   await mkdir(dataRoot, { recursive: true });
   // Every run owns a new identifier. A junction on Windows needs no symlink privilege.
@@ -78,7 +88,7 @@ try {
   await rm(nativeReportPath, { force: true });
   const log = createWriteStream(join(out, 'native.log'));
   child = spawn(binary, [], { cwd: repo, env: { ...process.env,
-    BROWSER_CHECK_BASE_URL: base, BROWSER_CHECK_REPORT: nativeReportPath,
+    BROWSER_CHECK_BASE_URL: base, BROWSER_CHECK_PREVIEW_URL: previewUrl, BROWSER_CHECK_REPORT: nativeReportPath,
     BROWSER_CHECK_IDENTIFIER: identifier, BROWSER_CHECK_PROFILE_ROOT: isolation,
   }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.pipe(log, { end: false }); child.stderr.pipe(log, { end: false });
@@ -103,6 +113,7 @@ try {
 } catch (error) {
   failure = error instanceof Error ? error.message : String(error);
 } finally {
+  previews.shutdown();
   server.closeAllConnections();
   if (server.listening) await new Promise(resolveClose => server.close(resolveClose));
   // Leave a timed-out run's profile isolated rather than deleting data still used by its process.

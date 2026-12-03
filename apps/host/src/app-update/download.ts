@@ -5,14 +5,14 @@
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, renameSync, rmSync, statfsSync } from "node:fs";
 import { dirname } from "node:path";
-import { UPDATE_SOURCE, UpdateRefused, type UpdateAsset } from "./manifest.ts";
+import { REPOSITORY, UPDATE_SOURCE, UpdateRefused, type UpdateAsset } from "./manifest.ts";
 
 export const GITHUB_DOWNLOAD_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"];
 export type UpdateSource = { base: URL; allowed(url: URL): boolean };
 export type Fetch = typeof fetch;
 
-export const NETWORK = "인터넷에 연결되지 않았습니다. 연결을 확인한 뒤 다시 눌러 주세요.";
-export const SOURCE = "GitHub가 업데이트 정보를 제대로 주지 않았습니다. 잠시 뒤 다시 눌러 주세요.";
+export const NETWORK = "업데이트 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하거나 릴리스에서 설치 파일을 받아 주세요.";
+export const SOURCE = "공개 릴리스에서 업데이트 파일을 받지 못했습니다. GitHub 로그인 없이 릴리스에서 직접 받을 수 있습니다.";
 export const MISMATCH = "내려받은 파일이 게시된 것과 다릅니다. 설치하지 않았습니다.";
 
 /**
@@ -28,6 +28,28 @@ export function updateSource(env: NodeJS.ProcessEnv = process.env): UpdateSource
   return { base, allowed: url => url.origin === base.origin && !url.username && !url.password };
 }
 
+/** The download alias and GitHub's public release page can be cached independently. */
+export async function publicReleaseVersion(source: UpdateSource, fetchImpl: Fetch = fetch): Promise<string | null> {
+  if (source.base.href !== UPDATE_SOURCE) return null;
+  const latest = new URL(`https://github.com/${REPOSITORY}/releases/latest`);
+  try {
+    const response = await fetchImpl(latest, { redirect: "manual", signal: AbortSignal.timeout(5000), headers: { "user-agent": "AchmageWorkbench-update" } });
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return null;
+    const dest = new URL(location, latest);
+    const prefix = `${latest.origin}/${REPOSITORY}/releases/tag/v`;
+    const version = dest.href.startsWith(prefix) ? dest.href.slice(prefix.length) : "";
+    return /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version) ? version : null;
+  } catch { return null; }
+}
+
+/** Assets of a verified public release stay addressable when a newer release becomes latest. */
+export function versionSource(source: UpdateSource, version: string): UpdateSource {
+  if (source.base.href !== UPDATE_SOURCE || !/^\d+\.\d+\.\d+$/.test(version)) return source;
+  return { ...source, base: new URL(`https://github.com/${REPOSITORY}/releases/download/v${version}/`) };
+}
+
 async function follow(source: UpdateSource, start: URL, timeoutMs: number, fetchImpl: Fetch, signal?: AbortSignal): Promise<Response> {
   let url = start;
   for (let hop = 0; hop <= 5; hop++) {
@@ -37,7 +59,9 @@ async function follow(source: UpdateSource, start: URL, timeoutMs: number, fetch
       response = await fetchImpl(url, { redirect: "manual", headers: { accept: "application/octet-stream", "user-agent": "AchmageWorkbench-update" }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new UpdateRefused("network", NETWORK);
+      const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+      const code = typeof cause?.code === "string" && /^[A-Z0-9_]{1,48}$/.test(cause.code) ? cause.code : null;
+      throw new UpdateRefused("network", code ? `${NETWORK} (${url.hostname}, ${code})` : NETWORK);
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
@@ -46,7 +70,10 @@ async function follow(source: UpdateSource, start: URL, timeoutMs: number, fetch
       url = new URL(location, url);
       continue;
     }
-    if (response.status !== 200) { await response.body?.cancel().catch(() => undefined); throw new UpdateRefused("source", SOURCE); }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new UpdateRefused("source", `${SOURCE} (${url.hostname}, HTTP ${response.status})`);
+    }
     return response;
   }
   throw new UpdateRefused("source", SOURCE);

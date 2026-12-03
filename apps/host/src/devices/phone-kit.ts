@@ -6,7 +6,6 @@ import { defaultWebSocketFactory } from "@getpaseo/client/internal/daemon-client
 import type { DeviceApproval, DeviceGrant, PairingCredentialResult, PairingRequestTicket, RemoteOffer } from "@workbench/contracts";
 import { RemotePeer, parseRemoteOffer } from "../../../../packages/client/src/remote.ts";
 import { handleBots } from "../bots/http.ts";
-import type { BotService } from "../bots/service.ts";
 import { mobileKit, type MobileKit } from "../channels/cardmsg-kit.ts";
 import { createHttpServer } from "../http.ts";
 import { phoneBots } from "./phone-bots.ts";
@@ -61,9 +60,8 @@ export async function phoneKit(options: Parameters<typeof mobileKit>[0] & { /** 
   const pcCheck = pcSideDeviceCheck({ manager: k.t.manager, bots: () => records, devices: () => devices.registry });
   const server = createHttpServer(k.t.manager, k.t.bus, {
     token, webDir: null, devices,
-    // The PC's own bots routes (proposals are not part of these tests: the service is never reached).
     // As main.ts: the PC-side second check (review F6) before the bots routes.
-    bots: (req, res, url) => { pcCheck(req, url); return handleBots({} as BotService, req, res, url, k.t.provisions, k.t.runs, null, null, k.cards); },
+    bots: (req, res, url) => { pcCheck(req, url); return handleBots(k.amend.service, req, res, url, k.t.provisions, k.t.runs, null, null, k.cards); },
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
   const address = server.address();

@@ -44,7 +44,7 @@ describe("readAppearance", () => {
     const read = readAppearance(storedBefore());
     for (const provider of ["claude", "codex"] as const) {
       for (const theme of ["light", "dark"] as const) {
-        expect(read[provider][theme].glow).toBe("off");
+        expect(read[provider][theme].glow).toBe("soft");
         expect(read[provider][theme].radius).toBe(10);
       }
     }
@@ -134,7 +134,8 @@ describe("readAppearance", () => {
   it("starts from the new defaults with nothing stored, and keeps the frame apart from the looks", () => {
     const read = readAppearance(undefined);
     expect(read.codex.light).toEqual(DEFAULT_APPEARANCE.codex.light);
-    expect(read.claude.dark.glow).toBe("off");
+    expect(read.claude.dark.glow).toBe("soft");
+    expect(readAppearance({ claude: { dark: { glow: "off" } } }).claude.dark.glow).toBe("off");
     // The neutral frame is not the Claude dark look: no pink in the sidebar or menus.
     expect(NEUTRAL_LOOK.dark.palette.accent).toBe(DEFAULT_APPEARANCE.claude.dark.palette.accent);
     // N1 (coordinator's ruling 6): in light the frame and the work are both white, parted by hairlines; dark keeps a step.

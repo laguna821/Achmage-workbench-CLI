@@ -104,6 +104,7 @@ type Runtime = {
   browser: string | null;
   input: InputQueue;
   query: Query;
+  mcp?: import("@workbench/contracts").TeamMcpServer[];
   mapper: ClaudeTranscriptMapper;
   children: ClaudeChildren;
   turnKey: string;
@@ -321,6 +322,10 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   status() {
     return this.current;
+  }
+
+  memberMcp(session: Session) {
+    return this.runtimes.get(session.id)?.mcp ?? null;
   }
 
   private publish(patch: Partial<ProviderStatus>) {
@@ -631,7 +636,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const policyCheck = policy ? {
       hooks: [async (input: import("@anthropic-ai/claude-agent-sdk").HookInput) => {
         if (input.hook_event_name !== "PreToolUse" || !policy.governed(session.id)) return {};
-        const request = claudeRequest(input.tool_name, input.tool_input, input.cwd || work.cwd);
+        const request = claudeRequest(input.tool_name, input.tool_input, input.cwd || work.cwd, undefined, policy.localTools?.(session.id));
         if (!request) return {};
         const decision = policy.decide(session.id, request);
         decided.set(input.tool_use_id, decision);
@@ -666,7 +671,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (policy && (governed || (!allows(runtime.access, toolName) && policy.concerns(session.id)))) {
           const known = decided.get(options.toolUseID);
           decided.delete(options.toolUseID);
-          const request = known ? null : claudeRequest(toolName, toolInput, work.cwd);
+          const request = known ? null : claudeRequest(toolName, toolInput, work.cwd, undefined, policy.localTools?.(session.id));
           const decision = known ?? (request ? policy.decide(session.id, request) : { decision: "ask" as const });
           if (decision.decision === "allow") { resolve({ behavior: "allow", updatedInput: toolInput }); return; }
           if (decision.decision === "deny" || decision.decision === "hold") { resolve({ behavior: "deny", message: decision.message }); return; }
@@ -740,6 +745,11 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /** Record the model that actually answers, so a picker change can be checked against the engine. */
   private noteModel(runtime: Runtime, message: SDKMessage) {
+    if (message.type === "system" && message.subtype === "init" && Array.isArray(message.mcp_servers)) {
+      runtime.mcp = message.mcp_servers.map(({ name, status }) => ({
+        name, state: status === "needs-auth" ? "needs_auth" : status === "connected" || status === "disabled" || status === "pending" || status === "failed" ? status : "unknown",
+      }));
+    }
     // Newer Claude Code also names the effort it sends on its init frame.
     if (message.type === "system" && message.subtype === "init" && message.effort !== undefined && (message.effort ?? null) !== runtime.engineEffort) {
       runtime.engineEffort = message.effort ?? null;

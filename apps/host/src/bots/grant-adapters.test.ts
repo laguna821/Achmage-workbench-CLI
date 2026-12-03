@@ -119,8 +119,14 @@ describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in e
     closers.push(() => adapter.shutdown());
     const s = session("local-" + provider, provider, "auto");
     f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
-    expect(await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, ["workbench-team status", "workbench-find --help"]), "req-1")).toEqual([]);
+    const tab = ["-s=wb-local" + provider, "tab-open", "http://127.0.0.1:8763/index.html"];
+    const commands = ["workbench-team status", "workbench-find --help", "playwright-cli " + tab.join(" ")];
+    expect(await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, commands), "req-1")).toEqual([]);
     expect(f.holds).toEqual([]);
+    expect(f.broker.browserApproval(s.id, tab, f.cwd)).toBe(true);
+    expect(f.broker.browserApproval(s.id, tab, f.cwd)).toBe(true);
+    expect(f.broker.browserApproval(s.id, [tab[0]!, "click", "e5"], f.cwd)).toBe(false);
+    expect(f.broker.browserApproval(s.id, ["-s=wb-another", ...tab.slice(1)], f.cwd)).toBe(false);
     expect(f.broker.audit({ sessionId: s.id }).filter((row) => row.decision === "allow").length).toBeGreaterThanOrEqual(3);
   }, 60_000);
   it("AC-06: under a grant the in-scope edit runs without a card; two commands outside it are held: one line, one hold callback", async () => {

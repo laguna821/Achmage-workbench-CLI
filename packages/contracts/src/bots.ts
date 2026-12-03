@@ -564,7 +564,7 @@ export type PermissionRequest = {
 };
 
 /** (B2) The held requests of one turn, folded into the one card the person answers (이번만 허용 / 범위에 추가 / 거절). */
-export type GrantHold = { sessionId: string; requestId: string | null; grantId: string; grantRevision: number; actor: RequestActor | null; requests: PermissionRequest[]; at: number; count?: number };
+export type GrantHold = { sessionId: string; requestId: string | null; grantId: string; grantRevision: number; actor: RequestActor | null; requests: PermissionRequest[]; at: number; count?: number; localAccess?: boolean; exactCommandForLedger?: boolean };
 
 /** (B2) What the team unit reports of a grant's use (runs today, runs now, steps done): the broker holds what goes past the budget. */
 export type GrantUsage = { runsToday: number; concurrent: number; steps: number };
@@ -626,6 +626,36 @@ export type TeamMember = {
   left?: { at: number; proposalId: string; line: string } | null;
 };
 
+/** What the named provider session reported. A submitted ACP server can still be connecting. */
+export type TeamMcpServer = { name: string; state: "connected" | "supplied" | "pending" | "needs_auth" | "failed" | "disabled" | "unknown" };
+export type MemberToolReadiness = {
+  memberId: string;
+  engine: "missing" | "needs_login" | "login_unknown" | "ready";
+  teamRefusal: string | null;
+  reads: string;
+  grant: "local" | "plan" | "inactive" | "unbound";
+  browser: "off" | "desktop_offline" | "available" | "connected";
+  skills: SkillReadiness[];
+  /** null until the running provider supplies an inventory. No process is started to populate it. */
+  mcp: TeamMcpServer[] | null;
+};
+
+const TOOL_ENGINE = { missing: "설치 필요", needs_login: "로그인 필요", login_unknown: "로그인 미확인", ready: "로그인됨" };
+const TOOL_GRANT = { local: "팀 풀오토", plan: "작전지도 범위", inactive: "허락 중지", unbound: "팀 권한 연결 전" };
+const TOOL_BROWSER = { connected: "이 대화에 연결됨", available: "새 탭 열기 가능", desktop_offline: "데스크톱 연결 대기", off: "사용 꺼짐" };
+const TOOL_SKILL = { ready: "사용 가능", visible: "꺼짐 또는 가려짐", registered: "이 엔진에서 보이지 않음", missing: "찾지 못함" };
+const TOOL_MCP = { connected: "연결됨", supplied: "엔진에 전달됨", pending: "연결 대기", needs_auth: "로그인 필요", failed: "연결 실패", disabled: "꺼짐", unknown: "연결 미확인" };
+
+export function memberToolLines(row: MemberToolReadiness): string[] {
+  const lines = [`엔진 ${TOOL_ENGINE[row.engine]} · ${TOOL_GRANT[row.grant]} · 웹 탭 ${TOOL_BROWSER[row.browser]}`];
+  if (row.teamRefusal) lines.push(row.teamRefusal);
+  if (row.reads) lines.push("계획에서 읽도록 지정한 자료 · " + row.reads);
+  if (row.skills.length) lines.push("계획에 쓴 스킬 · " + row.skills.map(s => s.name + " (" + TOOL_SKILL[s.state] + ")").join(", "));
+  lines.push("MCP · " + (row.mcp === null ? "세션의 연결 상태 미확인" : row.mcp.length === 0 ? "엔진이 보고한 서버 없음" :
+    row.mcp.map(s => s.name + " (" + TOOL_MCP[s.state] + ")").join(", ")));
+  return lines;
+}
+
 export type Team = {
   /** Access selected by the owner of this installation. Absent on pre-existing teams. */
   localAccess?: boolean;
@@ -646,9 +676,9 @@ export type Team = {
 // ── workflow run and steps (일감 · 단계) ──────────────────────────────────────────────────────────
 
 /** A run of an approved plan: the state of the WORK, kept apart from the receipts of delivered requests. */
-export type RunState = "planned" | "running" | "waiting_person" | "waiting_external" | "verifying" | "done" | "failed" | "cancelled" | "needs_check";
+export type RunState = "planned" | "running" | "waiting_person" | "waiting_tool" | "waiting_external" | "verifying" | "done" | "failed" | "cancelled" | "needs_check";
 
-export type StepState = "pending" | "dispatched" | "running" | "turn_done" | "verified" | "waiting_person" | "waiting_external" | "rework" | "failed" | "needs_check" | "skipped"
+export type StepState = "pending" | "dispatched" | "running" | "turn_done" | "verified" | "waiting_person" | "waiting_tool" | "waiting_external" | "rework" | "failed" | "needs_check" | "skipped"
   /** 0.5.8 B1 (53a): the person took the step over (「이 단계는 내가」); nothing is in flight; the person's result or 「팀원에게 다시 맡기기」 ends it. */
   | "taken_over";
 
@@ -670,6 +700,7 @@ export type StepWaiting =
          * again and again). 이어서 하기 sends it ONCE past the limit (the person's decision, in the journal).
          */
         cause?: "budget" | "usage" | "repeat"; until?: number | null } }
+  | { kind: "tool"; for: string; since: number }
   | { kind: "external"; for: string; until: number | null; signal: "person" | "time" | "hub" | "folder" | null; since: number;
       /** 0.5.7 B6: the hub delivery key this wait named (`wait --key`); a delivery with it ends the wait. */
       key?: string | null;
@@ -849,13 +880,13 @@ export type RunWaitingItem = {
 export type RunWaitingList = { person: RunWaitingItem[]; external: RunWaitingItem[]; check: RunWaitingItem[] };
 
 export const RUN_STATE_LABEL: Record<RunState, string> = {
-  planned: "시작 전", running: "작업 중", waiting_person: "사람 기다림", waiting_external: "회신 기다림", verifying: "확인 중",
+  planned: "시작 전", running: "작업 중", waiting_person: "사람 기다림", waiting_tool: "도구 복구 대기", waiting_external: "회신 기다림", verifying: "확인 중",
   done: "끝남", failed: "실패", cancelled: "취소됨", needs_check: "결과 확인 필요",
 };
 
 export const STEP_STATE_LABEL: Record<StepState, string> = {
   pending: "대기", dispatched: "전달됨", running: "작업 중", turn_done: "끝났는지 확인 중", verified: "확인됨", waiting_person: "사람 기다림",
-  waiting_external: "회신 기다림", rework: "다시 작업", failed: "실패", needs_check: "결과 확인 필요", skipped: "건너뜀",
+  waiting_tool: "도구 복구 대기", waiting_external: "회신 기다림", rework: "다시 작업", failed: "실패", needs_check: "결과 확인 필요", skipped: "건너뜀",
   taken_over: "사람이 하는 중",
 };
 

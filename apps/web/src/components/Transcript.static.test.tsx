@@ -66,6 +66,21 @@ function view(items: TranscriptItem[], options: { state?: State; actions?: Parti
   return { tree, actions };
 }
 const strip = (html: string) => html.replace(/<!--.*?-->/g, "");
+
+it.each(["claude", "codex", "gemini"] as const)("keeps consecutive decisions collapsed and the open approval visible for %s", provider => {
+  const items: TranscriptItem[] = ["one", "two", "pending"].map((id, index) => ({
+    kind: "approval", id, title: id, detail: null, reason: null, decision: index < 2 ? "accept" : null, at: index + 1,
+  }));
+  const v = render(<DocContext.Provider value={{ state: docState(), actions: {} as DocActions }}>
+    <Transcript sessionId="s1" provider={provider} items={items} running loading={false} onAnswer={() => {}} />
+  </DocContext.Provider>);
+  const details = v.getByText("정함 2건").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector('[data-item-id="two"]')).toBeTruthy();
+  expect(v.container.querySelector('[data-item-id="pending"]')?.closest("details")).toBeNull();
+  fireEvent.click(v.getByText("정함 2건"));
+  expect(details.open).toBe(true);
+});
 const turnsOf = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>("section.turn")];
 
 it("the static drawing of a finished turn is the live drawing: same elements, text, attributes and labels, for every kind in the corpus", async () => {

@@ -1,5 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { hydrateRoot, type Root } from "react-dom/client";
+import { DecisionHistory } from "./DecisionHistory.tsx";
 import { renderToString } from "react-dom/server";
 import type { State } from "../state.ts";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -533,6 +534,30 @@ function renderBlock(block: Block, ctx: TurnContext) {
   return <div key={id} className="transcript-block" data-reading-id={id} data-item-id={block.type === "work" ? undefined : id}>{blockContent(block, ctx)}</div>;
 }
 
+function renderBlocks(blocks: Block[], ctx: TurnContext) {
+  const rendered: ReactNode[] = [];
+  let decisions: Extract<Block, { type: "approval" }>[] = [];
+  const fold = () => {
+    if (!decisions.length) return;
+    const first = decisions[0]!.item.id;
+    rendered.push(<DecisionHistory key={`decisions:${first}`} count={decisions.length}
+      reveal={decisions.some(({ item }) => item.id === ctx.focusItemId)}>
+      {decisions.map((block) => renderBlock(block, ctx))}
+    </DecisionHistory>);
+    decisions = [];
+  };
+  for (const block of blocks) {
+    if (block.type === "approval" && block.item.decision !== null) {
+      decisions.push(block);
+    } else {
+      fold();
+      rendered.push(renderBlock(block, ctx));
+    }
+  }
+  fold();
+  return rendered;
+}
+
 
 const sameBlock = (a: Block, b: Block): boolean => {
   if (a.type !== b.type) return false;
@@ -552,7 +577,7 @@ function TurnContent({ turn, ctx, waiting, reveal, onFork, onOpenSession }: Turn
     <>
       {turn.user ? <RequestBlock index={turn.index} user={turn.user} reveal={reveal} onFork={onFork} onOpenSession={onOpenSession} /> : null}
       <div className="turn-body">
-        {turn.blocks.map((block) => renderBlock(block, ctx))}
+        {renderBlocks(turn.blocks, ctx)}
         {waiting ? (
           <div className="turn-answer">
             <div className="response-pending" role="status" aria-label="응답을 기다리는 중">
@@ -576,7 +601,7 @@ function TurnContent({ turn, ctx, waiting, reveal, onFork, onOpenSession }: Turn
           </span>
         </div>
       ) : null}
-      {turn.after.map((block) => renderBlock(block, ctx))}
+      {renderBlocks(turn.after, ctx)}
     </>
   );
 }

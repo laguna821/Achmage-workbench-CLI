@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import {
-  CARD_CHANGED,
+  CARD_CHANGED, RUN_STATE_LABEL, STEP_STATE_LABEL,
   type CardDecideInput, type CardDecision, type CardPlace, type CardsList, type ChannelKind, type MessengerCommand, type PersonCard, type RunView, type WorkbenchEvent, type WorkflowRun, type WorkflowStep, type Work,
 } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
@@ -10,7 +10,7 @@ import { REFRAME_EFFECT, REFRAME_LABEL, reframeOffered } from "../bots/card-buil
 import { cardScreenUrl, messengerMay } from "@workbench/contracts";
 import { CHANGED_LINE, GONE_LINE, allowedAt, boardBlocks, boardText, buttonLabel, cardParts, decidedLine, lineWith, oneLine, partsOfCard, whereToDecide, type Marked } from "./cardmsg-text.ts";
 import { everyday } from "./words.ts";
-import type { CardMessageRow, CardShown, MobileStore, PlaceRow, RunOrigin } from "./cardmsg-store.ts";
+import type { CardMessageRow, CardShown, MobileStore, Pending, PlaceRow, RunOrigin } from "./cardmsg-store.ts";
 import type { ChannelExtension, ChannelMessage, ChannelReach, MessagePlace } from "./core.ts";
 import { SLACK_CHANNEL_SCOPES } from "./slack.ts";
 import type { Binding, ButtonRow } from "./store.ts";
@@ -95,13 +95,14 @@ export type MobileCardsOptions = {
    * card "waiting_decision" (always admitted, never counted). `ref` = the card id (the same ref gets the same answer).
    * Default: admit everything.
    */
+  snooze?: { until(workId: string | null): number | null; tomorrow(workId: string | null): unknown };
   saidFirst?: SaidFirstGate;
   /** A message's buttons retired in the core's table (the channel store's `retireMessage`). */
   retire?: (bindingId: string, messageId: string, at: number) => void;
   /** Ordinary log lines (never a token, never a card's text). */
   note?: (what: string, error?: unknown) => void;
   /** 0.5.8 53a (M4): the run service's hand functions, and where hand-over notices are kept. */
-  teams?: () => { workId: string; title: string }[];
+  teams?: () => { workId: string; title: string; teamId?: string; members?: string[] }[];
   questions?: MobileQuestions;
   resultDelivery?: Pick<import("./service.ts").ChannelService["resultDelivery"], "deliver" | "retry" | "runForReply" | "sourceForReply" | "canUsePlace" | "dmThread" | "recoverToDm">;
   hands?: HandsRuns;
@@ -124,7 +125,6 @@ export type SaidFirstGate = { admit(kind: "suggestion" | "waiting_decision", at:
 /** What another module (52a's invitations) asks a place for. */
 export type PlaceTarget = { kind: "expert"; expertId: string } | { kind: "project"; workId: string } | { kind: "run"; runId: string };
 /** 「답하기」 pressed: the next line SAID IN THE SAME PLACE (or as a reply to the card) is the answer (finding 10). */
-type Pending = { cardId: string; revision: string; until: number; chatId: string; thread: string | null; messageId: string; /** 0.5.8 53b: the text choice the line is for (absent: a question's 답하기). */ choiceId?: string };
 type Where = { key: string; title: string | null; to: MessagePlace; header: string | null; chatId: string; thread: string | null; runThread?: string | null };
 
 const placeLabel = (kind: ChannelKind): CardPlace => kind;
@@ -139,7 +139,6 @@ export class MobileCards implements ChannelExtension {
   private queued = false;
   private timer: NodeJS.Timeout | null = null;
   private release: (() => void) | null = null;
-  private readonly pending = new Map<string, Pending>();
   private readonly boardTimers = new Map<string, NodeJS.Timeout>();
   private readonly boardAt = new Map<string, number>();
   /** Per bot: whether topics are on in its private chats (asked once per run of the gateway). */
@@ -266,6 +265,7 @@ export class MobileCards implements ChannelExtension {
       await this.closeMessage(binding, row, decided ? decidedLine(row.card.headline, choice ? buttonLabel(choice) : decided.choiceId, decided.place, decided.at) : lineWith(GONE_LINE, row.card.headline));
     }
     for (const card of cards) {
+      if (this.options.snooze?.until(card.subject.workId)) continue;
       const row = store.cardRow(binding.id, card.id, card.revision);
       if (row?.state === "open") continue;
       // Finding 3: a card that left the list and came back at the same revision (멈춰 → 이어, a passing tick) and was not
@@ -276,7 +276,7 @@ export class MobileCards implements ChannelExtension {
       if (!row && gate && !gate.admit(card.systemInitiated ? "suggestion" : "waiting_decision", this.now(), card.id)) continue;
       await this.sendCard(binding, adapter, card, Boolean(row));
     }
-    await this.board(binding, adapter, { ...list, cards }, false);
+    await this.board(binding, adapter, { ...list, cards: cards.filter(card => !this.options.snooze?.until(card.subject.workId)) }, false);
     if (this.options.resultDelivery) {
       for (const run of this.options.runs()) {
         const origin = this.options.store.originOfRun(run.id);
@@ -284,6 +284,52 @@ export class MobileCards implements ChannelExtension {
       }
     }
     if (this.options.hands && this.options.handStore) await this.syncHandovers(binding, adapter).catch((error: unknown) => this.note("hand_notice_failed", error));
+    await this.syncTeamProgress(binding, adapter);
+  }
+
+  private async syncTeamProgress(binding: Binding, adapter: ChannelAdapter) {
+    const teams = new Map(this.options.teams?.().map(team => [team.teamId, team]));
+    if (!teams.size) return;
+    const store = this.options.store;
+    const runs = this.options.runs();
+    // A finished run predating pairing, or a run in another chat, cannot introduce the project to this binding.
+    const recentAfter = Math.max(binding.createdAt, this.now() - DAY);
+    const started = new Set(runs.filter(run => !store.originOfRun(run.id) && (!run.endedAt || run.endedAt >= recentAfter)).map(run => run.teamId));
+    for (const team of teams.values()) {
+      if (!team.teamId || this.options.snooze?.until(team.workId) || started.has(team.teamId)) continue;
+      const where = await this.where(binding, adapter, { subject: { workId: team.workId, work: team.title } });
+      if (where.chatId === binding.chatId && !where.thread) continue;
+      const text = [`「${oneLine(team.title)}」 팀 구성을 마쳤습니다.`, ...(team.members ?? []).map(oneLine)].join("\n");
+      await this.reach!.say(binding.id, `mteamready:${binding.id}:${team.teamId}:${where.chatId}:${where.thread ?? ""}`,
+        { text, to: where.to, plain: true, silent: true, ...(where.chatId !== binding.chatId ? { privateRecipient: binding.userId } : {}) });
+    }
+    for (const run of runs) {
+      const team = teams.get(run.teamId);
+      if (this.options.snooze?.until(run.workId) || !team || team.workId !== run.workId || !this.visibleRun(binding, run.id)) continue;
+      if (run.endedAt && run.endedAt < Math.max(binding.createdAt, this.now() - DAY)) continue;
+      const where = await this.where(binding, adapter, { subject: { workId: run.workId, work: team.title, runId: run.id, run: run.title } });
+      const thread = where.runThread ?? where.to.thread ?? "";
+      const to = { ...where.to, ...(thread ? { thread } : {}) };
+      const members = team.members ?? [...new Set(run.steps.flatMap(step => step.role ? [step.role] : []))];
+      const step = currentStep(run);
+      const count = run.steps.filter(s => s.state === "verified" || s.state === "skipped").length;
+      const lines = [`「${oneLine(team.title)}」 · ${oneLine(run.title)}`, `팀원 · ${members.map(oneLine).join(" / ")}`,
+        `${run.paused ? "멈춤" : RUN_STATE_LABEL[run.state]} · ${count}/${run.steps.length}단계 마침`];
+      if (step && !run.endedAt) lines.push(`${step.seq}단계 · ${oneLine(step.role ?? "팀원")} · ${STEP_STATE_LABEL[step.state]}`);
+      const text = lines.join("\n");
+      const prior = store.progress(binding.id, run.id, where.chatId, thread);
+      if (prior?.text === text) continue;
+      if (this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, to)) continue;
+      const message = { text, plain: true, silent: true, to, ...(where.chatId !== binding.chatId ? { privateRecipient: binding.userId } : {}) };
+      if (prior) {
+        const changed = await this.reach!.update(binding.id, prior.message_id, message);
+        if (changed === "ok") store.saveProgress(binding.id, run.id, where.chatId, thread, prior.message_id, text);
+        if (changed !== "closed") continue;
+      }
+      const key = `mprogress:${binding.id}:${run.id}:${where.chatId}:${thread}:${prior?.message_id ?? "first"}`;
+      const id = await this.reach!.say(binding.id, key, message);
+      if (id) store.saveProgress(binding.id, run.id, where.chatId, thread, id, text);
+    }
   }
 
   // ── 0.5.8 53a (M4): hand-over notices and the person's hands from here ─────────────────────────
@@ -298,6 +344,7 @@ export class MobileCards implements ChannelExtension {
     const store = this.options.handStore!;
     const works = this.options.works();
     for (const run of this.options.runs()) {
+      if (this.options.snooze?.until(run.workId)) continue;
       const origin = this.options.store.originOfRun(run.id);
       if (origin && origin.bindingId !== binding.id) continue;
       if (origin && this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, this.destination(binding, origin))) continue;
@@ -307,11 +354,12 @@ export class MobileCards implements ChannelExtension {
         const work = works.get(run.workId);
         const where = await this.where(binding, adapter, { subject: { workId: run.workId, work: work?.title ?? null, runId: run.id, run: run.title } } as PersonCard);
         const to: MessagePlace = binding.kind === "slack" && where.runThread ? { ...where.to, thread: where.runThread } : where.to;
+        if (this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, to)) continue;
         const abs = work ? resolve(work.cwd, handover.path) : null;
         const files = !(origin && this.options.resultDelivery) && abs && existsSync(abs) ? [{ path: abs, name: basename(handover.path), mime: "text/markdown" }] : [];
         const text = handoverNoticeText({ run, step: handover.step, next: handover.next, path: handover.path, revision: handover.revision, by: handover.step.by ?? "member", edited: Boolean(handover.step.handoverEdits?.length), header: where.header });
         const key = `mhand:${binding.id}:${handover.step.id}:${handover.sha256 ?? "-"}`;
-        const messageId = await reach.say(binding.id, key, { text, plain: true, silent: true, to, ...(origin && binding.kind === "slack" ? { privateRecipient: binding.userId } : {}), ...(files.length ? { files } : {}) });
+        const messageId = await reach.say(binding.id, key, { text, plain: true, silent: true, to, ...(where.chatId !== binding.chatId ? { privateRecipient: binding.userId } : {}), ...(files.length ? { files } : {}) });
         if (!messageId) continue;
         store.add({ bindingId: binding.id, stepId: handover.step.id, runId: run.id, revision: handover.revision, sha256: handover.sha256, messageId, chatId: where.chatId, thread: to.thread ?? null, at: this.now() });
         if (where.key !== "main") this.options.store.setLast(binding.id, where.key, messageId);
@@ -621,7 +669,7 @@ export class MobileCards implements ChannelExtension {
     return thread ? { chatId: binding.chatId, thread } : origin.to;
   }
 
-  private async where(binding: Binding, adapter: ChannelAdapter, card: PersonCard): Promise<Where> {
+  private async where(binding: Binding, adapter: ChannelAdapter, card: Pick<PersonCard, "subject">): Promise<Where> {
     const main: Where = { key: "main", title: null, to: {}, header: null, chatId: binding.chatId, thread: null };
     const subject = card.subject;
     const origin = subject.runId ? this.options.store.originOfRun(subject.runId) : null;
@@ -685,21 +733,21 @@ export class MobileCards implements ChannelExtension {
     const store = this.options.store;
     const row = store.placeRow(binding.id, key);
     if (row?.kind === "channel") return row.chatId;
-    if (row) return null; // tried before and fell back to the DM: not tried at every card
+    if (row && this.now() - row.at < 300_000) return null;
     const held = await this.scopes(adapter);
     if (!held || !SLACK_CHANNEL_SCOPES.every((scope) => held.includes(scope)) || !adapter.createChannel || !adapter.invite) return null;
     const slug = title.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-    let channel: string | null = null;
+    let channel: string | null = row?.ref ?? null;
     for (let attempt = 0; attempt < 3 && !channel; attempt += 1) channel = await adapter.createChannel(`wb-${slug || "project"}-${randomBytes(3).toString("hex")}`);
     const invited = channel ? await adapter.invite(channel, binding.userId) : false;
     if (!channel || !invited) {
-      store.setPlace({ bindingId: binding.id, key, kind: "header", chatId: binding.chatId, ref: null, last: null, title, at: this.now() });
+      store.setPlace({ bindingId: binding.id, key, kind: "header", chatId: binding.chatId, ref: channel, last: null, title, at: this.now() });
       this.reach!.audit(binding, "place.channel", { target: key, result: channel ? "not_invited" : "refused" });
       return null;
     }
     store.setPlace({ bindingId: binding.id, key, kind: "channel", chatId: channel, ref: null, last: null, title, at: this.now() });
     this.reach!.audit(binding, "place.channel", { target: key, result: "made" });
-    await this.reach!.say(binding.id, `mchannel:${binding.id}:${key}:${channel}`, { text: `「${title}」 프로젝트의 자리입니다. 이 채널의 카드는 이 프로젝트의 것이고, 일감마다 스레드가 하나씩 생깁니다. 스레드에서 「멈춤」 · 「이어」라고 보내면 그 일감을 멈추거나 이어 가고, 「멈춰」는 언제나 하던 일을 멈춥니다. 「지금」은 지금 판입니다.`, plain: true, to: { chatId: channel } });
+    await this.reach!.say(binding.id, `mchannel:${binding.id}:${key}:${channel}`, { text: `「${title}」 프로젝트의 자리입니다. 이 채널의 카드는 이 프로젝트의 것이고, 일감마다 스레드가 하나씩 생깁니다. 스레드에서 「멈춤」 · 「이어」라고 보내면 그 일감을 멈추거나 이어 가고, 「멈춰」는 언제나 하던 일을 멈춥니다. 「지금」은 지금 판입니다. 「내일까지 알림 미루기」로 이 프로젝트의 알림을 미룰 수 있습니다.`, plain: true, to: { chatId: channel } });
     return channel;
   }
 
@@ -709,7 +757,7 @@ export class MobileCards implements ChannelExtension {
     const row = store.placeRow(binding.id, key);
     if (row?.ref && row.chatId === base.chatId) return row.ref;
     const title = oneLine(runTitle ?? this.options.runs().find((run) => run.id === runId)?.title ?? "일감");
-    const ts = await this.reach!.say(binding.id, `mrun:${binding.id}:${runId}:${base.chatId}:${row ? this.seq++ : 0}`, { text: `「${project}」 일감 「${title}」\n이 스레드에서 이 일감의 카드를 정하고, 「멈춤」 · 「이어」라고 보내면 이 일감을 멈추거나 이어 갑니다. 「멈춰」는 언제나 하던 일을 멈춥니다.`, plain: true, to: base.to });
+    const ts = await this.reach!.say(binding.id, `mrun:${binding.id}:${runId}:${base.chatId}:${row ? this.seq++ : 0}`, { text: `「${project}」 일감 「${title}」\n이 스레드에서 이 일감의 카드를 정하고, 「멈춤」 · 「이어」라고 보내면 이 일감을 멈추거나 이어 갑니다. 「멈춰」는 언제나 하던 일을 멈춥니다.`, plain: true, to: base.to, ...(base.chatId !== binding.chatId && this.options.resultDelivery ? { privateRecipient: binding.userId } : {}) });
     if (!ts) return null;
     store.setPlace({ bindingId: binding.id, key, kind: "thread", chatId: base.chatId, ref: ts, last: null, title, at: this.now() });
     return ts;
@@ -721,10 +769,10 @@ export class MobileCards implements ChannelExtension {
     const chatId = event.chat.chatId;
     let card: CardMessageRow | null = null;
     let place: PlaceRow | null = null;
-    if (event.replyTo) card = store.byMessage(binding.id, event.replyTo);
+    if (event.replyTo) card = store.byMessage(binding.id, event.replyTo, chatId);
     if (event.thread) {
       place = store.placeByRef(binding.id, event.thread, chatId);
-      card ??= store.byMessage(binding.id, event.thread);
+      card ??= store.byMessage(binding.id, event.thread, chatId);
     }
     if (!place && chatId !== binding.chatId) place = store.channelPlace(chatId);
     if (!place && card) place = store.placeRow(binding.id, card.card.runId ? `run:${card.card.runId}` : card.placeKey) ?? store.placeRow(binding.id, card.placeKey);
@@ -849,7 +897,7 @@ export class MobileCards implements ChannelExtension {
     const reach = this.reach!;
     const shownRow = this.options.store.cardRow(binding.id, data.c, data.r);
     const to: MessagePlace = shownRow ? this.placeOfRow(binding, shownRow) : {};
-    const say = (text: string, part = "0") => reach.say(binding.id, `mreply:${event.eventId}:${part}`, { text, to, plain: true });
+    const say = (text: string, part = "0") => reach.say(binding.id, `mreply:${binding.id}:${event.eventId}:${part}`, { text, to, plain: true });
     // The level was checked by the core before the press was used (one rule: contracts `messengerMay`); checked again.
     const level = this.options.level(binding.kind);
     if (!allowedAt(level, data.o)) {
@@ -880,16 +928,18 @@ export class MobileCards implements ChannelExtension {
     const choice = shownRow?.card.choices.find((entry) => entry.id === data.o) ?? null;
     // 0.5.8 53b: 「고쳐서 다시」 on a draft takes its one line the same way (the line goes to the member, never outside).
     if (choice?.text && data.o === "rewrite" && shownRow) {
-      this.pending.set(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId, choiceId: "rewrite" });
+      this.options.store.awaitReply(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId, choiceId: "rewrite" });
       await ack("고칠 점을 한 줄로 적어 보내 주세요");
-      await say(binding.kind === "telegram" ? "팀원에게 보낼 고칠 점을 이 카드가 있는 자리에, 이 카드에 답장으로 또는 바로 다음 줄로 적어 보내 주세요(10분 안에)." : "팀원에게 보낼 고칠 점을 이 카드가 있는 스레드(또는 같은 자리)에 바로 적어 보내 주세요(10분 안에).");
+      const promptId = await say(binding.kind === "telegram" ? "팀원에게 보낼 고칠 점을 이 카드가 있는 자리에, 이 카드에 답장으로 또는 바로 다음 줄로 적어 보내 주세요(10분 안에)." : "팀원에게 보낼 고칠 점을 이 카드가 있는 스레드(또는 같은 자리)에 바로 적어 보내 주세요(10분 안에).");
+      if (promptId) this.options.store.attachReplyPrompt(binding.id, data.c, data.r, data.o, promptId);
       await this.serial(() => this.reshow(binding, shownRow));
       return true;
     }
     if (choice?.text && (data.o === "answer" || data.o.startsWith("plan-question:")) && shownRow) {
-      this.pending.set(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId, choiceId: data.o });
+      this.options.store.awaitReply(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId, choiceId: data.o });
       await ack("답을 적어 보내 주세요");
-      await say(binding.kind === "telegram" ? "답을 이 카드가 있는 자리에, 이 카드에 답장으로 또는 바로 다음 줄로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다." : "답을 이 카드가 있는 스레드(또는 같은 자리)에 바로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다.");
+      const promptId = await say(binding.kind === "telegram" ? "답을 이 카드가 있는 자리에, 이 카드에 답장으로 또는 바로 다음 줄로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다." : "답을 이 카드가 있는 스레드(또는 같은 자리)에 바로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다.");
+      if (promptId) this.options.store.attachReplyPrompt(binding.id, data.c, data.r, data.o, promptId);
       await this.serial(() => this.reshow(binding, shownRow));
       return true;
     }
@@ -931,10 +981,29 @@ export class MobileCards implements ChannelExtension {
   }
 
   /** Whether a line was said where the awaited card is (finding 10): its own place, or as a reply to it. */
-  private samePlace(pending: Pending, event: Extract<Inbound, { type: "message" }>): boolean {
-    if (event.chat.chatId !== pending.chatId) return false;
-    if (event.replyTo === pending.messageId || event.thread === pending.messageId) return true;
-    return (event.thread ?? null) === pending.thread;
+  private async answerFromPlace(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, line: string, reply: (text: string, part?: string) => Promise<unknown>, level: MessengerCommand) {
+    if (!line || event.files.length) return false;
+    const rows = this.options.store.pendingReplies(binding.id, event.chat.chatId, this.now());
+    const direct = event.replyTo ?? event.thread;
+    const exact = direct ? rows.filter(row => row.messageId === direct || row.promptId === direct) : [];
+    const selected = /^#(\d+)\s+([\s\S]+)$/u.exec(line);
+    const matches = exact.length || (event.replyTo && !selected) ? exact : rows.filter(row => row.thread === (event.thread ?? null));
+    if (!matches.length) {
+      if (!selected) return false;
+      await reply("이 자리에서 기다리는 항목이 없습니다. 카드에서 답할 질문을 다시 골라 주세요.");
+      return true;
+    }
+    const pending = selected ? matches.find(row => row.id === Number(selected[1])) : matches.length === 1 ? matches[0] : null;
+    if (!pending) {
+      const choices = matches.map(row => {
+        const card = this.options.store.cardRow(binding.id, row.cardId, row.revision)?.card;
+        const choice = card?.choices.find(item => item.id === row.choiceId)?.label ?? row.choiceId;
+        return `#${row.id} ${card?.headline ?? ""} · ${choice}`;
+      });
+      await reply(["답할 항목의 번호 뒤에 내용을 적어 주세요.", ...choices].join("\n"));
+      return true;
+    }
+    return this.answerPending(adapter, binding, pending, selected?.[2]?.trim() ?? line, reply, level);
   }
 
   private async startTeam(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, workId: string, line: string, reply: (text: string) => Promise<unknown>) {
@@ -958,8 +1027,12 @@ export class MobileCards implements ChannelExtension {
     const level = this.options.level(binding.kind);
     if (level === "off") return false;
     const line = event.text.trim();
-    const pending = this.pending.get(binding.id);
-    if (pending && pending.until > this.now() && line && this.samePlace(pending, event)) return this.answerPending(adapter, binding, pending, line, reply, level);
+    if (line === "모든 알림 내일까지 미루기" && this.options.snooze) {
+      if (!messengerMay(level, "card", "snooze")) await reply(whereToDecide(level, binding.kind));
+      else { this.options.snooze.tomorrow(null); await reply("내일까지 모든 프로젝트의 알림을 미뤘습니다. 승인과 질문은 계속 열려 있습니다."); }
+      return true;
+    }
+    if (await this.answerFromPlace(adapter, binding, event, line, reply, level)) return true;
     if (this.options.teams && this.options.request) {
       const named = /^팀\s+(.+?)[：:]\s*(.+)$/su.exec(line);
       if (line === "팀 목록" || named) {
@@ -1007,8 +1080,15 @@ export class MobileCards implements ChannelExtension {
     const level = this.options.level(binding.kind);
     if (level === "off") { await reply(whereToDecide("off", binding.kind)); return true; }
     if (!line && !event.files.length) return true;
-    const pending = this.pending.get(binding.id);
-    if (pending && pending.until > this.now() && this.samePlace(pending, event) && !PAUSE_WORDS.has(line) && !RESUME_WORDS.has(line) && !BOARD_WORDS.has(line)) return this.answerPending(adapter, binding, pending, line, reply, level);
+    if (line === "내일까지 알림 미루기" && this.options.snooze) {
+      const runId = place?.key.startsWith("run:") ? place.key.slice(4) : null;
+      const workId = place?.key.startsWith("project:") ? place.key.slice(8) : card?.card.workId ?? this.options.runs().find(run => run.id === runId)?.workId;
+      if (!workId) await reply("프로젝트의 채널이나 주제에서 보내 주세요.");
+      else if (!messengerMay(level, "card", "snooze")) await reply(whereToDecide(level, binding.kind));
+      else { this.options.snooze.tomorrow(workId); await reply("내일까지 이 프로젝트의 알림을 미뤘습니다. 승인과 질문은 계속 열려 있습니다."); }
+      return true;
+    }
+    if (!PAUSE_WORDS.has(line) && !RESUME_WORDS.has(line) && !BOARD_WORDS.has(line) && await this.answerFromPlace(adapter, binding, event, line, reply, level)) return true;
     const origin = place?.key.startsWith("run:") ? this.options.store.originOfRun(place.key.slice(4)) : null;
     if (/^PDF\s*다시[.!]?$/iu.test(line)) {
       if (!messengerMay(level, "answer")) { await reply(whereToDecide(level, binding.kind)); return true; }
@@ -1063,10 +1143,10 @@ export class MobileCards implements ChannelExtension {
     return true;
   }
 
-  private async answerPending(adapter: ChannelAdapter, binding: Binding, pending: Pending, line: string, reply: (text: string, part?: string) => Promise<unknown>, level: MessengerCommand): Promise<boolean> {
-    this.pending.delete(binding.id);
+  private async answerPending(adapter: ChannelAdapter, binding: Binding, pending: Pending & { id: number }, line: string, reply: (text: string, part?: string) => Promise<unknown>, level: MessengerCommand): Promise<boolean> {
     const choiceId = pending.choiceId ?? "answer";
     if (!allowedAt(level, choiceId)) { await reply(whereToDecide(level, binding.kind)); return true; }
+    if (!this.options.store.takeReply(binding.id, pending.id)) return true;
     const row = this.options.store.cardRow(binding.id, pending.cardId, pending.revision);
     await this.serial(() => this.decide(adapter, binding, null, pending.cardId, pending.revision, choiceId, line, row, (text) => reply(text, "answer")));
     this.schedule();
@@ -1116,7 +1196,8 @@ export class MobileCards implements ChannelExtension {
   // ── 지금 판 ───────────────────────────────────────────────────────────────────────────────
 
   private async board(binding: Binding, adapter: ChannelAdapter, source: CardsList, force: boolean) {
-    const list = { ...source, passages: source.passages.filter((passage) => this.visibleRun(binding, passage.subject.runId)) };
+    const list = { ...source, passages: source.passages.filter(passage => this.visibleRun(binding, passage.subject.runId)
+      && (force || !this.options.snooze?.until(passage.subject.workId))) };
     const reach = this.reach!;
     const store = this.options.store;
     const rows = store.board(binding.id);

@@ -80,6 +80,7 @@ const STEP_ROW: Record<StepState, RowStateInfo> = {
   turn_done: teamWord(ROW_STATES.running, STEP_STATE_LABEL.turn_done, 2.2),
   // Delivered is not done (plan § 2.1-4): the request reached the conversation, its turn has not begun.
   dispatched: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.dispatched, 2.4),
+  waiting_tool: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.waiting_tool, 2.6),
   waiting_external: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.waiting_external, 2.6),
   pending: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.pending, 4),
   verified: teamWord(ROW_STATES.done, STEP_STATE_LABEL.verified, 5),
@@ -93,6 +94,7 @@ const RUN_ROW: Record<RunState, RowStateInfo> = {
   failed: teamWord(ROW_STATES.failed, RUN_STATE_LABEL.failed, 1),
   running: teamWord(ROW_STATES.running, RUN_STATE_LABEL.running, 2),
   verifying: teamWord(ROW_STATES.running, RUN_STATE_LABEL.verifying, 2.2),
+  waiting_tool: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.waiting_tool, 2.6),
   waiting_external: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.waiting_external, 2.6),
   planned: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.planned, 4),
   done: teamWord(ROW_STATES.done, RUN_STATE_LABEL.done, 5),

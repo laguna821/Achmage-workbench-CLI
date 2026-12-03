@@ -84,3 +84,15 @@ describe("readiness by rule", () => {
     expect(providerRefusal("claude", { kind: "team", runId: "r", stepId: "s" }, off)).toBeNull();
   });
 });
+
+it("resolves duplicate skill names in each role's provider search order", async () => {
+  const draft = draftWith("claude", ["notes"]);
+  draft.roles.push({ ...draft.roles[0]!, name: "검토", provider: "codex" });
+  const { roles } = await checkReadiness(draft, facts({
+    skills: async (_folder, provider) => [
+      skill("notes", HOME + "/.claude/skills/notes", { shadowed: provider !== "claude" }),
+      skill("notes", HOME + "/.codex/skills/notes", { shadowed: provider !== "codex" }),
+    ],
+  })(PROJECT));
+  expect(roles.map(role => role.skills[0]?.state)).toEqual(["ready", "ready"]);
+});

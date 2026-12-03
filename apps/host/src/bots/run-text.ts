@@ -1,5 +1,6 @@
 import { breakFrames, INVISIBLE, LINE_BREAKERS_BUT_NEWLINE } from "./text-guard.ts";
 import type { DoneCriterion, WorkflowStep } from "@workbench/contracts";
+import { browserSessionName } from "@workbench/contracts";
 import { cutAt } from "../channels/shape.ts";
 import { cleanText } from "./draft.ts";
 import { basisInstruction } from "./result-basis.ts";
@@ -20,6 +21,7 @@ const CLOSE = "<<<자료 끝>>>";
 export const TEAM_USAGE = `workbench-team status
 workbench-team done --summary "<한두 문장>" --output <경로> [--output <경로>…] [--handover <인계 문서 경로>] [--lesson "<다음에도 쓸모 있을 교훈 한 줄>"]
 workbench-team ask --question "<질문>" [--choice <보기> --choice <보기>…]
+workbench-team wait --tool --for "<막힌 도구와 작업>"
 workbench-team wait --for "<무엇을 기다리는지>" [--until YYYY-MM-DD] [--key <회신 열쇠>] [--folder <프로젝트 안 폴더>]
 workbench-team lesson --text "<다음에도 쓸모 있을 교훈>"
 workbench-team verdict --pass | --rework --note "<고칠 점>"   (검토 · 확인 단계만; 확인 단계는 --met <번호> --evidence <경로> 도)
@@ -69,6 +71,7 @@ export function handoverName(entry: HandoverRef): string {
 }
 
 export type StepRequestInput = {
+  browser?: boolean;
   projectTitle: string;
   runTitle: string;
   goal: string;
@@ -100,6 +103,9 @@ export function stepRequest(input: StepRequestInput): string {
   lines.push(`목표: ${keep(input.goal, 600)}`);
   if (input.request) lines.push(`사람이 맡긴 일(이번 일감에 사람이 쓴 말): ${keep(input.request, 500)} — 승인한 계획의 이 단계를 이 일에 맞춰 하세요.`);
   lines.push(`이번 단계에서 할 일: ${keep(step.instruction, 600)}`);
+  if (input.browser && step.sessionId) {
+    lines.push(`프로젝트 웹 탭은 playwright-cli -s=${browserSessionName(step.sessionId)} project-tabs 로 찾으세요. 사용자가 지정한 탭은 tab-use <주소>, 새 탭은 tab-open <주소>로 연결한 뒤 snapshot으로 확인하세요. 프로젝트 HTML은 같은 명령의 project-preview "<프로젝트 상대 HTML 경로>"로 여세요. 이어서 screenshot 1280 720 또는 screenshot 390 844로 실제 화면을 찍고 반환된 PNG를 확인하세요. 키로 장을 넘길 때는 press ArrowRight를 씁니다. 권한 카드에서 기다리는 명령은 workbench-team ask로 다시 묻지 마세요. 외부 앱 창을 조작할 때만 workbench-desktop을 씁니다.`);
+  }
   if (input.personNote) lines.push(`사람의 지시(이번 시도에 사람이 붙인 말): ${keep(input.personNote, 500)} — 앞 시도의 결과는 프로젝트에 남아 있습니다. 이 말을 따라 이 단계를 다시 하세요.`);
   lines.push(`넘길 것: ${step.handsOver.length ? step.handsOver.map((entry) => keep(entry, 200)).join(", ") : "따로 정한 것 없음"}`);
   if (step.kind === "work") {
@@ -127,7 +133,7 @@ export function stepRequest(input: StepRequestInput): string {
     if (step.stance === "cross_examine") lines.push(...crossExamineStep());
   }
   lines.push(`사람에게 물을 것이 있으면: workbench-team ask --question "<질문>" [--choice <보기>…] 를 쓰고 이 턴을 마치세요.`);
-  lines.push(`바깥 회신을 기다려야 하면: workbench-team wait --for "<무엇>" [--until YYYY-MM-DD] 를 쓰고 이 턴을 마치세요.`);
+  lines.push(`도구가 막히면 workbench-team wait --tool --for "<막힌 작업>"을 쓰세요. 허락 요청이 이미 열려 있으면 그 결정만 기다리세요. 바깥 회신을 기다려야 하면: workbench-team wait --for "<무엇>" [--until YYYY-MM-DD] 를 쓰고 이 턴을 마치세요.`);
   lines.push("지금 상태와 넘겨받은 것: workbench-team status");
   const material: string[] = [];
   for (const entry of input.handovers) {
@@ -160,6 +166,11 @@ export function answerRequest(step: WorkflowStep, question: string, answer: stri
 export function holdRequest(step: WorkflowStep, title: string, choice: "once" | "add" | "deny"): string {
   const said = choice === "once" ? "이번만 허용했습니다. 같은 동작을 한 번 다시 해도 됩니다." : choice === "add" ? "허락 범위에 넣었습니다. 같은 동작을 다시 해도 됩니다." : "거절했습니다. 그 동작 없이 이어 가거나 workbench-team ask 로 물어 주세요.";
   return `[프로젝트 팀 단계 ${step.seq} · 허락 범위 밖 요청] 「${line(title, 200)}」: 사람이 ${said}`;
+}
+
+export function retryToolRequest(step: WorkflowStep, awaited: string, scrub: (text: string) => string): string {
+  return [`[프로젝트 팀 단계 ${step.seq} · 도구 다시 시도] 기존 결과를 확인하고 막힌 곳에서 같은 단계를 이어 가세요. 필요한 권한은 기존 절차로 확인하세요.`,
+    TEAM_MATERIAL, OPEN, line(awaited, 300, scrub), CLOSE].join("\n");
 }
 
 export type Arrival = { signal: "person" | "time" | "hub" | "folder"; note: string | null; file: string | null; key: string | null };

@@ -3,6 +3,7 @@ import type { DoneCriterion, EvidenceRef, RunAction, RunView, Session, Work, Wor
 import type { Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { grantRowState, heldStepRowState, runRowState, stepRowState } from "../row-state.ts";
+import { MemberToolStatus } from "./MemberToolStatus.tsx";
 import { LOCAL_TEAM_ACCESS, TeamControls } from "./TeamControls.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { EngineMark } from "../components/EngineMark.tsx";
@@ -89,6 +90,7 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
               );
             })}
           </span>
+          {!command.phone && <MemberToolStatus key={team.id} api={api} team={team} />}
           <span className="ui-card-foot">
             <span className="ui-card-foot-start">{proposal?.revisions ? `작전지도 ${proposal.revisions}판` : "작전지도"}</span>
             {command.phone ? null : <TeamControls api={api} team={team} onChange={reload} />}
@@ -117,7 +119,7 @@ function GrantCard({ data, phone = false, onPause, onRevoke, onRecord }: { data:
   return (
       <article className="ui-card team-grant" aria-label="허락 범위">
         <span className="ui-card-tags"><span>허락 범위</span><StateWord state={mark} />{grant.revision > 1 ? <span>{grant.revision}판</span> : null}</span>
-        {data.team?.localAccess && <p className="team-line">내 PC 전체 접근. {LOCAL_TEAM_ACCESS} 아래는 이 팀의 기본 작전지도입니다.</p>}
+        {data.team?.localAccess && <p className="team-line">팀 풀오토. {LOCAL_TEAM_ACCESS} 아래는 이 팀의 기본 작전지도입니다.</p>}
         <ul className="team-plan-list plain">{grantLines(grant).map((entry) => <li key={entry}>{entry}</li>)}</ul>
         {outsideWarning(grant) ? <p className="team-line" role="note" data-grant-warning="">{outsideWarning(grant)}</p> : null}
         <span className="ui-card-foot">

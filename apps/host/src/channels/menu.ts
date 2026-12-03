@@ -940,7 +940,7 @@ export class ChannelMenu {
     const on = new Set(this.notified(binding));
     const works = [...this.manager.view.works.values()].filter((work) => !this.core.hidden(work)).sort((a, b) => Number(on.has(b.id)) - Number(on.has(a.id)) || b.updatedAt - a.updatedAt).slice(0, 8);
     return {
-      text: "PC에서 시킨 일이 끝나거나 확인을 기다리면 이 채팅으로 알릴 프로젝트를 고르세요. 휴대폰에서 시킨 일의 답은 언제나 옵니다.",
+      text: "PC에서 시킨 일이 끝나거나 확인을 기다리면 이 채팅으로 알릴 프로젝트를 고르세요. 모든 프로젝트의 알림을 잠시 쉬려면 개인 채팅에서 「모든 알림 내일까지 미루기」라고 보내세요. 휴대폰에서 시킨 일의 답은 언제나 옵니다.",
       buttons: [...works.map((work): MenuButton[] => [{ label: `${on.has(work.id) ? "켜짐" : "꺼짐"} · ${this.clip(work.title, 22)}`, act: { a: "notify", workId: work.id } }]),
         [{ label: `${this.core.footerOn(this.fresh(binding)) ? "켜짐" : "꺼짐"} · 답 아래 꼬리말(모델·시간·맥락)`, act: { a: "footer" } }],
         [{ label: `${this.core.confirmOn(this.fresh(binding)) ? "켜짐" : "꺼짐"} · ${CONFIRM_ROW}`, act: { a: "confirm" } }], [BACK]],

@@ -149,6 +149,7 @@ export function progressLine(run: WorkflowRun | null): string {
     case "cancelled": return `그만두었습니다 · ${of}`;
     case "failed": return `멈췄습니다(실패) · ${of}`;
     case "waiting_person": return `${of} · 내 판단을 기다립니다`;
+    case "waiting_tool": return `${of} · 도구 복구를 기다립니다`;
     case "waiting_external": return `${of} · 바깥 회신을 기다립니다`;
     case "needs_check": return `${of} · 결과 확인이 필요합니다`;
     case "planned": return `${of} · 곧 시작합니다`;

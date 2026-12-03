@@ -59,8 +59,8 @@ describe("the update route", () => {
     const g = await gateway();
     expect((await g.api("POST", { action: "download", url: "https://evil.example/x.exe" })).status).toBe(400);
     const answer = await g.api("POST", { action: "check", url: "https://evil.example/", version: "9.9.9", file: "/tmp/x" });
-    expect(answer.json).toMatchObject({ state: "failed", available: null, message: "인터넷에 연결되지 않았습니다. 연결을 확인한 뒤 다시 눌러 주세요." });
-    expect(g.asked.every(url => url.startsWith("https://github.com/laguna821/Achmage-workbench-CLI/releases/latest/download/update.json"))).toBe(true);
+    expect(answer.json).toMatchObject({ state: "failed", available: null, message: "업데이트 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도하거나 릴리스에서 설치 파일을 받아 주세요." });
+    expect(new Set(g.asked)).toEqual(new Set(["", "/download/update.json", "/download/update.json.sig"].map(path => "https://github.com/laguna821/Achmage-workbench-CLI/releases/latest" + path)));
     expect(g.asked.length).toBeGreaterThan(0);
     // Without a verified manifest there is nothing to install.
     expect((await g.api("POST", { action: "install" })).json).toMatchObject({ state: "failed", message: "먼저 ‘업데이트 확인’을 눌러 주세요." });

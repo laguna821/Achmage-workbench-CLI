@@ -60,6 +60,19 @@ describe("the grant store", () => {
     expect(broker.createGrant(DRAFT, { expertId: "e1", missionId: "m1" }, "w1", "hash-1")).not.toBe(id);
   });
 
+  it("reports the bound team's effective grant after pause or revocation", () => {
+    const { broker } = kit();
+    const id = broker.createGrant(DRAFT, { teamId: "team-1" }, "w1", "h1");
+    expect(broker.memberGrantMode("s1", "team-1")).toBe("unbound");
+    broker.bindSession("s1", id);
+    expect(broker.memberGrantMode("s1", "other-team")).toBe("unbound");
+    expect(broker.memberGrantMode("s1", "team-1")).toBe("plan");
+    broker.pause(id);
+    expect(broker.memberGrantMode("s1", "team-1")).toBe("inactive");
+    broker.revoke(id);
+    expect(broker.memberGrantMode("s1", "team-1")).toBe("inactive");
+  });
+
   it("refuses a bad draft, subject, work or hash (each named)", () => {
     const { broker } = kit();
     const bad = (run: () => unknown, code: string) => { try { run(); throw new Error("no refusal"); } catch (error) { expect(error).toBeInstanceOf(HttpError); expect((error as HttpError).code).toBe(code); } };

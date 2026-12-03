@@ -57,14 +57,14 @@ describe("남은 계획 고치기 from a messenger", () => {
     expect(k.t.store.bots.runs.runJournal(run.id).some((entry) => entry.decision === "새 판을 승인함(사람) · 텔레그램에서 정함")).toBe(true);
   });
 
-  it("answers one question on the displayed amend revision from its Telegram card", async () => {
+  it("disambiguates two questions on one Telegram card and accepts a reply to the chosen prompt", async () => {
     const k = await setup();
     const { run } = await k.startedRun();
     await k.telegram.deliver(k.telegram.message("남은 계획 고치기: 자료 기준 변경"));
     await k.settle();
     const record = k.t.store.bots.list(run.workId).find((item) => item.entrance === "amend")!;
     const changes = changeLater(draftOf(k.t.store.bots.current(run.proposalId!)!.revision));
-    changes.openQuestions = [{ id: "source", text: "어느 기준을 쓸까요?", recommended: "새 판" }];
+    changes.openQuestions = [{ id: "source", text: "어느 기준을 쓸까요?", recommended: "새 판" }, { id: "other", text: "다른 기준은?" }];
     k.t.store.bots.append(record.id, changes, [], { kind: "person" }, k.clock.now, () => undefined);
     k.t.bus.publish({ type: "bots.changed", proposalId: record.id, workId: run.workId });
     await k.settle();
@@ -72,7 +72,13 @@ describe("남은 계획 고치기 from a messenger", () => {
     const binding = k.t.store.channels.bindings().find((entry) => entry.kind === "telegram")!;
     const shown = k.t.store.channels.mobile.cardRow(binding.id, card.id, card.revision)!;
     await press(k, k.telegram, "질문 1에 답하기", { cardId: card.id });
-    await k.telegram.deliver({ ...k.telegram.message("직접 확인한 판"), replyTo: shown.messageId, ...(shown.thread ? { thread: shown.thread } : {}) });
+    const firstPrompt = k.telegram.sent.findLast(entry => entry.out.text.includes("10분 안에"))!.messageId;
+    await press(k, k.telegram, "질문 2에 답하기", { cardId: card.id });
+    await k.telegram.deliver({ ...k.telegram.message("어느 질문인지 모를 답"), replyTo: shown.messageId, ...(shown.thread ? { thread: shown.thread } : {}) });
+    await k.settle();
+    expect(k.telegram.sent.at(-1)?.out.text).toContain("답할 항목의 번호");
+    expect(k.t.store.bots.current(record.id)!.revision.openQuestions.every(q => !q.answer)).toBe(true);
+    await k.telegram.deliver({ ...k.telegram.message("직접 확인한 판"), replyTo: firstPrompt, ...(shown.thread ? { thread: shown.thread } : {}) });
     await k.settle();
     expect(k.t.store.bots.current(record.id)!.revision.openQuestions[0]).toMatchObject({ answer: "직접 확인한 판", answerPlace: "telegram" });
   });

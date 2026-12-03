@@ -87,6 +87,7 @@ type Turn = { key: string; startedAt: number; prompts: number; interrupting: boo
 type Runtime = {
   sessionId: string;
   conn: AcpConnection;
+  suppliedMcp?: string[];
   ready: Promise<void>;
   acpSessionId: string | null;
   cwd: string;
@@ -204,6 +205,10 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   status() { return this.current; }
+
+  memberMcp(session: Session) {
+    return this.runtimes.get(session.id)?.suppliedMcp?.map(name => ({ name, state: "supplied" as const })) ?? null;
+  }
 
   async init() {
     await this.locate();
@@ -426,6 +431,7 @@ export class GeminiAdapter implements ProviderAdapter {
         if (!runtime.acpSessionId) throw new Error("agy가 대화 id를 주지 않았습니다.");
         this.sink.updateSession(session.id, { nativeSessionId: runtime.acpSessionId });
       }
+      runtime.suppliedMcp = mcpServers.map(server => server.name);
       this.openedConfig(runtime, opened);
     })();
     try {

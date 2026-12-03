@@ -104,7 +104,7 @@ export function CardView({ api, card, onReload, onDecided, paused = false, first
       <p className="entry-body person-card-judgement"><span className="person-card-label">정할 것</span> {card.judgement}</p>
       {card.systemInitiated ? <p className="entry-note person-card-quiet" data-nothing-until-pressed="">{NOTHING_UNTIL_PRESSED}</p> : null}
       <div className="person-card-choices" role="group" aria-label="고를 수 있는 것">
-        {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} disabled={Boolean(busy)} onChange={(event) => setUseLocal(event.target.checked)} /> 팀원 전체 접근 · 내 PC의 파일과 설치 도구 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
+        {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} disabled={Boolean(busy)} onChange={(event) => setUseLocal(event.target.checked)} /> 팀 풀오토 · 내 PC 전체 접근 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
         {textChoice ? (
           <textarea className="team-answer-field person-card-text" rows={2} value={text} aria-label={textChoice.label} placeholder={textChoice.id === "answer" ? "답을 적어 주세요" : textChoice.id === "rewrite" ? "「고쳐서 다시」: 팀원에게 보낼 고칠 점 한 줄" : "적을 말 (없어도 됩니다)"}
             onChange={(event) => setText(event.target.value)} disabled={Boolean(busy) || (paused && sends(textChoice.id))} />

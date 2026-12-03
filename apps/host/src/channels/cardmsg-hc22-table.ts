@@ -1,3 +1,4 @@
+import { browserSessionName } from "@workbench/contracts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { STOP_KINDS, type PermissionRequest, type PersonCard, type StopKind } from "@workbench/contracts";
@@ -82,7 +83,11 @@ export async function state(k: MobileKit) {
   }));
   const list = await k.cards.list();
   return {
-    runs, sent: k.t.sent.map((entry) => entry.text.replace(/[0-9a-f-]{36}/g, "<id>")), answers: [...k.answers],
+    runs,
+    sent: k.t.sent.map(entry => entry.text
+      .replace(`-s=${browserSessionName(entry.sessionId)}`, "-s=<this worker>")
+      .replace(/[0-9a-f-]{36}/g, "<id>")),
+    answers: [...k.answers],
     calls: k.calls.map((call) => call.replace(/:(PC|텔레그램|Slack|휴대폰)$/, "")), open: list.cards.map((card) => card.kind).sort(),
   };
 }

@@ -21,6 +21,7 @@ export type CardProposals = {
   open(): { id: string; workId: string | null; snoozedUntil: number | null; state: string }[];
   current(id: string): { revision: ProposalRevision; number: number } | null;
   view(id: string): Promise<ProposalView>;
+  teamCreationBlocker?(id: string, workId: string | null, revision: ProposalRevision): string | null;
   /** 승인 exactly as the approve route does it (precheck, approve bound to the hash, the provisioning started). */
   approve(id: string, hash: string, proceed: boolean, localAccess?: boolean): Promise<string>;
   /** 0.5.8 51g: 「이대로 받기」 for a no-team answer, as its route does it (`acceptNoTeam`, bound to the hash); one line. */
@@ -157,6 +158,8 @@ export class CardService {
       const made = runCards({
         run, work: works.get(run.workId)?.title ?? null, folder: works.get(run.workId)?.cwd ?? null, scrub,
         localAccess: team?.localAccess === true,
+        toolHasHold: step => this.options.runs.toolHasHold(step),
+        canRetryHold: this.options.runs.hooks.canRetryHold,
         additionProblem: (grantId, sessionId, request) => {
           const result = this.options.grants?.additionFor(grantId, sessionId, request);
           return result && !result.ok ? result.why : null;
@@ -182,6 +185,7 @@ export class CardService {
         const { revision } = current;
         // 51g: a no-team answer (없애기 · 도구 하나) has no roles or steps and is a card too, taken with 「이대로 받기」.
         const noTeam = revision.kind !== "new_expert" && isNoTeam(revision);
+        if (!noTeam && proposals.teamCreationBlocker?.(record.id, record.workId, revision)) continue;
         if (noTeam ? !proposals.accept : revision.kind === "new_expert" ? !revision.expert?.missions.length : !revision.roles.length || !revision.steps.length) continue;
         const view = await proposals.view(record.id);
         if (!view.plan) continue;
@@ -311,6 +315,9 @@ export class CardService {
         if (!runId) throw new HttpError(409, "card_changed", CARD_CHANGED);
         await runs.end(runId, place);
         return `${where} 일감을 끝냈습니다.`;
+      case "waiting_tool":
+        await step((r, s) => runs.retry(r, s, place));
+        return `${where} 도구 다시 시도를 선택했습니다.`;
       case "waiting_external":
         await step((r, s) => runs.arrived(r, s, text ? { note: text } : {}, place));
         return `${where} 회신이 왔다고 알렸습니다.`;

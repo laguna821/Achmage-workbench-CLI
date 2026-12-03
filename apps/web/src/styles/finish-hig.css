@@ -301,7 +301,7 @@
 /* Lite, measured: without any soft or inset shadow the software webview is within a few ms of 클래식 (scroll 29 vs 22,
    tab switch 73 vs 58), so lite drops them all; the sheets keep a 1 px hairline as an outline (cheap). */
 :root[data-finish="hig"][data-finish="hig"][data-finish-lite] *:not(:focus-visible) { box-shadow: none !important; }
-:root[data-finish="hig"][data-finish="hig"][data-finish-lite] :is(.nav-rail, .body > .sidebar, .body > .panes, .body > main, .hig-composer) { outline: 1px solid color-mix(in oklab, var(--color-ink) 12%, transparent); outline-offset: -1px; }
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] :is(.nav-rail, .body > .sidebar, .body > .panes, .body > main, .hig-composer:not(:focus-within)) { outline: 1px solid color-mix(in oklab, var(--color-ink) 12%, transparent); outline-offset: -1px; }
 :root[data-finish="hig"][data-finish="hig"][data-finish-lite] .hig-composer { background: var(--surface); }
 
 /* ── G4: the editors (unit G; the owner 2026-12-03: an editor's inside stays the 이음오피스 / 한글 편집기's own). HIG stops at

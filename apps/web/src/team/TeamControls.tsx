@@ -4,16 +4,16 @@ import type { Api } from "../api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { teamApi } from "./team-api.ts";
 
-export const LOCAL_TEAM_ACCESS = "모든 팀원이 내 PC의 파일과 설치한 명령·스킬을 사용합니다. Claude와 Codex에는 설정된 개인 MCP도 연결됩니다. 보호 경로·외부 발송·실행 한도는 별도로 판정합니다.";
+export const LOCAL_TEAM_ACCESS = "팀원이 로컬 파일·명령, 설치한 스킬, 연결된 MCP와 프로젝트 웹 탭을 자동으로 사용합니다. 외부 발송, 보호 경로와 실행 한도에는 해당 규칙이 적용됩니다.";
 
 export function TeamControls({ api, team, onChange }: { api: Api; team: Team; onChange: () => void }) {
   const [choice, setChoice] = useState<"access" | "disband" | null>(null);
   const local = team.localAccess === true;
-  const accessLabel = local ? "작전지도 범위로 변경" : "팀원 전체 접근으로 변경";
+  const accessLabel = local ? "작전지도 범위로 변경" : "팀 풀오토로 변경";
   const calls = teamApi(api);
   return (
     <span className="team-keys">
-      <span className="team-muted">{local ? "내 PC 전체 접근" : "작전지도 범위"}</span>
+      <span className="team-muted">{local ? "팀 풀오토 · 내 PC 전체 접근" : "작전지도 범위"}</span>
       <button type="button" className="text-button small" onClick={() => setChoice("access")} disabled={team.state !== "active"}>{accessLabel}</button>
       <button type="button" className="text-button small" onClick={() => setChoice("disband")}>팀 해산</button>
       {choice === "access" && <ConfirmDialog title={accessLabel} confirmLabel={accessLabel} busyLabel="바꾸는 중…"

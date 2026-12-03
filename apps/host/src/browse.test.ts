@@ -6,7 +6,9 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { browserSessionName, type AccessMode, type AgentBrowserStatus, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
-import { AgentBrowser, readSignedIn, signedInSites } from "./browse.ts";
+import { AgentBrowser, readSignedIn, signedInSites, type BrowseHost } from "./browse.ts";
+import { Store } from "./store.ts";
+import { GrantBroker } from "./bots/grant-broker.ts";
 import { browserCommandKind } from "./browse-policy.ts";
 import { claudeSdkEnv, engineEnv } from "./engine-env.ts";
 
@@ -22,7 +24,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(access: AccessMode = "full", provider: Session["provider"] = "claude", waitGraceMs?: number, cliPath = FAKE_CLI) {
+function setup(access: AccessMode = "full", provider: Session["provider"] = "claude", waitGraceMs?: number, cliPath = FAKE_CLI, host: Partial<BrowseHost> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "wb-browse-"));
   const cwd = mkdtempSync(join(tmpdir(), "wb-browse-work-"));
   dirs.push(dataDir, cwd);
@@ -46,6 +48,7 @@ function setup(access: AccessMode = "full", provider: Session["provider"] = "cla
       state.session = { ...state.session, ...patch };
     },
     publish: (status) => statuses.push(status),
+    ...host,
   });
   const name = browserSessionName(session.id);
   /** The wrapper as an engine's shell runs it: by name on PATH, in the work folder. */
@@ -74,6 +77,54 @@ function setup(access: AccessMode = "full", provider: Session["provider"] = "cla
 }
 
 describe("agent browser through the wrapper", () => {
+  it.each(["codex", "claude", "gemini"] as const)("%s local team opens its project preview in auto mode without a second decision", async provider => {
+    const opened: string[] = [];
+    let broker: GrantBroker;
+    let local = true;
+    const f = setup("auto", provider, undefined, FAKE_CLI, {
+      previewReader: id => broker.previewReader(id),
+      takeApproval: (id, args, cwd) => broker.browserApproval(id, args, cwd),
+      openPage: async (_id, url) => { opened.push(url); return { needsNavigation: false }; },
+      hasPage: () => opened.length > 0,
+      pageUrl: () => opened.at(-1),
+      pageControl: id => ({ generation: 1, owner: id }),
+      pageCommand: async (_sessionId, id, command, args) => {
+        if (command === "project-capture") {
+          expect(args).toEqual([opened.at(-1), "390", "844"]);
+          return { id, pageId: "slide", screenshot: { png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" } };
+        }
+        expect(command).toBe("snapshot");
+        return { id, pageId: "slide", observation: { text: "슬라이드 1/15", observedAt: 1, documentNonce: id, target: { pageId: "slide", profileId: "project", navigationRevision: 1, capabilities: ["observe"] } } };
+      },
+    });
+    const store = new Store(join(f.dataDir, "team.sqlite"));
+    try {
+      broker = new GrantBroker({ store: store.grants,
+        view: () => ({ provider, workId: f.work.id, cwd: f.work.cwd, actor: { kind: "team", runId: "r", stepId: "s" }, requestId: "turn" }),
+        fixed: () => ({ home: f.dataDir, roots: [], gatewayPorts: [45000], needles: [] }), scrub: s => s, notice: () => {}, localMember: () => local });
+      const grant = broker.createGrant({ engines: [provider], files: { read: "project", write: "project" }, tools: [], commands: { allow: [] }, network: { fetch: "none" }, effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, budget: { maxRunsPerDay: 1, maxSteps: 1, maxConcurrent: 1, expiresAt: null } }, { teamId: "t" }, f.work.id, "plan");
+      store.grants.bind(f.state.session.id, grant, 1);
+      const url = "http://127.0.0.1:8763/index.html";
+      const args = [`-s=${f.name}`, "tab-open", url];
+      const result = await f.cli(args);
+      expect(result).toEqual({ code: 0, out: expect.stringContaining("슬라이드 1/15") });
+      expect(opened).toEqual([url]);
+      writeFileSync(join(f.work.cwd, "발표 슬라이드.html"), "<h1>슬라이드 1/15</h1>");
+      const preview = await f.cli([`-s=${f.name}`, "project-preview", "발표 슬라이드.html"]);
+      expect(preview).toEqual({ code: 0, out: expect.stringContaining("슬라이드 1/15") });
+      expect(await (await fetch(opened.at(-1)!)).text()).toBe("<h1>슬라이드 1/15</h1>");
+      const capture = await f.cli([`-s=${f.name}`, "screenshot", "390", "844"]);
+      expect(capture.code).toBe(0);
+      const file = capture.out.match(/\[Screenshot\]\((.*?\.png)\)/)?.[1];
+      expect(file && readFileSync(file).subarray(1, 4).toString()).toBe("PNG");
+      expect(f.approvals()).toEqual([]);
+      local = false;
+      expect(broker.browserApproval(f.state.session.id, args, f.work.cwd)).toBe(false);
+      broker.pause(grant);
+      expect((await fetch(opened.at(-1)!)).status).toBe(404);
+      expect(await f.cli([`-s=${f.name}`, "snapshot"])).toMatchObject({ code: 1, out: expect.stringContaining("읽기 허락이 끝났습니다") });
+    } finally { store.close(); }
+  });
   it("runs a session's commands in its own window and reports the page", async () => {
     const { browser, name, cli, statuses } = setup("full");
     const opened = await cli([`-s=${name}`, "open", "https://example.com"]);

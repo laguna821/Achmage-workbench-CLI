@@ -16,6 +16,7 @@ export type AnswerResult = RunView & { hold?: HoldOutcome | null };
 
 export const teamApi = (api: Api) => ({
   teams: (workId: string) => api.request<Team[]>("GET", `/api/bots/teams${q(workId)}`),
+  readiness: (teamId: string) => api.request<import("@workbench/contracts").MemberToolReadiness[]>("GET", `/api/bots/teams/${id(teamId)}/readiness`),
   access: (team: Team, localAccess: boolean) => api.request<Team>("POST", `/api/bots/teams/${id(team.id)}/access`, { revision: team.revision, localAccess }),
   disband: (teamId: string) => api.request<Team>("POST", `/api/bots/teams/${id(teamId)}/disband`, {}),
   runs: (workId: string) => api.request<WorkflowRun[]>("GET", `/api/bots/runs${q(workId)}`),

@@ -17,6 +17,7 @@ const KINDS: Record<string, BrowserCommandKind> = {
   wait: "read",
   search: "navigate",
   snapshot: "read",
+  "project-preview": "read",
   find: "read",
   screenshot: "read",
   pdf: "read",
@@ -272,8 +273,10 @@ export function describeRef(snapshot: string, ref: string): string | null {
  * reminder (the engine can read `playwright-cli --help`).
  */
 export function browserInstructions(name: string, engine: "lightpanda" | "chromium" = "chromium"): string {
+  const visible = `프로젝트 웹 탭은 playwright-cli -s=${name} project-tabs 로 찾으세요. tab-use <현재 주소>로 기존 탭에 연결합니다. 같은 사이트에 탭이 하나면 사이트 주소로도 연결됩니다. 새 웹 탭은 tab-open <http(s) 주소>로 열고 snapshot으로 확인하세요. 로컬 HTML은 project-preview <프로젝트 상대 경로>로 여세요. 이 탭에서 screenshot 1280 720 또는 screenshot 390 844로 화면을 찍을 수 있습니다.`;
   if (engine === "lightpanda") return [
     "[Achmage Workbench · Lightpanda 백그라운드 브라우저]",
+    visible,
     `기본 웹 탐색은 화면 없는 Lightpanda입니다. 명령은 workbench-browser -s=${name} <명령>으로 실행합니다. Chromium 창을 열 필요가 없습니다.`,
     "- open/goto <URL>, search <검색어>, snapshot [노드번호], find <이름>, read [CSS선택자], links, extract <JSON선택자스키마>를 사용하세요. 수집할 영역과 필드를 좁히고 같은 페이지를 반복해서 전부 읽지 마세요.",
     "- 클릭/입력은 관찰한 노드번호 또는 선택자로 click <대상>, fill <대상> <값>, press <키>, select <대상> <값>. wait <선택자>로 동적 로딩을 기다립니다. 상태가 바뀌면 다시 관찰하세요.",
@@ -283,6 +286,7 @@ export function browserInstructions(name: string, engine: "lightpanda" | "chromi
   ].join("\n");
   return [
     "[Achmage Workbench · 브라우저]",
+    visible,
     `이 세션은 사용자 화면에 보이는 Chromium 창 하나를 Playwright CLI(\`playwright-cli\`)로 쓸 수 있습니다. 이 세션의 브라우저 이름은 \`${name}\`입니다. 명령마다 \`-s=${name}\`을 붙이세요.`,
     `- 예: \`playwright-cli -s=${name} open https://example.com\` → \`playwright-cli -s=${name} snapshot\`(요소 ref가 있는 페이지 구조, 주소·제목 포함) → \`playwright-cli -s=${name} click e15\`.`,
     "- 자주 쓰는 명령: open <주소>(창이 없으면 열고 이동), goto <주소>, snapshot, find \"글자\", click <ref>, fill <ref> \"글\", type \"글\", press Enter, select <ref> <값>, go-back, tab-list, tab-select <번호>, screenshot, close. 나머지는 `playwright-cli --help`.",

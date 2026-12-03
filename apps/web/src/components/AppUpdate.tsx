@@ -86,7 +86,9 @@ export function AppUpdateRows({ status, act, onOpenUrl, onReveal, onQuit }: {
     case "failed":
       state = { text: "업데이트하지 못했습니다", tone: "warn" };
       hint = status.message;
-      control = key(next ? "다시 시도" : "업데이트 확인", () => act(next ? "install" : "check"));
+      control = <>{key(next ? "다시 시도" : "업데이트 확인", () => act(next ? "install" : "check"))}
+        {status.kind === "nsis" && key("Windows 설치 파일 직접 받기", () => onOpenUrl("https://github.com/laguna821/Achmage-workbench-CLI/releases/latest/download/Achmage.Workbench.Windows.x64.exe"))}
+        {key("GitHub 릴리스 열기", () => onOpenUrl("https://github.com/laguna821/Achmage-workbench-CLI/releases/latest"))}</>;
       break;
   }
   // After the restart: one quiet line under the version (gone with the next check).

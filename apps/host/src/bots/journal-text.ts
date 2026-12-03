@@ -24,7 +24,7 @@ export type JournalFact =
   | { kind: "verdict"; role: string; seq: number; reviewedRole: string; verdict: "passed" | "rework"; note: string | null; met: { n: number; evidence: string[] }[]; unmet: number[]; nextRole: string | null; attempt: number; last: boolean }
   | { kind: "asked"; role: string; seq: number; question: string; choices: number }
   | { kind: "held"; role: string; seq: number; title: string }
-  | { kind: "waits"; role: string; seq: number; awaited: string; until: number | null; key: boolean; folder: string | null }
+  | { kind: "waits"; tool?: boolean; role: string; seq: number; awaited: string; until: number | null; key: boolean; folder: string | null }
   | { kind: "answered"; role: string; seq: number; answer: string; hold: "once" | "add" | "deny" | null; delivery: Delivery | "turn_continues" }
   | { kind: "resumed"; role: string; seq: number; signal: "person" | "time" | "hub" | "folder"; until: number | null; file: string | null; note: string | null; delivery: Delivery }
   | { kind: "needs_check"; role: string; seq: number; cause: "lost" | "restart" | "no_done" | "outputs" | "check"; missing: OutputFact[] }
@@ -165,6 +165,8 @@ export function journalText(fact: JournalFact): JournalText {
         checked: `「${line(fact.role, 40)}」의 요청 하나가 허락 범위 밖이라 실행하지 않았습니다: 「${line(fact.title, 200)}」.`,
         judgement: null, decision: null, next: "사람이 「이번만 허용」, 「범위에 추가」, 「거절」 중 하나를 고르면 이어 갑니다." };
     case "waits": {
+      if (fact.tool) return { kind: "waiting", who: member(fact.role), title: `${fact.seq}단계 · 도구 복구 대기`,
+        checked: line(fact.awaited, 300), judgement: null, decision: null, next: "도구가 복구되면 사용자가 같은 단계에서 다시 시도할 수 있습니다." };
       const until = fact.until ? ` ${day(fact.until)}까지 기다리고, 그날이 되면 회신이 없어도 한 번 이어 갑니다.` : "";
       const ends = ["사람이 「회신 옴」을 누름", ...(fact.until ? ["정한 날짜가 됨"] : []), ...(fact.key ? ["열쇠가 맞는 전달이 옴"] : []), ...(fact.folder ? ["지켜보는 폴더에 파일이 생김"] : [])];
       return { kind: "waiting", who: member(fact.role), title: `${fact.seq}단계 · 회신 기다림`,

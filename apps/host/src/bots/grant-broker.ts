@@ -6,8 +6,9 @@ import { HttpError } from "../errors.ts";
 import { realTarget } from "../providers/gemini-map.ts";
 import { readGrant } from "./draft.ts";
 import { GrantStore } from "./grant-store.ts";
-import { decide, denyResolve, effectOf, executionOf, plainResolve, type PolicyContext } from "./policy-decide.ts";
-import { effectOfTool, inside, type FixedDeny } from "./policy-rules.ts";
+import { decide, denyResolve, effectOf, executionOf, ownBrowserArgs, plainResolve, type PolicyContext } from "./policy-decide.ts";
+import { browserCommandKind } from "../browse-policy.ts";
+import { deniedPath, effectOfTool, inside, type FixedDeny } from "./policy-rules.ts";
 import { parseCommandLine, plainLine, programChain } from "./policy-command.ts";
 import { isCoveredFetchProgram, readFetch } from "./policy-net.ts";
 
@@ -54,6 +55,7 @@ export type GrantBrokerOptions = {
    * provisioning). Such a conversation gets the draft rule whatever its grant is — revoked, expired or none at all.
    */
   member?: (sessionId: string) => boolean;
+  projectPreview?: (sessionId: string) => boolean;
   localMember?: (sessionId: string, teamId: string) => boolean;
 };
 
@@ -143,16 +145,58 @@ const isSubject = (value: unknown): value is GrantSubject => {
 export const grantIdOf = (subject: GrantSubject, workId: string, revisionHash: string) =>
   `grant-${createHash("sha256").update(JSON.stringify(["teamId" in subject ? { teamId: subject.teamId } : { expertId: subject.expertId, missionId: subject.missionId }, workId, revisionHash])).digest("hex").slice(0, 32)}`;
 
-function fingerprint(request: PermissionRequest): string | null {
+function fingerprint(request: PermissionRequest, sessionId: string): string | null {
+  // A change of engine approval envelope does not change an exact Workbench browser command.
+  const args = browserArgsOf(request);
+  if (args) {
+    const own = ownBrowserArgs(args, sessionId);
+    return own ? JSON.stringify(["browser", own, request.cwd ?? null]) : null;
+  }
   if (request.kind === "other" && executionOf(request) === request) return null;
   return JSON.stringify([request.kind, request.tool, request.targets, request.cwd ?? null, request.effect ?? null]);
 }
 
-function allowanceKey(request: PermissionRequest, grantId: string, revision: number, actor: RequestActor | null): string | null {
-  const target = fingerprint(request);
+function browserArgsOf(request: PermissionRequest): string[] | null {
+  const action = executionOf(request);
+  if (action.kind !== "command" || action.targets.length !== 1) return null;
+  const parsed = parseCommandLine(action.targets[0]!);
+  if (!parsed.ok || parsed.operators.length || parsed.opaque.length || parsed.commands.length !== 1) return null;
+  const command = parsed.commands[0]!;
+  if (command.redirects.length || !["workbench-browser", "playwright-cli"].includes(command.words[0]!)) return null;
+  return command.words.slice(1);
+}
+
+function teamBrowserObservation(args: string[]): boolean {
+  const [command, argument] = args;
+  if (!command) return false;
+  const kind = browserCommandKind(command);
+  return kind === "read" || kind === "navigate" || ["tab-open", "tab-use", "project-tabs"].includes(command)
+    || (command === "press" && args.length === 2 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(argument!));
+}
+
+// The key stays local. Only exact commands with an explicit folder can be compared.
+function observeLedger<T>(record: () => T): T | undefined {
+  try { return record(); } catch { return undefined; } // Missing evidence is unknown, never grounds to rerun a tool.
+}
+
+function ledgerCommand(session: string, cwd: string, identity: readonly unknown[]): string {
+  return createHash("sha256").update(JSON.stringify([session, cwd, ...identity])).digest("hex");
+}
+
+function ledgerRequestKey(sessionId: string, raw: PermissionRequest): string | null {
+  const request = executionOf(raw);
+  if (request.kind !== "command" || !request.cwd || request.targets.length !== 1 || !request.targets[0]) return null;
+  const argv = browserArgsOf(request);
+  const args = argv && ownBrowserArgs(argv, sessionId);
+  if (argv && !args) return null;
+  return ledgerCommand(sessionId, request.cwd, args ? ["browser", args] : ["command", request.targets[0]]);
+}
+
+function allowanceKey(sessionId: string, request: PermissionRequest, grantId: string, revision: number, actor: RequestActor | null): string | null {
+  const target = fingerprint(request, sessionId);
   if (!target) return null;
   const scope = actor?.kind === "team" ? [actor.runId, actor.stepId] : actor;
-  return JSON.stringify([grantId, revision, scope, target]);
+  return createHash("sha256").update(JSON.stringify([grantId, revision, scope, target])).digest("hex");
 }
 
 /** Open holds kept per conversation (the oldest are dropped past this; each keeps its own count). */
@@ -167,8 +211,8 @@ export class GrantBroker {
   private readonly holdListeners = new Set<(hold: GrantHold) => void>();
   /** Refusal lines already shown this turn (`sessionId\0requestId\0kind` → count). */
   private readonly lines = new Map<string, { count: number; first: string }>();
-  /** 이번만 허용: exactly this request, once, in this conversation. */
-  private readonly allowances = new Map<string, Set<string>>();
+  /** A provider accepted the shell call. Its own browser spool consumes the same decision, in the same turn. */
+  private readonly browserApprovals = new Map<string, { turn: string; actions: Set<string> }>();
   /** Decisions per grant and day while its use was never reported (`grantId\0day` → count). */
   private readonly unreported = new Map<string, number>();
 
@@ -315,6 +359,17 @@ export class GrantBroker {
     return grant && grant.state !== "revoked" ? grant : null;
   }
 
+  /** The effective mode for this member's running turn, or its next team turn if idle. A read never dispatches work. */
+  memberGrantMode(sessionId: string, teamId: string): import("@workbench/contracts").MemberToolReadiness["grant"] {
+    const view = this.options.view(sessionId);
+    const id = this.options.store.grantOfSession(sessionId);
+    const grant = id ? this.get(id) : null;
+    if (!view || !grant || !("teamId" in grant.subject) || grant.subject.teamId !== teamId || grant.workId !== view.workId) return "unbound";
+    if (grant.state !== "active") return "inactive";
+    if (view.requestId) return this.localMember(view, this.effectiveGrant(sessionId, view.requestId)) ? "local" : "plan";
+    return view.sessionId && this.options.localMember?.(view.sessionId, teamId) ? "local" : "plan";
+  }
+
   /** Under a grant: the engine runs so that every action is asked, never with 전체 접근. */
   governed(sessionId: string): boolean { return this.grantOf(sessionId) !== null || this.readOnlyNow(sessionId, this.options.view(sessionId)?.requestId ?? null); }
 
@@ -333,11 +388,9 @@ export class GrantBroker {
     const view = this.options.view(sessionId);
     const grant = hold ? this.options.store.get(hold.grantId) : this.effectiveGrant(sessionId, view?.requestId ?? null);
     if (!grant || (hold && grant.revision !== hold.grantRevision)) throw new HttpError(409, "grant_changed", "허락 범위가 바뀌었습니다. 현재 권한으로 요청을 다시 확인해 주세요.");
-    const set = this.allowances.get(sessionId) ?? new Set<string>();
-    const key = allowanceKey(request, grant.id, grant.revision, hold ? hold.actor : view?.actor ?? null);
+    const key = allowanceKey(sessionId, request, grant.id, grant.revision, hold ? hold.actor : view?.actor ?? null);
     if (key === null) return;
-    set.add(key);
-    this.allowances.set(sessionId, set);
+    this.options.store.rememberOnce(sessionId, key, this.now());
   }
 
   // ── holds ──
@@ -366,17 +419,24 @@ export class GrantBroker {
     const grant = this.effectiveGrant(sessionId, view.requestId);
     const unattended = Boolean(view.requestId && this.options.store.unattended(view.requestId));
     if (!grant && !unattended) return { decision: "ask" };
-    const allowances = this.allowances.get(sessionId);
-    const key = grant && allowanceKey(request, grant.id, grant.revision, view.actor);
-    const context: PolicyContext = { ...this.contextFor(view, grant, unattended), once: () => key !== null && Boolean(allowances?.has(key)) };
+    const key = grant && allowanceKey(sessionId, request, grant.id, grant.revision, view.actor);
+    const context: PolicyContext = { ...this.contextFor(view, grant, unattended), once: () => key !== null && this.options.store.takeOnce(sessionId, key) };
     if (grant && grant.id !== READ_ONLY_ID) this.noteUnreported(sessionId, view, grant);
     const decision = decide(context, view.actor, request);
-    if (decision.decision === "allow" && decision.rule === "once" && key !== null) allowances?.delete(key);
+    if (decision.decision === "allow" && decision.rule === "once") {
+      const args = browserArgsOf(request);
+      if (args && request.cwd && view.requestId) this.browserApproval(sessionId, args, request.cwd, true);
+    }
     if (decision.decision === "ask") return decision;
     const scrubbed = this.scrubRequest(request);
+    const actor = view.actor, requestId = view.requestId;
+    if (actor?.kind === "team" && requestId && JSON.stringify(request) === JSON.stringify(scrubbed)) {
+      const exact = ledgerRequestKey(sessionId, request);
+      if (exact) observeLedger(() => this.options.store.finishPermissionRetry(actor.runId, actor.stepId, exact, requestId, decision.decision === "hold" || decision.decision === "deny", this.now()));
+    }
     this.options.store.audit({ at: this.now(), sessionId, requestId: view.requestId, actor: view.actor, request: scrubbed, decision });
     if (decision.decision === "deny" || decision.decision === "hold") this.say(sessionId, view.requestId, decision.decision, this.options.scrub(decision.message));
-    if (decision.decision === "hold") this.hold(sessionId, view, grant!, scrubbed);
+    if (decision.decision === "hold") this.hold(sessionId, view, grant!, scrubbed, JSON.stringify(request) === JSON.stringify(scrubbed));
     return decision;
   }
 
@@ -401,6 +461,109 @@ export class GrantBroker {
     });
   }
 
+  browserApproval(sessionId: string, argv: string[], cwd: string, issue = false): boolean {
+    const args = ownBrowserArgs(argv, sessionId);
+    const view = this.options.view(sessionId);
+    if (!args || !view?.requestId) return false;
+    const grant = this.effectiveGrant(sessionId, view.requestId);
+    if (!grant || grant.state !== "active" || (grant.budget.expiresAt !== null && grant.budget.expiresAt <= this.now())) return false;
+    const turn = JSON.stringify([view.requestId, view.actor, grant.id, grant.revision, this.localMember(view, grant)]);
+    let entry = this.browserApprovals.get(sessionId);
+    if (entry && entry.turn !== turn) { this.browserApprovals.delete(sessionId); entry = undefined; }
+    const key = JSON.stringify([realTarget(cwd, view.cwd), args]);
+    if (issue) {
+      if (!entry) {
+        entry = { turn, actions: new Set() };
+        this.browserApprovals.set(sessionId, entry);
+        if (this.browserApprovals.size > 500) this.browserApprovals.delete(this.browserApprovals.keys().next().value!);
+      }
+      entry.actions.add(key);
+      return true;
+    }
+    const authorized = entry?.actions.delete(key);
+    if (entry && !entry.actions.size) this.browserApprovals.delete(sessionId);
+    if (authorized) return true;
+    // A native harness can run the wrapper without a permission callback. At the browser boundary
+    // consult the current team grant for the same navigation or observation.
+    if (!this.localMember(view, grant) || !teamBrowserObservation(args)) return false;
+    if (argv.some(arg => !arg || /['\r\n\0]/.test(arg))) return false;
+    const line = "playwright-cli " + argv.map(arg => /\s/.test(arg) ? `'${arg}'` : arg).join(" ");
+    const request: PermissionRequest = { kind: "command", targets: [line], cwd, tool: "workbench-browser", title: "프로젝트 브라우저", detail: null };
+    if (JSON.stringify(browserArgsOf(request)) !== JSON.stringify(argv)) return false;
+    return decide(this.contextFor(view, grant, false), view.actor, request).decision === "allow";
+  }
+
+  /** Each local preview asset uses the current read policy; a revoked, rebound or moved team
+   * cannot continue serving the old directory through its previously opened page. */
+  previewReader(sessionId: string): (file: string) => boolean {
+    const initial = this.options.view(sessionId);
+    const bound = this.options.store.grantOfSession(sessionId);
+    return file => {
+      const view = this.options.view(sessionId);
+      if (!initial || !view || initial.workId !== view.workId || initial.cwd !== view.cwd || bound !== this.options.store.grantOfSession(sessionId)) return false;
+      const grant = this.effectiveGrant(sessionId, view.requestId);
+      const context = this.contextFor(view, grant, false);
+      if (!inside(context.project, file) || deniedPath(file, "read", context.fixed, context.project)) return false;
+      if (!grant) return !bound && !this.options.member?.(sessionId);
+      return decide(context, view.actor, { kind: "read", targets: [file], tool: "project-preview", title: "프로젝트 미리보기", detail: null }).decision === "allow";
+    };
+  }
+
+  private ledgerScope(hold: GrantHold) {
+    if (!hold.exactCommandForLedger || hold.actor?.kind !== "team" || hold.requests.length !== 1 || (hold.count ?? 1) !== 1) return null;
+    const key = ledgerRequestKey(hold.sessionId, hold.requests[0]!);
+    return key ? { run: hold.actor.runId, step: hold.actor.stepId, key } : null;
+  }
+
+  permissionRetryRecorder(holdId: string) {
+    const cut = holdId.indexOf("|");
+    if (cut < 0) return;
+    const hold = observeLedger(() => this.options.store.hold(holdId.slice(0, cut), holdId.slice(cut + 1) || null));
+    const scope = hold && this.ledgerScope(hold);
+    if (!scope) return;
+    const { run, step, key } = scope;
+    return {
+      refused: (requestId?: string) => {
+        if (requestId) observeLedger(() => this.options.store.finishPermissionRetry(run, step, key, requestId, true, this.now()));
+        else observeLedger(() => this.options.store.permissionEvent(run, step, key, "retry_refused", this.now()));
+      },
+      expect: (requestId: string) => { observeLedger(() => this.options.store.expectPermissionRetry(run, step, key, requestId)); },
+    };
+  }
+
+  /** Capture the actor, exact argv and approval at command start, before any await can change the active turn. */
+  observeSharedCommand(sessionId: string, argv: string[], cwd: string) {
+    const view = this.options.view(sessionId);
+    const actor = view?.actor, requestId = view?.requestId;
+    const args = ownBrowserArgs(argv, sessionId);
+    if (actor?.kind !== "team" || !args?.length || !cwd) return null;
+    const key = ledgerCommand(sessionId, cwd, ["browser", args]);
+    const store = this.options.store;
+    let approval = observeLedger(() => store.latestApproval(actor.runId, actor.stepId, key));
+    return {
+      approved: () => { approval = observeLedger(() => store.permissionEvent(actor.runId, actor.stepId, key, "approved", this.now())); },
+      executed: () => {
+        const id = approval;
+        if (id != null) observeLedger(() => store.observedExecution(id, this.now()));
+        if (requestId) observeLedger(() => store.finishPermissionRetry(actor.runId, actor.stepId, key, requestId, false, this.now()));
+      },
+    };
+  }
+
+  /** Recheck every held operation before offering a retry, without using an owner's one-time grant. */
+  canRetryHold(holdId: string): boolean {
+    const cut = holdId.indexOf("|");
+    if (cut < 0) return false;
+    const sessionId = holdId.slice(0, cut);
+    const hold = this.options.store.hold(sessionId, holdId.slice(cut + 1) || null);
+    const view = this.options.view(sessionId);
+    if (!hold || !view || !hold.requests.length) return false;
+    const grant = this.effectiveGrant(sessionId, hold.requestId);
+    const context = this.contextFor({ ...view, actor: hold.actor }, grant, false);
+    return Boolean(context.localTeam && (hold.count ?? hold.requests.length) === hold.requests.length && hold.requests.every(request =>
+      (hold.localAccess !== true && request.kind === "other" && !request.targets.length) || decide(context, hold.actor, request).decision === "allow"));
+  }
+
   private localMember(view: GrantSessionView, grant: ApprovalGrant | null): boolean {
     return Boolean(view.sessionId && (view.actor?.kind === "team" || view.actor?.kind === "person") && grant && grant.state === "active"
       && grant.id !== READ_ONLY_ID && "teamId" in grant.subject
@@ -414,6 +577,8 @@ export class GrantBroker {
       grant, provider: view.provider, project: realTarget(view.cwd, "/"), unattended, now: this.now(), fixed: this.options.fixed(),
       resolve: plainResolve, denyResolve, readable: this.options.readable ?? [],
       localTeam: this.localMember(view, grant),
+      projectPreview: view.sessionId ? this.options.projectPreview?.(view.sessionId) : false,
+      sessionId: view.sessionId,
       gatewayServers: view.sessionId ? this.options.gatewayServers?.(view.sessionId) ?? [] : [],
       usage: grant && grant.id !== READ_ONLY_ID ? this.options.store.usage(grant.id) : null,
     };
@@ -464,6 +629,12 @@ export class GrantBroker {
    * A stored outside effect cannot be approved here. Requests past the 50 kept in a hold are counted only.
    */
   answerHold(sessionId: string, requestId: string | null, choice: "once" | "add" | "deny"): { grant: ApprovalGrant | null; requests: PermissionRequest[]; added: PermissionRequest[]; notAdded: { request: PermissionRequest; why: string }[] } {
+    const result = this.options.store.transaction(() => this.applyHoldAnswer(sessionId, requestId, choice));
+    if (result instanceof HttpError) throw result;
+    return result;
+  }
+
+  private applyHoldAnswer(sessionId: string, requestId: string | null, choice: "once" | "add" | "deny") {
     if (choice !== "once" && choice !== "add" && choice !== "deny") throw new HttpError(400, "hold_choice", "이번만 허용 / 범위에 추가 / 거절 중 하나여야 합니다.");
     const hold = this.options.store.hold(sessionId, requestId);
     if (!hold) throw new HttpError(404, "hold_missing", "그 대기 요청이 없습니다.");
@@ -472,13 +643,13 @@ export class GrantBroker {
     // Discard the whole approval so none of its requests acquires a local grant or a one-time allowance.
     if (choice !== "deny" && requests.some((request) => request.effect ?? effectOf(executionOf(request)))) {
       this.clearHold(sessionId, requestId);
-      throw new HttpError(409, "hold_outward", OUTWARD_DRAFT_FIRST);
+      return new HttpError(409, "hold_outward", OUTWARD_DRAFT_FIRST);
     }
     const added: PermissionRequest[] = [];
     const notAdded: { request: PermissionRequest; why: string }[] = [];
     let grant = this.options.store.get(hold.grantId);
     if (choice === "once") {
-      if (requests.some((request) => fingerprint(request) === null)) throw new HttpError(409, "hold_not_identified", "실행 대상을 식별할 수 없는 요청입니다. 기존 요청을 거절하거나 팀 접근 방식을 정한 뒤 다시 시도해 주세요.");
+      if (requests.some((request) => fingerprint(request, sessionId) === null)) throw new HttpError(409, "hold_not_identified", "실행 대상을 식별할 수 없는 요청입니다. 기존 요청을 거절하거나 팀 접근 방식을 정한 뒤 다시 시도해 주세요.");
       for (const request of requests) this.allowOnce(sessionId, request, hold);
     }
     if (choice === "add") {
@@ -491,6 +662,10 @@ export class GrantBroker {
         if (notAdded.length) added.length = 0;
         else if (added.length) grant = this.widen(grant.id, plan.draft);
       }
+    }
+    if (choice === "once" || (choice === "add" && added.length)) {
+      const scope = this.ledgerScope(hold);
+      if (scope) observeLedger(() => this.options.store.permissionEvent(scope.run, scope.step, scope.key, "approved", this.now()));
     }
     if (choice !== "add" || added.length) this.clearHold(sessionId, requestId);
     this.options.store.audit({
@@ -606,7 +781,7 @@ export class GrantBroker {
     this.options.notice(sessionId, { kind: "notice", id: `grant-${kind}:${requestId ?? sessionId}`, level: "info", text: line, at: this.now() });
   }
 
-  private hold(sessionId: string, view: GrantSessionView, grant: ApprovalGrant, request: PermissionRequest) {
+  private hold(sessionId: string, view: GrantSessionView, grant: ApprovalGrant, request: PermissionRequest, exact: boolean) {
     const open = this.options.store.hold(sessionId, view.requestId);
     if (open) {
       if (open.requests.length < REQUESTS_PER_HOLD) open.requests.push(request);
@@ -614,7 +789,7 @@ export class GrantBroker {
       this.options.store.saveHold(open);
       return;
     }
-    const hold: GrantHold = { sessionId, requestId: view.requestId, grantId: grant.id, grantRevision: grant.revision, actor: view.actor, requests: [request], at: this.now(), count: 1 };
+    const hold: GrantHold = { sessionId, requestId: view.requestId, grantId: grant.id, grantRevision: grant.revision, actor: view.actor, requests: [request], at: this.now(), count: 1, exactCommandForLedger: exact && executionOf(request).kind === "command", localAccess: this.localMember(view, grant) };
     this.options.store.saveHold(hold);
     this.options.store.trimHolds(sessionId, HOLDS_PER_SESSION);
     for (const listener of this.holdListeners) {

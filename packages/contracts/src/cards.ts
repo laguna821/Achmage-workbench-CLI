@@ -28,7 +28,7 @@ export type StopKind =
   | import("./amend.ts").AmendStopKind;
 
 /** What goes on by itself but stays visible (rule 2): never counted as a stop, never in the attention number. */
-export type PassageKind = "usage_wait" | "waiting_external" | "answered_again" | "paused";
+export type PassageKind = "usage_wait" | "waiting_tool" | "waiting_external" | "answered_again" | "paused";
 
 /** One choice as the registry fixes it: `widens` the person's grant, or acts `outward` (leaves the computer). */
 export type StopChoiceDef = { id: string; label: string; widens: boolean; outward: boolean; /** The choice carries the person's own words. */ text?: boolean };
@@ -116,6 +116,7 @@ export const STOP_KIND_LIST = Object.keys(STOP_KINDS) as StopKind[];
 /** What each passage is (its row on the screens) and what may be done on it (never required). */
 export const PASSAGE_KINDS: Record<PassageKind, { title: string; why: string; actions: StopChoiceDef[] }> = {
   usage_wait: { title: "사용 한도로 기다림", why: "풀리는 시각에 저절로 이어 가므로 사람이 정할 것이 없다", actions: [c("now", "지금 보내기"), c("end", "여기까지")] },
+  waiting_tool: { title: "도구 복구 대기", why: "도구를 다시 사용할 수 있을 때 같은 단계를 이어 갑니다", actions: [c("retry", "도구 다시 시도")] },
   waiting_external: { title: "회신 기다림", why: "바깥에서 올 것을 기다린다(날짜 · 열쇠 · 폴더로도 끝난다)", actions: [c("arrived", "회신 옴", { text: true })] },
   answered_again: { title: "앞서 한 답으로 이어 감", why: "사람이 이미 답한 것을 다시 묻지 않는다(규칙 10)", actions: [] },
   paused: { title: "멈춤", why: "사람이 멈췄다. 이어 가기 전에는 새 요청을 보내지 않는다", actions: [c("resume", "이어 가기")] },

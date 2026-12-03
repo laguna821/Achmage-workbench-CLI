@@ -6,6 +6,8 @@ use tauri::{Manager, Webview};
 
 #[path = "../src/shared_browser.rs"]
 mod shared_browser;
+#[path = "../src/webview_capture.rs"]
+mod webview_capture;
 
 // shared_browser's internal-origin guard optionally looks up this production state type.
 #[allow(dead_code)]
@@ -160,6 +162,30 @@ async fn run(app: &tauri::AppHandle, base: &str, isolation: &PathBuf, checks: &m
     let untouched = eval(&b, "({value:document.querySelector('#search').value,url:location.href})").await?;
     check(checks, "separate-page-not-mutated", untouched["value"] == "" && untouched["url"] == b_url, untouched)?;
 
+    // Capture the same unprivileged project webview off-screen and on-screen. The actual
+    // media-query colors distinguish a responsive render from scaling the previous bitmap.
+    let preview_url = std::env::var("BROWSER_CHECK_PREVIEW_URL").map_err(|_| "Missing project preview URL")?;
+    execute(app, &caller, "check-a", "open-project-preview", json!({"kind":"navigate","url":preview_url}), &ai, Value::Null).await?;
+    wait_document(&a, &preview_url).await?;
+    for _ in 0..50 {
+        if eval(&a, "document.querySelector('h1')?.textContent || ''").await? == "project-assets-loaded" { break; }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let held = execute(app, &caller, "check-a", "inspect-project", json!({"kind":"snapshot"}), &ai, Value::Null).await?;
+    check(checks, "project-html-assets", held["observation"]["text"].as_str().unwrap_or("").contains("project-assets-loaded"), json!({"url":preview_url}))?;
+    for (width, height, color, name) in [(1280, 720, [24,68,108], "desktop"), (390, 844, [204,69,15], "mobile")] {
+        use base64::Engine;
+        if name == "mobile" { command(app, &caller, json!({"kind":"present","pages":[]})).await?; }
+        let shot = execute(app, &caller, "check-a", &format!("capture-{name}"), json!({"kind":"capture-preview","url":preview_url,"width":width,"height":height}), &ai, held["observation"].clone()).await?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(shot["screenshot"]["png"].as_str().ok_or("Missing capture")?).map_err(|e| e.to_string())?;
+        let image = tauri::image::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        let mid = ((image.height() / 2) * image.width() + image.width() / 2) as usize * 4;
+        check(checks, &format!("project-html-{name}-pixels"), image.rgba().get(mid..mid+3) == Some(&color),
+            json!({"width":image.width(),"height":image.height(),"pixel":image.rgba().get(mid..mid+4),"url":preview_url}))?;
+    }
+    // Return the test tab to its original visible pane for the following visible-state checks.
+    command(app, &caller, json!({"kind":"present","pages":[{"pageId":"check-a","x":30,"y":90,"width":620,"height":440,"visible":true}]})).await?;
+    assert_geometry(checks, &caller, &a, &baseline, 30.0, 90.0, 620, 440, "project-preview-pane-restored").await?;
     // A real server-issued HttpOnly fixture cookie is reused by the SAME native page.
     // No real user account or cookie export is involved.
     execute(app, &caller, "check-a", "fixture-signin", json!({"kind":"navigate","url":format!("{base}/fixture-signin")}), &ai, Value::Null).await?;

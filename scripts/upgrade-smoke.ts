@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { Artifact, Folder, ProjectPage, ProjectStage, Session, Snapshot, TranscriptItem, Work } from "@workbench/contracts";
+import type { AppUpdateStatus, Artifact, Folder, ProjectPage, ProjectStage, Session, Snapshot, TranscriptItem, Work } from "@workbench/contracts";
 import { appLayout, client, installStandIns, type Gateway, type Result } from "./setup-smoke.ts";
 import legacyManifest from "../packaging/windows-legacy-v0.2.2.json" with { type: "json" };
 
@@ -118,6 +118,16 @@ async function main() {
     const { call, bytes } = client(gateway);
     check("실제 설치본이 기본 데이터 폴더를 사용", () => assert.equal(resolve(gateway!.dataDir), resolve(defaultData)));
     if (phase === "seed") {
+      if (process.env.UPGRADE_FROM === "v0.5.7") {
+        const update = await call<AppUpdateStatus>("POST", "/api/host/app-update", { action: "check" });
+        writeFileSync(join(out, "old-app-update.json"), JSON.stringify(update, null, 2));
+        check("0.5.7 설정의 업데이트 확인으로 공개 Windows 설치본 발견", () => {
+          assert.equal(update.installed, "0.5.7");
+          assert.equal(update.kind, "nsis");
+          assert.equal(update.state, "available", update.message ?? "Expected an available update");
+          if (process.env.UPGRADE_TO) assert.equal("v" + update.available?.version, process.env.UPGRADE_TO);
+        });
+      }
       const initial = await call<Snapshot>("GET", "/api/snapshot");
       check("설치기가 만든 설정만 허용하고 기존 사용자 기록은 없음", () => assert.ok(!initial.works.length && !initial.sessions.length && !initial.artifacts.length && !initial.folders.length));
     }

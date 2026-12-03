@@ -29,6 +29,7 @@ export function attachOffers(options: {
   const expert = (id: string) => { try { return experts.get(id); } catch { return null; } };
   const offers = new OfferService({
     store: store.bots, channels: store.channels, service: bots.service, provisions: bots.provisions, runs: bots.runs, cases: () => bots.cases,
+    quietUntil: workId => manager.notifications?.snoozedUntil?.(workId) ?? null,
     sessions: () => manager.view.sessions, works: () => manager.view.works, expert,
     createSession: (workId, request, activate) => manager.createSession(workId, request, activate),
     markCreator: (sessionId, proposalId) => manager.markCreator(sessionId, proposalId),

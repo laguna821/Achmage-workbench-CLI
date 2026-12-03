@@ -62,7 +62,7 @@ export function useShownPanel(sessionId: string | null) {
   }, [panels, owner, sessionId]);
 }
 
-type AttentionApi = Pick<Api, "attention" | "readAttention" | "readAllAttention" | "attentionTarget" | "claimAttention" | "attentionPresence">;
+type AttentionApi = Partial<Pick<Api, "snoozeProjectAttention" | "isRemote">> & Pick<Api, "attention" | "readAttention" | "readAllAttention" | "attentionTarget" | "claimAttention" | "attentionPresence">;
 export type AttentionState = { supported: boolean | null; list: AttentionList; loading: boolean; error: string | null; hostId: string | null };
 const later = (a: number | null, b: number | null) => a === null ? b : b === null ? a : Math.max(a, b);
 const problem = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -131,6 +131,12 @@ export class AttentionInbox {
     this.publish({ list: this.list([entry, ...this.value.list.events.filter(row => row.id !== id)]) });
   };
   /** 모두 읽음 (0.5.5): the host's answer replaces the list; returns how many were read and how many open ones stayed. */
+  canSnoozeAll = () => Boolean(this.api?.snoozeProjectAttention && !this.api.isRemote);
+  snoozeProject = async (workId: string | null) => {
+    if (!this.api?.snoozeProjectAttention) throw new Error("프로젝트 알림을 미룰 수 없습니다.");
+    await this.api.snoozeProjectAttention(workId);
+    await this.refresh();
+  };
   readAll = async (): Promise<{ read: number; kept: number } | null> => {
     if (!this.api || this.value.supported !== true) return null;
     const hostId = this.value.hostId, epoch = this.epoch, result = await this.api.readAllAttention();

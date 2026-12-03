@@ -311,8 +311,8 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
             {unanswered.length || answered.length ? (
               <div className="team-plan-block">
                 <SectionLabel count={unanswered.length || undefined}>정할 것</SectionLabel>
-                <PlanQuestions key={proposal.id} api={api} proposalId={proposal.id} hash={revision.hash} questions={unanswered} disabled={approved || command.phone} onDone={reload} />
-                {command.phone && unanswered.length ? <p className="team-quiet-line" data-plan-phone-questions="">정할 것에 따로 답하는 것은 PC에서 합니다. 휴대폰에서 승인하면 추천대로 둡니다.</p> : null}
+                <PlanQuestions key={JSON.stringify([state.hostId, proposal.id])} api={api} hostId={state.hostId} proposalId={proposal.id} hash={revision.hash} questions={unanswered} disabled={approved || !command.may("decide")} onDone={reload} />
+                {command.phone && !command.may("decide") && unanswered.length ? <p className="team-quiet-line" data-plan-phone-questions="">{command.why}</p> : null}
                 {answered.length ? (
                   <ul className="team-plan-list plain team-answered">
                     {answered.map((question) => <li key={question.id}>{question.text} <strong>{question.answer}</strong> <span className="team-muted" data-answered-by={question.answeredBy ?? "creator"}>({ANSWERED_BY[question.answeredBy ?? "creator"] ?? ANSWERED_BY.creator})</span></li>)}
@@ -352,7 +352,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
         </footer>
       ) : revision && !approved && CLOSED_LINE[proposal.state] === undefined ? (
         <footer className="team-plan-foot">
-          {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} onChange={(event) => setUseLocal(event.target.checked)} /> 팀원 전체 접근 · 내 PC의 파일과 설치 도구 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
+          {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} onChange={(event) => setUseLocal(event.target.checked)} /> 팀 풀오토 · 내 PC 전체 접근 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
           {approveChoice ? (
             <span className="team-plan-note" data-plan-effect="">{line ?? `고르면: ${approveChoice.effect} 고칠 곳은 대화에서 말하면 새 판이 됩니다.`}</span>
           ) : ask !== null ? (

@@ -1062,10 +1062,10 @@ kbd {
   content: "";
   position: absolute;
   z-index: 5;
-  top: -2px;
+  top: calc(0px - var(--e-border));
   left: calc(var(--e-radius) - var(--e-border));
   right: calc(var(--e-radius) - var(--e-border));
-  height: 2px;
+  height: var(--e-border);
   pointer-events: none;
   background: linear-gradient(90deg, transparent, var(--engine-pass) 35% 65%, transparent) 0 0 / 30% 100% no-repeat;
   animation: composer-working calc(var(--dur-slow) * 5) var(--ease-in-out) infinite;
@@ -1080,17 +1080,22 @@ kbd {
   }
 }
 
-/* With "빛" on (외형): the luminous trail orbiting the input (CMDS Achmage composer orbit), on
-   top of the engine line, which keeps its pass. */
+/* The progress line and the orbit share the input's actual border box. Only one moves at a time. */
+[data-glow="soft"] .hig-composer[data-provider][data-phase="waiting"]::before,
+[data-glow="neon"] .hig-composer[data-provider][data-phase="waiting"]::before {
+  content: none;
+  animation: none;
+}
+
 [data-glow="soft"] .composer[data-phase="waiting"]::after,
 [data-glow="neon"] .composer[data-phase="waiting"]::after {
   content: "";
   position: absolute;
   z-index: 5;
-  inset: -2px;
-  padding: var(--space-3xs);
+  inset: calc(0px - var(--e-border));
+  padding: var(--e-border);
   pointer-events: none;
-  border-radius: calc(var(--e-radius) + var(--radius-well));
+  border-radius: inherit;
   background: conic-gradient(
     from var(--orbit-angle),
     transparent 0 56%,
@@ -1099,7 +1104,6 @@ kbd {
     var(--motion) 84%,
     transparent 94% 100%
   );
-  filter: var(--orbit-filter);
   -webkit-mask:
     linear-gradient(var(--mask-ink) 0 0) content-box,
     linear-gradient(var(--mask-ink) 0 0);
@@ -1115,6 +1119,15 @@ kbd {
   to {
     --orbit-angle: 360deg;
   }
+}
+
+.decision-history > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--space-2xs) 0;
+  color: var(--muted);
+  font: 500 var(--text-xs)/var(--leading-ui) var(--font-ui);
+  cursor: pointer;
 }
 
 /* Waiting for the first output: three dots that take turns. */
@@ -1715,7 +1728,10 @@ kbd {
   }
 
   /* No pass travels: the running line stands dashed with the pass colour, still one hue. */
+  [data-glow] .hig-composer[data-provider][data-phase="waiting"]::before,
   .hig-composer[data-provider][data-phase="waiting"]::before {
+    content: "";
+    animation: none;
     background: repeating-linear-gradient(90deg, var(--engine-pass) 0 8px, transparent 8px 16px);
   }
 
@@ -1780,21 +1796,14 @@ kbd {
   color: var(--engine-own, var(--engine-gemini));
 }
 
-/* The input's top edge is its own edge, whichever engine it sends to (the engine is named by its
-   mark beside send). While a turn runs the edge carries the progress pass in the "at work" teal
-   (--engine-pass, see "composer-working"): state, never the engine's colour. */
+/* Unfocused and focused inputs use the same continuous border on all four sides. */
 .hig-composer[data-provider] {
-  --engine-line: var(--composer-border);
   --engine-pass: var(--color-teal);
 }
 
-.hig-composer[data-provider],
 .hig-composer[data-provider]:focus-within {
-  border-top-width: 2px;
-  border-top-color: var(--engine-line);
+  border-color: var(--color-focus);
 }
-/* Skin 2: focused, the whole edge is the focus teal (top included). */
-.hig-composer[data-provider]:not([data-quiet]):focus-within { border-top-color: var(--color-focus); }
 
 .menu-engine {
   display: inline-flex;

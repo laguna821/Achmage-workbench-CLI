@@ -67,7 +67,7 @@ export const SLACK_SCOPES = ["chat:write", "im:history", "files:read", "files:wr
  */
 export const SLACK_OPTIONAL_SCOPES = ["groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"] as const;
 /** The optional scopes a project channel needs together. */
-export const SLACK_CHANNEL_SCOPES = ["groups:write", "groups:write.invites", "groups:history"] as const;
+export const SLACK_CHANNEL_SCOPES = ["groups:write", "groups:write.invites", "groups:history", "groups:read"] as const;
 
 /**
  * 0.5.8 51c 「다시 확인」: the scopes a bot token holds now (auth.test's `x-oauth-scopes`), read again after the person
@@ -1008,6 +1008,7 @@ export class SlackAdapter implements ChannelAdapter {
   async edit(chat: ChatRef, messageId: string, out: Out): Promise<void> {
     // A shared file is not a message that can be rewritten.
     if (messageId.startsWith("file:")) return;
+    if (out.privateRecipient) await this.requirePrivate(chat.chatId, out.privateRecipient);
     if (out.plain) {
       const kept = out.text.length > TEXT_LIMIT ? `${splitText(out.text, TEXT_LIMIT - 1)[0]!}…` : out.text;
       try {

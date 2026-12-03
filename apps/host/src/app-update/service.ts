@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppUpdateAction, AppUpdateStatus, HostUpdateBlocker } from "@workbench/contracts";
-import { downloadAsset, fetchSmall, updateSource, type Fetch, type UpdateSource } from "./download.ts";
+import { downloadAsset, fetchSmall, publicReleaseVersion, updateSource, versionSource, type Fetch, type UpdateSource } from "./download.ts";
 import { assetKindFor, isNewer, MANIFEST_MAX_BYTES, parseManifest, releaseUrl, SIGNATURE_MAX_BYTES, trustedKeys, UpdateRefused, verifyManifestSignature, type UpdateManifest } from "./manifest.ts";
 import { resultFile, sha256File, type InstallPlan, type InstallResult } from "./install.ts";
 import type { InstallInfo } from "./kind.ts";
@@ -153,12 +153,16 @@ export class AppUpdates {
     this.set({ state: "checking", message: null });
     try {
       const source = this.options.source ?? updateSource();
-      const [manifestBytes, signature] = await Promise.all([
-        fetchSmall(source, "update.json", MANIFEST_MAX_BYTES, this.options.fetch),
-        fetchSmall(source, "update.json.sig", SIGNATURE_MAX_BYTES, this.options.fetch),
-      ]);
-      if (!verifyManifestSignature(manifestBytes, signature, this.options.keys ?? trustedKeys())) throw new UpdateRefused("signature", SIGNATURE);
-      const manifest = parseManifest(manifestBytes);
+      let manifest: UpdateManifest;
+      try {
+        manifest = await this.signedManifest(source);
+      } catch (error) {
+        if (!(error instanceof UpdateRefused) || (error.code !== "source" && error.code !== "network")) throw error;
+        const version = await publicReleaseVersion(source, this.options.fetch);
+        if (!version) throw error;
+        manifest = await this.signedManifest(versionSource(source, version));
+        if (manifest.version !== version) throw new UpdateRefused("version", "공개 릴리스와 서명된 업데이트 정보의 판이 다릅니다.");
+      }
       this.settings.lastCheckedAt = this.now(); this.writeSettings();
       this.manifest = manifest;
       this.saved = null;
@@ -166,8 +170,18 @@ export class AppUpdates {
     } catch (error) {
       // A quiet check at start says nothing when it fails; 설정 shows the last state.
       if (quiet) { this.set({ state: this.manifest ? "available" : "idle", message: null }); return; }
+      this.manifest = null;
       this.fail(error);
     }
+  }
+
+  private async signedManifest(source: UpdateSource) {
+    const [bytes, signature] = await Promise.all([
+      fetchSmall(source, "update.json", MANIFEST_MAX_BYTES, this.options.fetch),
+      fetchSmall(source, "update.json.sig", SIGNATURE_MAX_BYTES, this.options.fetch),
+    ]);
+    if (!verifyManifestSignature(bytes, signature, this.options.keys ?? trustedKeys())) throw new UpdateRefused("signature", SIGNATURE);
+    return parseManifest(bytes);
   }
 
   /** The quiet check: at start and then at most once a day, only while the switch is on. */
@@ -190,7 +204,7 @@ export class AppUpdates {
         // Older downloads are not kept: only this version's folder stays.
         for (const entry of existsSync(this.dir) ? readdirSync(this.dir) : []) if (/^\d+\.\d+\.\d+/.test(entry) && entry !== manifest.version) rmSync(join(this.dir, entry), { recursive: true, force: true });
         this.set({ state: "downloading", progress: 0, message: null });
-        await downloadAsset(this.options.source ?? updateSource(), asset, target, { fetch: this.options.fetch, onProgress: fraction => { const percent = Math.floor(fraction * 100); if (percent !== this.progress) this.set({ progress: percent }); }, roomFactor: this.options.install.kind === "user-folder" ? 6 : 2 });
+        await downloadAsset(versionSource(this.options.source ?? updateSource(), manifest.version), asset, target, { fetch: this.options.fetch, onProgress: fraction => { const percent = Math.floor(fraction * 100); if (percent !== this.progress) this.set({ progress: percent }); }, roomFactor: this.options.install.kind === "user-folder" ? 6 : 2 });
       }
       this.set({ state: "verifying", progress: null });
       if (await sha256File(target) !== asset.sha256) { rmSync(target, { force: true }); throw new UpdateRefused("checksum", "내려받은 파일이 게시된 것과 다릅니다. 설치하지 않았습니다."); }

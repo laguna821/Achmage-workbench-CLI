@@ -8,6 +8,17 @@ import type { JournalEntry, WorkflowRun, WorkflowStep } from "@workbench/contrac
 
 type Row = Record<string, unknown>;
 
+// The 12-19 slide workflow saved its tool outage using this exact old signal.
+function readStep(row: Row): WorkflowStep {
+  const step = JSON.parse(String(row.data)) as WorkflowStep;
+  const wait = step.waiting;
+  if (step.state === "waiting_external" && wait?.kind === "external" && wait.key === "slide-browser-command-unblocked"
+    && !wait.outward && !wait.until && !wait.folder && !wait.arrived && !wait.signal) {
+    return { ...step, state: "waiting_tool", waiting: { kind: "tool", for: wait.for, since: wait.since } };
+  }
+  return step;
+}
+
 export type RunRecord = Omit<WorkflowRun, "steps">;
 
 export class RunStore {
@@ -53,7 +64,10 @@ export class RunStore {
   // ── runs and steps ──────────────────────────────────────────────────────────────────────────
 
   private toRun(row: Row): WorkflowRun {
-    return { ...(JSON.parse(String(row.data)) as RunRecord), steps: this.steps(String(row.id)) };
+    const record = JSON.parse(String(row.data)) as RunRecord;
+    const steps = this.steps(String(row.id));
+    const state = record.state === "waiting_external" && steps.some(step => step.state === "waiting_tool") ? "waiting_tool" : record.state;
+    return { ...record, state, steps };
   }
 
   run(id: string): WorkflowRun | null {
@@ -102,12 +116,12 @@ export class RunStore {
   }
 
   steps(runId: string): WorkflowStep[] {
-    return (this.db.prepare(`SELECT data FROM workflow_steps WHERE run_id = ? ORDER BY seq, id`).all(runId) as Row[]).map((row) => JSON.parse(String(row.data)) as WorkflowStep);
+    return (this.db.prepare(`SELECT data FROM workflow_steps WHERE run_id = ? ORDER BY seq, id`).all(runId) as Row[]).map(readStep);
   }
 
   step(id: string): WorkflowStep | null {
     const row = this.db.prepare(`SELECT data FROM workflow_steps WHERE id = ?`).get(id) as Row | undefined;
-    return row ? (JSON.parse(String(row.data)) as WorkflowStep) : null;
+    return row ? readStep(row) : null;
   }
 
   /** 0.5.8 55a (B3): a step an approved amended plan adds (in the caller's transaction). */
@@ -132,8 +146,9 @@ export class RunStore {
 
   /** Steps of a conversation in one of `states` (a member works one step at a time). */
   stepsOf(sessionId: string, states: readonly string[]): WorkflowStep[] {
-    const marks = states.map(() => "?").join(", ");
-    return (this.db.prepare(`SELECT data FROM workflow_steps WHERE session_id = ? AND state IN (${marks}) ORDER BY seq`).all(sessionId, ...states) as Row[]).map((row) => JSON.parse(String(row.data)) as WorkflowStep);
+    const indexedStates = states.includes("waiting_tool") ? [...new Set([...states, "waiting_external"])] : states;
+    const marks = indexedStates.map(() => "?").join(", ");
+    return (this.db.prepare(`SELECT data FROM workflow_steps WHERE session_id = ? AND state IN (${marks}) ORDER BY seq`).all(sessionId, ...indexedStates) as Row[]).map(readStep).filter(step => states.includes(step.state));
   }
 
   // ── a grant's dispatches today (0.5.7 B5: the budget's runsToday, kept across restarts) ─────

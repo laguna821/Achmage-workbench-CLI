@@ -37,6 +37,7 @@ import {
 } from "./browse-policy.ts";
 import { cmdLauncherSource, launcherSource, wrapperSource } from "./browse-wrapper.ts";
 import { daemonRun, daemonSocket, hideDecoded, hideTyped, hostPageOf, SHOWN, type HostPage } from "./browse-host.ts";
+import { ProjectHtmlPreviews } from "./project-html-preview.ts";
 import { HttpError } from "./errors.ts";
 import { contentReason, needlesOf, turn, type Needles } from "./channels/file-scan.ts";
 import { LightpandaBrowser, LightpandaInstall, LIGHTPANDA_HELP } from "./browse-lightpanda.ts";
@@ -153,15 +154,21 @@ class Refusal extends Error {}
 export type BrowseHost = {
   /** The session, its work and the access it runs with now; null when unknown. */
   lookup(sessionId: string): { session: Session; work: Work; access: AccessMode } | null;
+  previewReader?(sessionId: string): (canonicalPath: string) => boolean;
+  observeSharedCommand?(sessionId: string, args: string[], cwd: string): { approved(): void; executed(): void } | null;
+  takeApproval?(sessionId: string, args: string[], cwd: string): boolean;
   sessions(): Session[];
   upsertItem(sessionId: string, item: TranscriptItem): void;
   updateSession(sessionId: string, patch: Partial<Session>): void;
   publish(status: AgentBrowserStatus): void;
+  waitForPage?(sessionId: string, url: string): Promise<void>;
+  pageUrl?(sessionId: string): string | undefined;
   pageControl?(sessionId: string): BrowserControl;
   /** Tab sleep: the session's shared page, if it rests, is opened again before it is used. */
   wakePage?(sessionId: string): Promise<void>;
   hasPage?(sessionId: string): boolean;
-  openPage?(sessionId: string, url: string): Promise<unknown>;
+  projectTabs?(sessionId: string): { site: string; title: string }[];
+  openPage?(sessionId: string, url: string, existing?: boolean): Promise<{ needsNavigation: boolean }>;
   pageCommand?(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl): Promise<BrowserJobResult>;
 };
 
@@ -303,6 +310,7 @@ export function helpArgv(argv: string[]): string[] | null {
 }
 
 export class AgentBrowser {
+  private readonly projectPreviews = new ProjectHtmlPreviews();
   readonly paths: BrowserPaths;
   private readonly options: AgentBrowserOptions;
   private readonly chromiumInstaller: BrowserInstaller;
@@ -449,6 +457,15 @@ export class AgentBrowser {
     return this.status();
   }
 
+  hasProjectPreview(sessionId: string) {
+    if (!this.projectPreviews.has(sessionId)) return false;
+    try {
+      const address = this.host?.pageUrl?.(sessionId);
+      return Boolean(address && this.projectPreviews.isBound(sessionId, address));
+    } catch { return false; }
+  }
+  closeProjectPreview(sessionId: string) { this.projectPreviews.close(sessionId); }
+
   // ---- sessions, spool folders and the Codex thread map --------------------------------------
 
   /** A session changed (its browser switch, thread id, archive): keep its spool folder and the thread map right. */
@@ -465,6 +482,7 @@ export class AgentBrowser {
       mkdirSync(dir, { recursive: true });
       this.watchSpool(name);
     } else if (before?.on) {
+      this.projectPreviews.close(session.id);
       this.watchers.get(name)?.close();
       this.watchers.delete(name);
       // Waiting wrappers see the folder gone and stop at once.
@@ -550,48 +568,95 @@ export class AgentBrowser {
     const entry = sessionId ? this.host?.lookup(sessionId) : null;
     if (!sessionId || !entry || !entry.session.browser) throw new Refusal(`세션 ${name}의 Workbench 브라우저가 꺼져 있습니다. 사용자에게 입력창 아래 '브라우저'를 켜 달라고 하세요.`);
     const parsed = parseCliArgs(request.args);
-    const tabOpen = parsed.command === "tab-open";
+    const existingTab = parsed.command === "tab-use";
+    const projectPreview = parsed.command === "project-preview";
+    const tabOpen = projectPreview || parsed.command === "tab-open" || existingTab;
+    const listProjectTabs = parsed.command === "project-tabs";
     let shared = Boolean(entry.session.pageAgent || this.host?.hasPage?.(sessionId));
     // Help and the version change nothing. Only the exact help form counts, and the CLI gets the
     // argv written here, never the engine's own (`state-save -- --help` would run state-save).
     const help = helpArgv(request.args);
-    if (help) return shared ? { code: 0, stdout: SHARED_BROWSER_HELP, stderr: "" } : this.engine === "lightpanda" ? { code: 0, stdout: LIGHTPANDA_HELP, stderr: "" } : this.cli(name, help, this.paths.root);
+    if (help) {
+      const tabs = "Workbench 웹 탭 · project-tabs (이 프로젝트에서 연결 가능한 탭), tab-use <주소> (기존 탭 연결), tab-open <주소> (새 탭 열기), project-preview <상대 HTML 경로> (프로젝트 미리보기), screenshot [너비 높이] (미리보기의 실제 화면)";
+      if (help.length > 1 && ["project-tabs", "tab-use", "tab-open", "project-preview"].includes(help[0]!)) return { code: 0, stdout: tabs, stderr: "" };
+      const result = shared ? { code: 0, stdout: SHARED_BROWSER_HELP, stderr: "" } : this.engine === "lightpanda" ? { code: 0, stdout: LIGHTPANDA_HELP, stderr: "" } : await this.cli(name, help, this.paths.root);
+      return help.length === 1 && help[0] === "--help" ? { ...result, stdout: `${tabs}\n${result.stdout}` } : result;
+    }
+    if (shared && !tabOpen && !listProjectTabs && parsed.command !== "close") {
+      const address = this.host?.pageUrl?.(sessionId);
+      if (address && this.projectPreviews.isBound(sessionId, address) && !this.projectPreviews.owns(sessionId, address)) throw new Refusal("프로젝트 미리보기의 읽기 허락이 끝났습니다.");
+    }
     if (!parsed.command) throw new Refusal("명령이 없습니다. 도움말은 'playwright-cli --help' 또는 'playwright-cli <명령> --help'로만 볼 수 있습니다.");
-    const kind = browserCommandKind(tabOpen ? "open" : parsed.command);
+    const kind = browserCommandKind(tabOpen && !projectPreview ? "open" : listProjectTabs ? "tab-list" : parsed.command);
     if (kind === "blocked") throw new Refusal(`'${parsed.command}' 명령은 Workbench 브라우저에서 쓸 수 없습니다(쿠키·저장소·네트워크 기록·창 관리는 막혀 있습니다).`);
     // sec-vault (2026-11-15): page code could read a value the gateway typed and hand it back
     // transformed (reversed, spaced, as character codes) past any scrubber, or send it anywhere. While
     // such a value may be in this window, the engine runs no page code; reading the page goes on.
     if (PAGE_CODE.has(parsed.command) && this.typedLive(name)) throw new Refusal(`이 창에는 Workbench가 입력한 로그인 값이 있어 '${parsed.command}'(페이지 코드 실행)를 막았습니다. snapshot·find로 읽거나, 브라우저를 닫았다가 다시 연 뒤에 쓰세요.`);
-    if (!shared && !tabOpen && this.installer.state.state !== "ready") throw new Refusal("에이전트 브라우저가 아직 설치되지 않았습니다. 사용자에게 '브라우저 › 설치'를 부탁하세요.");
-    if (!shared && !tabOpen) this.blocker(sessionId);
+    if (!shared && !tabOpen && !listProjectTabs && this.installer.state.state !== "ready") throw new Refusal("에이전트 브라우저가 아직 설치되지 않았습니다. 사용자에게 '브라우저 › 설치'를 부탁하세요.");
+    if (!shared && !tabOpen && !listProjectTabs) this.blocker(sessionId);
     if (!shared && parsed.command === "close") return this.closeOwn(sessionId);
+    const observation = (shared || tabOpen) && !listProjectTabs ? this.host?.observeSharedCommand?.(sessionId, request.args, request.cwd) : null;
     // Capture authority before the approval card. A later human takeover cannot authorize this old request.
-    if (shared && !tabOpen) await this.host?.wakePage?.(sessionId);
+    if (shared && !tabOpen && !listProjectTabs) await this.host?.wakePage?.(sessionId);
     let pageControl = shared && !tabOpen ? this.host?.pageControl?.(sessionId) : null;
-    const url = kind === "navigate" && parsed.command !== "search" ? targetUrl(parsed.args) : null;
+    let url = kind === "navigate" && parsed.command !== "search" ? targetUrl(parsed.args) : null;
     const sites = this.sites.get(sessionId) ?? new Set<string>();
     const newSite = parsed.command === "search" || Boolean(url && !sites.has(url.host));
-    if (browserDecision(entry.access, kind, newSite) === "ask") {
+    const approved = this.host?.takeApproval?.(sessionId, request.args, request.cwd);
+    if (!approved && browserDecision(entry.access, kind, newSite) === "ask") {
       const ref = parsed.args.find((arg) => /^e\d+$/.test(arg));
       const element = ref ? describeRef(this.lastSnapshot(name), ref) : null;
       const view = describeBrowserCommand(parsed.command, parsed.args, element);
       const reason = entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 누르기·입력·새 사이트 이동을 확인합니다.";
       const accepted = await this.ask(sessionId, view.title, `${view.detail}\nplaywright-cli -s=${name} ${[parsed.command, ...parsed.args].join(" ")}`, reason);
       if (!accepted) throw new Refusal("사용자가 이 브라우저 동작을 허용하지 않았습니다. 다른 방법을 찾거나 사용자에게 물어보세요.");
+      observation?.approved();
       // The window may have changed hands while the card waited, or the engine stopped waiting.
-      if (!shared && !tabOpen) this.blocker(sessionId);
+      if (!shared && !tabOpen && !listProjectTabs) this.blocker(sessionId);
       if (!this.waiting(name, request.id)) throw new Refusal("명령이 이미 끝나 실행하지 않았습니다.");
     }
+    if (listProjectTabs) {
+      const tabs = this.host?.projectTabs?.(sessionId) ?? [];
+      return { code: 0, stdout: tabs.length ? JSON.stringify(tabs) : "이 프로젝트에 연결 가능한 웹 탭이 없습니다. tab-open <주소>로 열 수 있습니다.", stderr: "" };
+    }
+    if (projectPreview) {
+      if (parsed.args.length !== 1) throw new Refusal("project-preview <프로젝트 상대 HTML 경로>로 열어 주세요.");
+      const read = this.host?.previewReader?.(sessionId);
+      if (!read) throw new Refusal("프로젝트 파일 읽기 권한을 확인할 수 없습니다.");
+      url = new URL(await this.projectPreviews.open(sessionId, entry.work.cwd, parsed.args[0]!, read));
+    }
     if (url) this.sites.set(sessionId, sites.add(url.host));
+    let observeOpenedTab = false;
     if (tabOpen) {
-      if (!url || !this.host?.openPage) throw new Refusal("tab-open에는 http(s) 웹 주소가 필요합니다.");
-      await this.host.openPage(sessionId, url.href);
+      if (!url || !this.host?.openPage) throw new Refusal(`${parsed.command}에는 http(s) 웹 주소가 필요합니다.`);
+      const opened = await this.host.openPage(sessionId, url.href, existingTab);
+      observeOpenedTab = !opened.needsNavigation;
       shared = true; pageControl = this.host.pageControl?.(sessionId);
     }
     if (shared) {
       if (!pageControl || !this.host?.pageCommand) throw new Refusal("공유 웹 탭 연결을 사용할 수 없습니다.");
-      const result = await this.host.pageCommand(sessionId, request.id, tabOpen ? "goto" : parsed.command, parsed.args, pageControl);
+      if (parsed.command === "screenshot") {
+        const address = this.host.pageUrl?.(sessionId);
+        if (!address || !this.projectPreviews.owns(sessionId, address)) throw new Refusal("프로젝트 HTML을 project-preview로 연 뒤 해당 탭에서 화면을 찍을 수 있습니다.");
+        if (!(parsed.args.length === 0 || (parsed.args.length === 2 && parsed.args.every(value => /^\d{2,4}$/.test(value))))) throw new Refusal("screenshot [너비 높이]로 지정하세요. 예: screenshot 390 844");
+        const result = await this.host.pageCommand(sessionId, request.id, "project-capture", [address, ...(parsed.args.length ? parsed.args : ["1280", "720"])], pageControl);
+        if (result.error || !result.screenshot) throw new Refusal(result.error || "프로젝트 웹 탭의 화면을 받지 못했습니다.");
+        if (!this.projectPreviews.owns(sessionId, address)) throw new Refusal("화면을 찍는 동안 프로젝트 미리보기의 읽기 허락이 끝났습니다.");
+        const image = Buffer.from(result.screenshot.png, "base64");
+        if (image.length > 6 * 1024 * 1024 || !image.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) throw new Refusal("브라우저의 PNG 화면을 확인하지 못했습니다.");
+        const file = join(this.paths.output, "project-preview-" + randomUUID() + ".png");
+        await writeFile(file, image, { flag: "wx", mode: 0o600 });
+        observation?.executed();
+        return { code: 0, stdout: `[Screenshot](${file})`, stderr: "" };
+      }
+      const command = observeOpenedTab ? "snapshot" : tabOpen ? "goto" : parsed.command;
+      let result = await this.host.pageCommand(sessionId, request.id, command, observeOpenedTab ? [] : projectPreview ? [url!.href] : parsed.args, pageControl);
+      if (projectPreview && !observeOpenedTab && !result.error) {
+        await this.host.waitForPage?.(sessionId, url!.href);
+        result = await this.host.pageCommand(sessionId, "preview-" + request.id, "snapshot", [], pageControl);
+      }
+      if (!result.error && (result.observation || result.page)) observation?.executed();
       return { code: result.error ? 1 : 0, stdout: result.error ? "" : result.observation?.text ?? `완료: ${parsed.command}\n${result.page?.url ?? ""}`, stderr: result.error ?? "" };
     }
     if (this.engine === "lightpanda") {
@@ -1418,6 +1483,7 @@ export class AgentBrowser {
     for (const sessionId of new Set([...this.approvals.values()].map((pending) => pending.sessionId))) this.expire(sessionId);
     // The agent's window goes with the app; a sign-in window is the user's and stays.
     await this.closeAgent().catch(() => undefined);
+    this.projectPreviews.shutdown();
     await this.panda.shutdown();
   }
 }

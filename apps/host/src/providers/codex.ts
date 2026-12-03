@@ -347,6 +347,24 @@ export class CodexAdapter implements ProviderAdapter {
     }
   }
 
+  async memberMcp(session: Session): Promise<import("@workbench/contracts").TeamMcpServer[] | null> {
+    const threadId = session.nativeSessionId;
+    if (!this.rpc?.running || !threadId || !this.loaded.has(threadId) || this.threads.get(threadId) !== session.id) return null;
+    const states = { connected: "connected", starting: "pending", authenticationRequired: "needs_auth", failed: "failed", disabled: "disabled", cancelled: "failed", notStarted: "pending" } as const;
+    const rows: import("@workbench/contracts").TeamMcpServer[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: import("@workbench/provider-codex/src/generated/v2/ListMcpServerStatusResponse.ts").ListMcpServerStatusResponse =
+        await this.rpc.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly", limit: 100, cursor }, 4000);
+      rows.push(...page.data.map(({ name, runtimeStatus }) => ({ name, state: runtimeStatus && states[runtimeStatus] || "unknown" as const })));
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) return null;
+      if (cursor) seen.add(cursor);
+    } while (cursor && seen.size < 10);
+    return cursor ? null : rows;
+  }
+
   status() {
     return this.current;
   }

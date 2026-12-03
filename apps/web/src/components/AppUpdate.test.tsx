@@ -22,6 +22,14 @@ it("shows the version and checks on one key", () => {
   fireEvent.click(screen.getByRole("button", { name: "업데이트 확인" }));
   expect(act).toHaveBeenCalledWith("check");
 });
+it("opens the official release when checking for an update fails", () => {
+  const onOpenUrl = vi.fn();
+  view({ state: "failed", kind: "nsis", message: "GitHub 응답 (HTTP 404)" }, { onOpenUrl });
+  fireEvent.click(screen.getByRole("button", { name: "Windows 설치 파일 직접 받기" }));
+  expect(onOpenUrl).toHaveBeenCalledWith("https://github.com/laguna821/Achmage-workbench-CLI/releases/latest/download/Achmage.Workbench.Windows.x64.exe");
+  fireEvent.click(screen.getByRole("button", { name: "GitHub 릴리스 열기" }));
+  expect(onOpenUrl).toHaveBeenCalledWith("https://github.com/laguna821/Achmage-workbench-CLI/releases/latest");
+});
 it("최신 / a newer version with its release page / one key to install", () => {
   view({ state: "latest" });
   expect(screen.getByText("최신 버전입니다")).toBeTruthy();

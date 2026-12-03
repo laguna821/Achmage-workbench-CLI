@@ -30,6 +30,7 @@ export type ExpertSettings = { provider: Provider; profileId: string | null; mod
  * Every hook must be idempotent on its key: a restart may call it again for the same team and revision.
  */
 export type ProvisionHooks = {
+  inspectMembers?: (team: Team, roles: ProposalRole[], memberId?: string) => Promise<import("@workbench/contracts").MemberToolReadiness[]>;
   /** Unit B2: the grant for the team; the same (subject, revisionHash) answers the same grant id. */
   createGrant?: (draft: GrantDraft, subject: GrantSubject, workId: string, revisionHash: string) => string | Promise<string>;
   /** Unit B2: a disbanded team's grant is revoked. */
@@ -143,6 +144,15 @@ export class ProvisionService {
     return team;
   }
 
+  async memberReadiness(teamId: string, memberId?: string) {
+    const team = this.team(teamId);
+    if (!this.hooks.inspectMembers) throw new HttpError(503, "team_readiness", "팀 도구 상태를 아직 확인할 수 없습니다.");
+    const source = team.plan?.proposalId ?? team.proposalId;
+    const hash = team.plan?.hash ?? (source ? this.options.bots.record(source)?.approvedHash : null);
+    const roles = source && hash ? this.options.bots.revisions(source).find(revision => revision.hash === hash)?.roles : [];
+    return this.hooks.inspectMembers(team, roles ?? [], memberId);
+  }
+
   /** The approved revision of a proposal, its number, and the work it is for (null: a new project). */
   private approved(proposalId: string) {
     const record = this.options.bots.record(proposalId);
@@ -168,17 +178,19 @@ export class ProvisionService {
     return null;
   }
 
-  /**
-   * Before approving (the approve route calls this first): a proposal for a project that has another team is refused
-   * with a line naming it, so nothing is approved that cannot be made. Returns nothing when it may go on.
-   */
+  /** Used by the approval list and checked again when the person approves. */
+  teamCreationBlocker(proposalId: string, workId: string | null, revision: ProposalRevision): string | null {
+    if (revision.kind === "new_project" || revision.kind === "new_expert") return null;
+    const target = revision.targetWorkId ?? workId;
+    return target ? this.teamRefusal(target, provisionId(proposalId, revision.hash)) : null;
+  }
+
   precheck(proposalId: string, hash: string) {
     const record = this.options.bots.record(proposalId);
     if (!record) return;
     const revision = this.options.bots.revisions(proposalId).find((entry) => entry.hash === hash);
-    if (!revision || revision.kind === "new_project" || revision.kind === "new_expert") return;
-    const target = revision.targetWorkId ?? record.workId ?? null;
-    const refusal = target ? this.teamRefusal(target, provisionId(proposalId, hash)) : null;
+    if (!revision) return;
+    const refusal = this.teamCreationBlocker(proposalId, record.workId ?? null, revision);
     if (refusal) throw new HttpError(409, "team_exists", refusal);
   }
 

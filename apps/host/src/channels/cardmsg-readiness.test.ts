@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProposalView, ReadinessItem, WorkbenchEvent } from "@workbench/contracts";
 import { cleanProvisionRigs } from "../bots/provision-kit.ts";
+import { planMarkdown } from "../bots/plan-markdown.ts";
 import { cleanMobileKits, mobileKit } from "./cardmsg-kit.ts";
 
 // 0.5.8 51g item 3: a plan card's revision moves with readiness (an engine login, a free slot) without an event of its
@@ -14,6 +15,48 @@ const PLAN = "# 작전지도\n\n## 목표\n요청서를 완성한다";
 const item = (ok: boolean): ReadinessItem => ({ id: "engine", label: "Claude 로그인", detail: ok ? null : "로그인이 필요합니다", fix: null, ok });
 
 describe("item 3: readiness moves a plan card → bots.changed", () => {
+  it("retires an unapprovable second team proposal on both messengers and restores it when the project can accept it", async () => {
+    const k = await mobileKit({ providers: true });
+    let blocked = false;
+    k.stand!.proposals.teamCreationBlocker = () => blocked ? "이미 팀이 있습니다." : null;
+    const bindings = [await k.pair(k.telegram), await k.pair(k.slack)];
+    blocked = true;
+    k.mobile.schedule(); await k.settle();
+    // A second read distinguishes a disappearing proposal from a decision still being committed.
+    k.mobile.schedule(); await k.settle();
+    for (const b of bindings) expect(k.t.store.channels.mobile.openCards(b.id).some(c => c.cardId === "plan:p1")).toBe(false);
+    blocked = false;
+    k.mobile.schedule(); await k.settle();
+    for (const b of bindings) expect(k.t.store.channels.mobile.openCards(b.id).some(c => c.cardId === "plan:p1")).toBe(true);
+  });
+  it("keeps one approval message per messenger when only the number of free slots changes", async () => {
+    const k = await mobileKit({ providers: true });
+    const proposals = k.stand!.proposals;
+    let limit = 10;
+    proposals.view = async () => {
+      const readiness = [{ id: "room", label: "동시에 돌릴 여유", ok: true, detail: `지금 1개 실행 중 · 한 번에 ${limit}개까지`, fix: null }];
+      const { revision } = proposals.current("p1")!;
+      return { plan: planMarkdown({ ...revision, readiness }), readiness } as ProposalView;
+    };
+    const tg = await k.pair(k.telegram);
+    const sl = await k.pair(k.slack);
+    const sent = () => [tg, sl].map((binding) => k.t.store.channels.auditList({ bindingId: binding.id, limit: 100 })
+      .filter((e) => e.target === "plan:p1" && (e.action === "card.sent" || e.action === "card.resent")).length);
+    expect(sent()).toEqual([1, 1]);
+    const original = (await k.cards.list()).cards.find((c) => c.id === "plan:p1")!;
+    for (limit of [15, 16, 10]) {
+      await k.cards.look();
+      await k.settle();
+    }
+    expect(sent()).toEqual([1, 1]);
+    expect((await k.cards.list()).cards.find((c) => c.id === original.id)?.revision).toBe(original.revision);
+    await k.cards.decideFrom("pc", original.id, { choiceId: "snooze", revision: original.revision });
+    await k.settle();
+    for (const binding of [tg, sl]) {
+      expect(k.t.store.channels.mobile.openCards(binding.id).some((c) => c.cardId === original.id)).toBe(false);
+    }
+  });
+
   it("published once per movement, only for the same plan revision; the messenger copy shows the new revision", async () => {
     const k = await mobileKit({ providers: true });
     let ready = false;

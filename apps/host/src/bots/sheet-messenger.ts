@@ -52,7 +52,7 @@ export class SheetMessenger implements ChannelExtension {
   private placeOfLine(binding: Binding, event: Extract<Inbound, { type: "message" }>): { place: PlaceRow | null; runId: string | null } {
     const store = this.deps.mobile;
     const chatId = event.chat.chatId;
-    const card = event.replyTo ? store.byMessage(binding.id, event.replyTo) : event.thread ? store.byMessage(binding.id, event.thread) : null;
+    const card = event.replyTo ? store.byMessage(binding.id, event.replyTo, event.chat.chatId) : event.thread ? store.byMessage(binding.id, event.thread, event.chat.chatId) : null;
     let place = event.thread ? store.placeByRef(binding.id, event.thread, chatId) : null;
     if (!place && chatId !== binding.chatId) place = store.channelPlace(chatId);
     return { place, runId: card?.card.runId ?? null };

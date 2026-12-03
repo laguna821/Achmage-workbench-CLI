@@ -89,7 +89,7 @@ export async function cleanMobileKits() { for (const kit of kits.splice(0).rever
  */
 export async function mobileKit(options: { providers?: boolean; /** 51g: the stand-in plan's revision fields. */ plan?: Partial<ProposalRevision>; /** 51g: 「질문을 바꾼다」 as the gateway hands it. */ reframe?: (runId: string, stepId: string, place: import("@workbench/contracts").CardPlace) => Promise<string>; levels?: Partial<Record<ChannelKind, MessengerCommand>>; topics?: boolean; slackScopes?: string[] | null; budget?: boolean; dir?: string; saidFirst?: { admit(kind: "suggestion" | "waiting_decision", at: number, ref?: string): boolean }; /** 0.5.8 53a (M4): the run service's hands joined. */ hands?: boolean;
   /** 0.5.8 54c: more run-service options (a document registry, kept files) and the screen link of card messages. */ run?: Partial<import("../bots/run-service.ts").RunOptions>; screenUrl?: () => string | null;
-  teams?: () => { workId: string; title: string }[];
+  teams?: import("./cardmsg.ts").MobileCardsOptions["teams"];
   /** 0.5.8 55b (HC-25): a line in a project's place. */ request?: (workId: string, line: string, place: import("@workbench/contracts").CardPlace) => import("@workbench/contracts").RequestStarted } = {}) {
   const clock = { now: new Date(2026, 11, 2, 10, 0).getTime() };
   const t: RunRig = runRig(options.dir ?? newDir(), { clock, ...(options.run ? { run: options.run } : {}) });

@@ -25,6 +25,25 @@ const refusal = async (work: () => Promise<unknown>): Promise<{ status: number; 
 const journal = (t: RunRig, workId: string) => t.store.bots.runs.journal(workId);
 
 describe("the one list and the one decide function", () => {
+  it("a saved tool wait only offers owner retry while the matching grant request is clear", async () => {
+    const t = kit();
+    const { run, member } = await startedRun(t);
+    const worker = member("자료 점검");
+    await t.runs.wait(worker, { for: "슬라이드 열기", until: null, key: "slide-browser-command-unblocked", folder: null });
+    const cards = cardsOf(t);
+    const row = (await cards.list()).passages.find(item => item.kind === "waiting_tool")!;
+    expect(row.actions.map(action => action.id)).toEqual(["retry"]);
+    t.runs.hooks.hasRequestHold = (session, request) => session === worker && request === run.steps[0]!.requestId;
+    expect((await cards.list()).passages).toEqual([]);
+    await expect(t.runs.retry(run.id, run.steps[0]!.id)).rejects.toThrow("권한 카드");
+    expect(t.sent).toHaveLength(1);
+    t.runs.hooks.hasRequestHold = () => false;
+    await cards.decideFrom("pc", row.id, { choiceId: "retry", revision: row.revision });
+    await cards.decideFrom("pc", row.id, { choiceId: "retry", revision: row.revision });
+    expect(t.sent).toHaveLength(2);
+    expect(step(t, run.id, 1).attempt).toBe(1);
+  });
+
   it("a held command: the card carries it verbatim; stale → 409; decided from Telegram → the journal says where; twice → one result", async () => {
     const t = kit();
     const { run, member } = await startedRun(t);

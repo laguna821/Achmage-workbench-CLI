@@ -1,5 +1,5 @@
 /** A visible page is an owned native webview, never a URL alias for a Lightpanda session. */
-export type BrowserCapability = "observe" | "navigate" | "dom_actions" | "persistent_profile" | "downloads" | "download_cancel" | "permission_prompt" | "permission_decision" | "permission_persistence";
+export type BrowserCapability = "project_capture" | "observe" | "navigate" | "dom_actions" | "persistent_profile" | "downloads" | "download_cancel" | "permission_prompt" | "permission_decision" | "permission_persistence";
 export type BrowserDownload = {
   id: string; url: string; name: string; path: string | null; directory: string | null; requestedAt: number; finishedAt: number | null;
   status: "blocked" | "downloading" | "cancelling" | "checking" | "completed" | "failed" | "cancelled" | "unconfirmed"; size: number | null; sha256: string | null; error: string | null;
@@ -48,19 +48,21 @@ export type BrowserPage = {
 export type BrowserPageCreate = { requestId: string; driverId: string; workspaceId: string; profileId: string; url: string };
 export type BrowserAction =
   | { kind: "snapshot" }
+  | { kind: "capture-preview"; url: string; width: number; height: number }
   | { kind: "read"; offset: number; limit: number }
   | { kind: "navigate"; url: string }
   | { kind: "back" | "forward" | "reload" | "stop" | "close" }
   | { kind: "click"; ref: string }
   | { kind: "fill" | "select"; ref: string; value: string }
   | { kind: "press"; ref: string; key: string }
+  | { kind: "press-page"; key: string }
   | { kind: "scroll"; x: number; y: number }
   | { kind: "control"; control: BrowserControl };
 export type BrowserJob = {
   id: string; pageId: string; driverId: string; action: BrowserAction;
   expected: BrowserObservation | null; control: BrowserControl; deadline: number;
 };
-export type BrowserJobResult = { id: string; pageId: string; page?: NativeBrowserPage; observation?: BrowserObservation; error?: string; outcome?: "unknown" };
+export type BrowserJobResult = { id: string; pageId: string; page?: NativeBrowserPage; observation?: BrowserObservation; screenshot?: { png: string }; error?: string; outcome?: "unknown" };
 export type BrowserDriverPoll = { driverId: string; pages: NativeBrowserPage[]; results: BrowserJobResult[] };
 export type BrowserDriverReply = BrowserList & { jobs: BrowserJob[] };
 export type BrowserList = { pages: BrowserPage[]; profiles: BrowserProfile[]; closedPageIds?: string[];
@@ -73,6 +75,7 @@ export function assertFreshTarget(current: BrowserObservation, expected: Browser
 }
 export const SHARED_BROWSER_HELP = `This session controls the user's actual Workbench web tab, including the login/session already active in that tab's browser profile. Reading and interacting use that same native page; raw cookies and credentials are not exposed or needed.
 For "this page", "the video here", or a signed-in article, start with playwright-cli snapshot to confirm the CURRENT URL, title, content and element refs (e1, e2…). The user may have navigated since the previous message. Do not rely on the old conversation title, open a fresh profile, or replace this tab with Lightpanda, curl or a separate Chromium window.
+For a local project HTML, use project-preview <workspace-relative HTML path>. This opens a visible local preview with its assets. On this preview use screenshot 1280 720 or screenshot 390 844 for a PNG of the actual page. Open the returned image to check layout. Advance keyboard-driven slides with press ArrowRight or press ArrowLeft.
 Supported: snapshot, read [offset] [limit], links, open/goto <http(s) URL>, click <ref>, fill <ref> <text>, select <ref> <value>, press <ref> <Enter|Tab|Escape|Arrow…>, scroll <x> <y>, go-back, go-forward, reload.
 snapshot is a bounded overview with element refs, not the complete source. read returns the rendered page body in character ranges (default 12000, max 24000), with a total and a next command when more text remains. Read the needed ranges instead of assuming truncated or unloaded content is absent. Expand relevant article/description/transcript panels using observed controls first; re-observe after they load. These commands read displayed text, not audio or unexposed media tracks.
 Use the access already available in this tab without asking the user to log in again or grant browser control for each request. Only ask for human sign-in when the observed page actually requires it; never export cookies or bypass login, CAPTCHA or paywalls.

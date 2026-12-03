@@ -43,6 +43,7 @@ const RUN_STATES: [string, Partial<WorkflowStep> | null, Partial<WorkflowRun>, s
   ["the grant's budget", { state: "waiting_person", waiting: budget("budget") }, {}, "limit_budget"],
   ["a repeat", { state: "waiting_person", waiting: budget("repeat") }, {}, "limit_repeat"],
   ["usage (goes on by itself)", { state: "waiting_person", waiting: budget("usage") }, {}, "usage_wait"],
+  ["a wait for a tool", { state: "waiting_tool", waiting: { kind: "tool", for: "슬라이드 미리보기", since: AT } }, {}, "waiting_tool"],
   ["a wait for a reply", { state: "waiting_external", waiting: { kind: "external", for: "업체 회신", until: null, signal: null, since: AT + 3 } }, {}, "waiting_external"],
   ["needs_check", { state: "needs_check", problem: "앱이 다시 시작될 때 진행 중이었습니다.", endedAt: AT + 7, requestId: "wf.r1.s2.1" }, {}, "needs_check"],
   ["needs_check while checking", { state: "needs_check", problem: "결과를 받지 못했습니다.", checking: { requestId: "x", readOnly: true }, endedAt: AT + 7 }, {}, "needs_check"],

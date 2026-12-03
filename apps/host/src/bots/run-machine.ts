@@ -40,6 +40,9 @@ export type StepEvent =
   | "ask"
   /** The member waits for something outside (`workbench-team wait`). */
   | "wait"
+  /** The member is blocked by a tool, until the person retries. */
+  | "wait_tool"
+  | "retry_tool"
   /** The approval broker held a request outside the grant (unit B2). */
   | "hold"
   /** The member handed in `done` / `verdict` during the turn (checked when the turn ends). */
@@ -71,9 +74,9 @@ export type StepEvent =
   /** 0.5.8: a later step goes back to wait for its turn because the person did an earlier step again (attempt + 1). */
   | "set_back";
 
-export const STEP_EVENTS: StepEvent[] = ["start", "retry", "check_turn", "skip", "answer", "signal", "lost", "rejected", "turn_started", "ask", "wait", "hold", "declare", "turn_completed", "turn_failed", "restart", "pass", "rework", "reset", "budget",
+export const STEP_EVENTS: StepEvent[] = ["start", "retry", "check_turn", "skip", "answer", "signal", "lost", "rejected", "turn_started", "ask", "wait", "wait_tool", "retry_tool", "hold", "declare", "turn_completed", "turn_failed", "restart", "pass", "rework", "reset", "budget",
   "take_over", "hand_in", "give_back", "again", "restore", "set_back"];
-export const STEP_STATES: StepState[] = ["pending", "dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check", "skipped", "taken_over"];
+export const STEP_STATES: StepState[] = ["pending", "dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_tool", "waiting_external", "rework", "failed", "needs_check", "skipped", "taken_over"];
 
 /** What the service knows when a turn ended completed. */
 export type TurnFacts = {
@@ -115,9 +118,9 @@ export const REFUSAL = {
 } as const;
 
 /** 0.5.8 53a: the states a person may take over from (running, waiting, failed — and not started yet). */
-const TAKEABLE: ReadonlySet<StepState> = new Set(["pending", "rework", "dispatched", "running", "waiting_person", "waiting_external", "failed", "needs_check"]);
+const TAKEABLE: ReadonlySet<StepState> = new Set(["pending", "rework", "dispatched", "running", "waiting_person", "waiting_tool", "waiting_external", "failed", "needs_check"]);
 /** 0.5.8 53a: the states 「이 단계 다시」 applies to (the step has run in this attempt). */
-const AGAINABLE: ReadonlySet<StepState> = new Set(["dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check"]);
+const AGAINABLE: ReadonlySet<StepState> = new Set(["dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_tool", "waiting_external", "rework", "failed", "needs_check"]);
 
 /** The step's next state for `event`, or why not. `facts`: only for `turn_completed`. */
 export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts): StepMove {
@@ -134,6 +137,8 @@ export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts):
       return state === "waiting_person" ? go("dispatched") : no(REFUSAL.notWaiting);
     case "signal":
       return state === "waiting_external" ? go("dispatched") : no(REFUSAL.notExternal);
+    case "retry_tool":
+      return state === "waiting_tool" ? go("dispatched") : no(REFUSAL.notRetry);
     case "lost":
       return IN_FLIGHT.has(state) ? go("needs_check", "same", { problem: "lost" }) : no(REFUSAL.notInFlight);
     case "rejected":
@@ -141,15 +146,17 @@ export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts):
     case "turn_started":
       // A request that was delivered, then the gateway restarted or lost its answer: its own turn starting is a fact.
       return state === "dispatched" || state === "running" || state === "needs_check" ? go("running") : no(REFUSAL.notInFlight);
-    case "ask": case "hold":
+    case "hold": return state === "waiting_tool" || IN_FLIGHT.has(state) ? go("waiting_person") : no(REFUSAL.notInFlight);
+    case "ask":
       return IN_FLIGHT.has(state) ? go("waiting_person") : no(REFUSAL.notInFlight);
+    case "wait_tool": return IN_FLIGHT.has(state) ? go("waiting_tool") : no(REFUSAL.notInFlight);
     case "wait":
       return IN_FLIGHT.has(state) ? go("waiting_external") : no(REFUSAL.notInFlight);
     case "declare":
       return IN_FLIGHT.has(state) ? go(state) : no(REFUSAL.notInFlight);
     case "turn_completed": {
       // The member asked or waits: the turn ending is what it should do.
-      if (state === "waiting_person" || state === "waiting_external") return go(state);
+      if (state === "waiting_person" || state === "waiting_external" || state === "waiting_tool") return go(state);
       if (!IN_FLIGHT.has(state) && state !== "needs_check") return no(REFUSAL.notTurn);
       const f = facts ?? { declared: false, outputsOk: false, nudged: false, checking: false };
       if (f.declared) return f.outputsOk ? go("turn_done") : go("needs_check", "same", { problem: "outputs" });
@@ -158,7 +165,7 @@ export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts):
       return f.nudged ? go("needs_check", "same", { problem: "no_done" }) : go("dispatched", "same", { nudge: true });
     }
     case "turn_failed":
-      if (state === "waiting_person" || state === "waiting_external") return go(state);
+      if (state === "waiting_person" || state === "waiting_external" || state === "waiting_tool") return go(state);
       return IN_FLIGHT.has(state) || state === "needs_check" ? go("failed") : no(REFUSAL.notTurn);
     case "restart":
       return IN_FLIGHT.has(state) ? go("needs_check", "same", { problem: "restart" }) : go(state);
@@ -167,7 +174,7 @@ export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts):
     case "rework":
       return state === "turn_done" || state === "verified" ? go("rework", "next") : no(REFUSAL.notReviewed);
     case "budget":
-      return state === "pending" || state === "rework" || state === "needs_check" || state === "failed" || state === "waiting_external" ? go("waiting_person") : no(REFUSAL.notStart);
+      return state === "pending" || state === "rework" || state === "needs_check" || state === "failed" || state === "waiting_external" || state === "waiting_tool" ? go("waiting_person") : no(REFUSAL.notStart);
     case "reset":
       return state === "turn_done" || state === "verified" ? go("pending", "next") : no(REFUSAL.notReviewed);
     case "take_over":

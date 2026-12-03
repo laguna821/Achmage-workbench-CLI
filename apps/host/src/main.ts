@@ -1,3 +1,4 @@
+import { inspectRoleSkills } from "./bots/readiness.ts";
 import { phoneBots } from "./devices/phone-bots.ts";
 import { pcSideDeviceCheck } from "./devices/phone-pc.ts";
 import { UpdatePolicy } from "./update-policy.ts";
@@ -280,6 +281,7 @@ const grantBroker = new GrantBroker({
   notice: (sessionId, item) => manager.sink.upsertItem(sessionId, item),
   workExists: (workId) => manager.view.works.has(workId),
   readable: [attachmentsDir(dataDir)],
+  projectPreview: id => browse.hasProjectPreview(id),
   // The MCP servers the gateway hands a conversation (only Gemini takes Workbench's tools as MCP servers; Claude and Codex
   // run them as commands): a server is Workbench's by this registration, never by its name (fourth look F3).
   // 0.5.8 53b: an outside effect an engine under a grant tries itself is never run; its line points to the draft.
@@ -298,7 +300,37 @@ const grantBroker = new GrantBroker({
     return session?.provider === "gemini" ? [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)].map((server) => server.name) : [];
   },
 });
+bots.provisions.hooks.inspectMembers = async (team, approvedRoles, memberId) => {
+  const members = team.members.filter(member => member.state === "active" && !member.left && (!memberId || member.id === memberId));
+  const byFolder = new Map<string, typeof approvedRoles>();
+  for (const member of members) {
+    const role = approvedRoles.find(entry => entry.name === member.name);
+    const cwd = member.sessionId ? manager.grantView(member.sessionId)?.cwd : null;
+    if (!role || !cwd) continue;
+    const group = byFolder.get(cwd) ?? [];
+    group.push({ ...role, provider: member.provider });
+    byFolder.set(cwd, group);
+  }
+  const checked = (await Promise.all([...byFolder].map(([cwd, roles]) => inspectRoleSkills(roles, bots.facts(cwd))))).flat();
+  return Promise.all(members.map(async member => {
+    const session = member.sessionId ? manager.view.sessions.get(member.sessionId) : null;
+    const bound = session?.teamMember?.teamId === team.id && session.teamMember.memberId === member.id && session.workId === team.workId ? session : null;
+    const provider = manager.engineStatus(member.provider);
+    const role = checked.find(entry => entry.name === member.name);
+    return { memberId: member.id, reads: role?.reads ?? "",
+      engine: !provider?.installed ? "missing" as const : provider.loggedIn === null ? "login_unknown" as const : provider.loggedIn ? "ready" as const : "needs_login" as const,
+      teamRefusal: manager.refusal({ provider: member.provider }, { kind: "team", runId: "readiness", stepId: "readiness" }),
+      grant: bound ? grantBroker.memberGrantMode(bound.id, team.id) : "unbound" as const,
+      browser: bound ? manager.sharedBrowser.memberBrowser(bound.id) : "off" as const,
+      skills: role?.skills ?? [],
+      mcp: bound ? await manager.memberMcp(bound) : null,
+    };
+  }));
+};
 manager.grantGate = (sessionId) => grantBroker.governed(sessionId);
+manager.previewReader = id => grantBroker.previewReader(id);
+manager.observeSharedCommand = (id, args, cwd) => grantBroker.observeSharedCommand(id, args, cwd);
+manager.takeBrowserApproval = (id, args, cwd) => grantBroker.browserApproval(id, args, cwd);
 // 상시 임무 (0.5.7 C3, bots/missions.ts): missions wake through the schedules and the event hub, look before they run
 // (no model), run under the broker's read-only grant (or their own), and are asked from the messenger remote.
 // A folder the deny list keeps every engine out of is not watched either (its names would reach a request).
@@ -385,6 +417,9 @@ grantBroker.onHold((hold) => {
     message: `허락 범위에 없는 요청입니다: ${first.targets.join(", ") || first.title}${more > 0 ? ` 외 ${more}건` : ""}`,
   }).catch(() => undefined);
 });
+bots.runs.hooks.hasRequestHold = (sessionId, requestId) => grantBroker.held(sessionId).some(hold => hold.requestId === requestId);
+bots.runs.hooks.permissionRetryRecorder = id => grantBroker.permissionRetryRecorder(id);
+bots.runs.hooks.canRetryHold = (id) => grantBroker.canRetryHold(id);
 bots.runs.hooks.clearHold = (holdId) => {
   const at = holdId.indexOf("|");
   if (at >= 0) grantBroker.clearHold(holdId.slice(0, at), holdId.slice(at + 1) || null);
@@ -616,6 +651,7 @@ const mobile = attachMobile({
   // The stop word in an expert's topic stops that conversation's turn (security round, finding 1).
   interrupt: async (sessionId) => { const session = manager.view.sessions.get(sessionId); if (!session || session.status === "idle" || session.status === "error") return false; await manager.interrupt(sessionId); return true; },
   // Rule 14: what the system says first on a messenger is counted by 52a's attention number (waiting cards never are).
+  snooze: { until: id => manager.notifications.snoozedUntil(id), tomorrow: id => manager.notifications.snoozeTomorrow(id) },
   saidFirst: talkWire.attention,
   log: channels?.log,
   // One message per plan (STEP 2c): a plan the 0.5.7 offers module puts in the messenger (case-born, or 그대로 진행 at the
@@ -624,8 +660,11 @@ const mobile = attachMobile({
   // 0.5.8 53a (M4): 「내가」, 「이렇게 고쳐서 넘겨」, 「다시: …」 go through the same run functions as the PC.
   hands: bots.runs,
   // 0.5.8 55b (HC-25): a line in a project's place is a request to its approved team (the PC's 「무엇을 맡길까요」).
-  teams: () => [...new Set(bots.provisions.teams().filter((team) => team.state === "active").map((team) => team.workId))]
-    .flatMap((workId) => { const work = manager.view.works.get(workId); return work && !work.archivedAt ? [{ workId, title: work.title }] : []; }),
+  teams: () => bots.provisions.teams().filter(team => team.state === "active").flatMap(team => {
+    const work = manager.view.works.get(team.workId);
+    const members = team.members.filter(member => member.state === "active").map(member => member.name);
+    return work && !work.archivedAt ? [{ workId: work.id, title: work.title, teamId: team.id, members }] : [];
+  }),
   questions: {
     current: (id) => {
       const current = store.bots.current(id)?.revision;

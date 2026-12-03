@@ -28,10 +28,16 @@ Deleting a saved decision explicitly reloads matching top-level-site tabs in tha
 
 Original API sources used: registered `webview2-com`/`webview2-com-sys` 0.39.1 `src/callback.rs`, `src/pwstr.rs`, `src/bindings.rs`; Wry 0.57.0 `src/webview2/mod.rs`, `src/wkwebview/class/wry_navigation_delegate.rs`, `wry_web_view_ui_delegate.rs`, `wry_download_delegate.rs`, `src/wkwebview/download.rs`; `objc2-web-kit` 0.3.2 generated `WKDownload.rs`, `WKDownloadDelegate.rs`, `WKUIDelegate.rs`, `WKFrameInfo.rs`, `WKSecurityOrigin.rs`, `WKWebView.rs`. These are the existing SDK implementations; no vendor source was modified.
 
+## Reviewing a project HTML file
+
+In a team session run `playwright-cli -s=<session> project-preview "slides/index.html"`. Workbench opens the file in its project web tab and serves the page’s local assets from the document directory. The host checks the current read grant for every file. Closing the tab, turning off the browser, or exiting Workbench ends the preview address.
+
+Use `press ArrowRight` to advance a keyboard-driven slide and `screenshot 1280 720` or `screenshot 390 844` to capture the current slide at those viewport dimensions. The response links to the PNG. The preview uses local scripts, data, fonts and images. External assets require a separately hosted web page.
+
 ## Scope still open
 
 - AI-driven native file upload, restart recovery for in-progress downloads, and resumable/retry download controls. Human file selection retains the original native browser flow; cancelled downloads can be requested again from the website.
-- Frame/shadow-DOM coverage, screenshots and richer browser commands. The current supported commands are listed by the wrapper's help; arbitrary JavaScript, cookies and local-file access are not exposed.
+- Frame/shadow-DOM coverage, screenshots of arbitrary sites and richer browser commands. The current supported commands are listed by the wrapper's help; arbitrary JavaScript, cookies and local-file access are not exposed.
 - Window reattachment/recovery after actual renderer loss, remote/mobile page viewing, and agent-desktop external-app operations.
 - Actual native screen layout, login/IME, OS focus and hidden execution observations on Windows/macOS/Linux. A passing compile or DOM fixture is not this evidence.
 

@@ -39,7 +39,7 @@ const TOOLS = [
   { name: "team_status", description: "내 단계: 목표, 할 일, 넘길 것, 넘겨받은 인계 문서, 기다리는 것.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: "team_done", description: "작업 단계를 끝냈다고 알립니다. outputs: 프로젝트 폴더 안 결과 파일 경로들, handover: 인계 문서(Markdown) 경로. Workbench가 파일이 있는지 확인하고 해시를 뜹니다.", inputSchema: { type: "object", properties: { summary: { type: "string" }, outputs: { type: "array", items: { type: "string" } }, handover: { type: "string" }, lesson: { type: "string", description: "다음에도 쓸모 있을 교훈 한 줄(300자까지, 선택). 빌려온 전문가라면 일감이 끝나고 이 단계가 확인된 뒤 그 전문가의 기억 후보가 됩니다." } }, required: ["summary"], additionalProperties: false } },
   { name: "team_ask", description: "사람에게 묻습니다(보기를 줄 수 있음). 묻고 나면 턴을 마치세요.", inputSchema: { type: "object", properties: { question: { type: "string" }, choices: { type: "array", items: { type: "string" } } }, required: ["question"], additionalProperties: false } },
-  { name: "team_wait", description: "바깥 회신을 기다립니다. until: YYYY-MM-DD, key: 회신 열쇠, folder: 지켜볼 프로젝트 안 폴더. 그 뒤 턴을 마치세요.", inputSchema: { type: "object", properties: { for: { type: "string" }, until: { type: "string" }, key: { type: "string" }, folder: { type: "string" } }, required: ["for"], additionalProperties: false } },
+  { name: "team_wait", description: "도구 오류로 진행할 수 없으면 tool: true와 for로 기록합니다. 바깥 회신은 until: YYYY-MM-DD, key: 회신 열쇠, folder: 지켜볼 프로젝트 안 폴더. 그 뒤 턴을 마치세요.", inputSchema: { type: "object", properties: { for: { type: "string" }, tool: { type: "boolean" }, until: { type: "string" }, key: { type: "string" }, folder: { type: "string" } }, required: ["for"], additionalProperties: false } },
   { name: "team_lesson", description: "다음에도 쓸모 있을 교훈 후보를 남깁니다.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false } },
   { name: "team_verdict", description: "검토 · 확인 단계의 의견. pass: true(통과) 또는 false(다시 작업, note 필요). 확인 단계: met/unmet 완료 기준 번호, evidence 근거 파일 경로.", inputSchema: { type: "object", properties: { pass: { type: "boolean" }, note: { type: "string" }, met: { type: "array", items: { type: "integer" } }, unmet: { type: "array", items: { type: "integer" } }, evidence: { type: "array", items: { type: "string" } } }, required: ["pass"], additionalProperties: false } },
 ];
@@ -52,7 +52,7 @@ function call(name, input) {
   if (name === "team_status") return ask(["status"], "");
   if (name === "team_done") { args.push("done"); add("--summary", text(input.summary)); for (const path of list(input.outputs)) add("--output", text(path)); add("--handover", text(input.handover)); add("--lesson", text(input.lesson)); }
   else if (name === "team_ask") { args.push("ask"); add("--question", text(input.question)); for (const choice of list(input.choices)) add("--choice", text(choice)); }
-  else if (name === "team_wait") { args.push("wait"); add("--for", text(input.for)); add("--until", text(input.until)); add("--key", text(input.key)); add("--folder", text(input.folder)); }
+  else if (name === "team_wait") { args.push("wait"); if (input.tool === true) args.push("--tool"); add("--for", text(input.for)); add("--until", text(input.until)); add("--key", text(input.key)); add("--folder", text(input.folder)); }
   else if (name === "team_lesson") { args.push("lesson"); add("--text", text(input.text)); }
   else if (name === "team_verdict") {
     args.push("verdict", input.pass === true ? "--pass" : "--rework"); add("--note", text(input.note));
@@ -154,7 +154,7 @@ export function parseFlags(args: readonly string[], table: Record<string, FlagKi
 const numbers = (values: readonly string[] | undefined) => (values ?? []).map((value) => (/^\d{1,3}$/.test(value) ? Number(value) : Number.NaN));
 
 /** The commands of `workbench-team`: parse, then the run service decides. 0.5.8 53b: `draft` through the outward service. */
-export function teamCommands(runs: RunService, outward: { draft(sessionId: string, input: string): Promise<string> } | null = null): Record<string, BotCommand> {
+export function teamCommands(runs: RunService, outward: { draft(sessionId: string, input: string): Promise<string> } | null = null, toolStatus?: (sessionId: string) => Promise<string[]>): Record<string, BotCommand> {
   const wrap = (run: (sessionId: string, args: string[]) => string | Promise<string>): BotCommand["run"] => async ({ sessionId, args }): Promise<ToolAnswer> => {
     try {
       return { code: 0, stdout: `${await run(sessionId, args)}\n`, stderr: "" };
@@ -164,7 +164,12 @@ export function teamCommands(runs: RunService, outward: { draft(sessionId: strin
     }
   };
   return {
-    status: { usage: "workbench-team status", input: false, run: wrap((sessionId, args) => { parseFlags(args, {}); return runs.status(sessionId); }) },
+    status: { usage: "workbench-team status", input: false, run: wrap(async (sessionId, args) => {
+      parseFlags(args, {});
+      const status = runs.status(sessionId);
+      const lines = await toolStatus?.(sessionId);
+      return lines?.length ? [status, ...lines].join("\n") : status;
+    }) },
     done: { usage: "workbench-team done --summary … --output … [--lesson …]", input: false, run: wrap((sessionId, args) => {
       const flags = parseFlags(args, { summary: "one", output: "many", handover: "one", lesson: "one" });
       // 0.5.7 D2: one lesson line with the step's result (bounded); a lent expert's becomes a memory candidate only after the run ends done with this step verified.
@@ -175,9 +180,9 @@ export function teamCommands(runs: RunService, outward: { draft(sessionId: strin
       const flags = parseFlags(args, { question: "one", choice: "many" });
       return runs.ask(sessionId, { question: flags.one.question ?? "", choices: flags.many.choice ?? [] });
     }) },
-    wait: { usage: "workbench-team wait --for …", input: false, run: wrap((sessionId, args) => {
-      const flags = parseFlags(args, { for: "one", until: "one", key: "one", folder: "one" });
-      return runs.wait(sessionId, { for: flags.one.for ?? "", until: flags.one.until ?? null, key: flags.one.key ?? null, folder: flags.one.folder ?? null });
+    wait: { usage: "workbench-team wait --for … [--tool]", input: false, run: wrap((sessionId, args) => {
+      const flags = parseFlags(args, { for: "one", tool: "bool", until: "one", key: "one", folder: "one" });
+      return runs.wait(sessionId, { tool: flags.bool.has("tool"), for: flags.one.for ?? "", until: flags.one.until ?? null, key: flags.one.key ?? null, folder: flags.one.folder ?? null });
     }) },
     lesson: { usage: "workbench-team lesson --text …", input: false, run: wrap((sessionId, args) => {
       const flags = parseFlags(args, { text: "one" });

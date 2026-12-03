@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { HostUpdateBlocker } from "@workbench/contracts";
-import { updateSource } from "./download.ts";
+import { updateSource, type Fetch } from "./download.ts";
 import { resultFile, type InstallPlan } from "./install.ts";
 import type { InstallInfo } from "./kind.ts";
 import { AppUpdates, installedVersion } from "./service.ts";
@@ -21,6 +21,7 @@ function publish(version: string, opts: { tamperInstaller?: boolean; tamperManif
   files.set("/update.json.sig", Buffer.from(sign(null, manifest, privateKey).toString("base64") + "\n"));
   const bytes = Buffer.from(installer); if (opts.tamperInstaller) bytes[100] ^= 1;
   files.set(`/${name}`, bytes);
+  return name;
 }
 let server: Server, base = "";
 beforeAll(async () => {
@@ -30,13 +31,13 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
 
-function make(opts: { blockers?: HostUpdateBlocker[]; installable?: boolean; keys?: string[]; installed?: string } = {}) {
+function make(opts: { blockers?: HostUpdateBlocker[]; installable?: boolean; keys?: string[]; installed?: string; publicFetch?: Fetch } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "wb-upd-")), downloads = join(dataDir, "Downloads");
   let blockers = opts.blockers ?? [];
   const calls = { prepare: 0, cancel: 0, stop: 0, helper: [] as InstallPlan[] };
   const install: InstallInfo = { kind: "user-folder", root: "/home/x/opt/achmage-workbench", target: "/home/x/opt/achmage-workbench", appBin: "/home/x/opt/achmage-workbench/achmage-workbench",
     relaunch: ["/home/x/opt/achmage-workbench/achmage-workbench"], installable: opts.installable ?? true, reason: opts.installable === false ? "앱이 있는 폴더에 쓸 수 없습니다." : null };
-  const updates = new AppUpdates({ dataDir, installed: opts.installed ?? "0.5.2", install, keys: opts.keys ?? [spki], source: updateSource({ WORKBENCH_UPDATE_SOURCE: base }), downloadsDir: downloads, pollMs: 20,
+  const updates = new AppUpdates({ dataDir, installed: opts.installed ?? "0.5.2", install, keys: opts.keys ?? [spki], source: opts.publicFetch ? updateSource({}) : updateSource({ WORKBENCH_UPDATE_SOURCE: base }), fetch: opts.publicFetch, downloadsDir: downloads, pollMs: 20,
     policy: { prepare: () => { calls.prepare++; return { blockers }; }, cancel: () => { calls.cancel++; }, status: () => ({ blockers }) },
     stopForInstall: () => { calls.stop++; }, systemctl: "/usr/bin/systemctl", startHelper: (_file, plan) => { calls.helper.push(plan); }, loginUnit: async () => "kr.achmage.workbench.test.service" });
   return { updates, calls, dataDir, downloads, clear: () => { blockers = []; } };
@@ -145,4 +146,24 @@ describe("result after the restart", () => {
     await updates.act("auto-off");
     expect(JSON.parse(readFileSync(join(dataDir, "updates/settings.json"), "utf8")).autoCheck).toBe(false);
   });
+});
+
+it("recovers an unavailable latest alias using the signed files at a public tag, then installs that version", async () => {
+  const root = "https://github.com/laguna821/Achmage-workbench-CLI/releases";
+  const name = publish("0.5.10");
+  const asked: string[] = [];
+  const publicFetch: Fetch = async input => {
+    const url = String(input);
+    asked.push(url);
+    if (url === root + "/latest") return new Response(null, { status: 302, headers: { location: root + "/tag/v0.5.10" } });
+    if (url.startsWith(root + "/latest/download/")) return new Response(null, { status: 404 });
+    const file = files.get(url.slice((root + "/download/v0.5.10").length));
+    return file ? new Response(new Uint8Array(file)) : new Response(null, { status: 404 });
+  };
+  const { updates, calls } = make({ publicFetch });
+  expect((await updates.act("check")).available?.version).toBe("0.5.10");
+  await updates.act("install");
+  expect((await settle(updates, state => state === "installing" || state === "failed")).state).toBe("installing");
+  expect(asked).toContain(root + "/download/v0.5.10/" + name);
+  expect(calls.helper).toHaveLength(1);
 });
