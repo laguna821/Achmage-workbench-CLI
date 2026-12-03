@@ -26,6 +26,9 @@ export type LedgerInput = {
   approval: { at: number; place: CardPlace | null } | null;
   /** The project's 「지금은 어떻게」 was first written in THIS proposal (asked here; later plans took it from the record). */
   todayAskedHere: boolean;
+  /** False when an earlier run has already counted this plan approval and interview. */
+  countSetup?: boolean;
+  profileRole?: "creator" | "recipient" | null;
   /** Requests the grant let through without asking, in this run's conversations and time. */
   allowed: number;
   system: readonly LedgerSystemItem[];
@@ -61,7 +64,7 @@ export function personLedger(input: LedgerInput): PersonLedger {
 
   // ── the plan: its questions, 지금은 어떻게, its approval ──────────────────────────────────────
   if (!revision) unknown.push("승인한 작전지도를 찾지 못해 정할 것과 승인은 세지 못했습니다.");
-  else {
+  else if (input.countSetup !== false) {
     // 「지금은 어떻게」 may come as one of the 정할 것 (then it is that question, counted once) or only as the plan's `today`.
     let todaySeen = false;
     for (const question of revision.openQuestions) {
@@ -70,7 +73,7 @@ export function personLedger(input: LedgerInput): PersonLedger {
       todaySeen ||= today;
       if (question.answeredBy === "record") add(item("passed", "answered_from_record", `${LEDGER_KIND_LABEL.answered_from_record}: 「${one(question.text)}」`, revision.at, { target: question.text, answer: question.answer }));
       else add(item("answered_question", today ? "today" : "plan", `${today ? `「${LEDGER_KIND_LABEL.today}」` : LEDGER_KIND_LABEL.plan}에 답함${today ? "" : `: 「${one(question.text)}」`} → ${one(question.answer, 80)}`, revision.at,
-        { place: question.answeredBy === "person" ? "pc" : null, ...(today ? {} : { target: question.text }), answer: question.answer }));
+        { place: question.answeredBy === "person" ? question.answerPlace ?? null : null, ...(today ? {} : { target: question.text }), answer: question.answer }));
     }
     if (revision.today !== undefined && !todaySeen) {
       const said = revision.today === "unknown" ? "모름" : revision.today.join(" / ");
@@ -80,12 +83,15 @@ export function personLedger(input: LedgerInput): PersonLedger {
   }
   if (input.approval) add(item("decided_card", "plan_approval", LEDGER_KIND_LABEL.plan_approval, input.approval.at,
     { place: input.approval.place, waitedMs: revision ? Math.max(0, input.approval.at - revision.at) : null }));
-  else if (revision) unknown.push("작전지도를 언제 어디서 승인했는지 기록이 없습니다.");
+  else if (revision && input.countSetup !== false) unknown.push("작전지도를 언제 어디서 승인했는지 기록이 없습니다.");
+
+  for (const entry of items) entry.phase = "setup";
 
   // ── the run's journal ────────────────────────────────────────────────────────────────────────
   const open = new Map<string, { card: RaiseKind; at: number; target: string | null }>();
   let lastOther: number | null = null;
   for (const entry of input.journal) {
+    const start = items.length;
     const event = readEntry(entry);
     const seq = seqOf(entry.title);
     const stepKey = entry.stepId ?? "-";
@@ -93,6 +99,12 @@ export function personLedger(input: LedgerInput): PersonLedger {
     const waited = raised ? Math.max(0, entry.at - raised.at) : null;
     const close = () => open.delete(stepKey);
     switch (event.e) {
+      case "amend_approval": case "amend_inflight": case "shorten_answer": case "shorten_offer": case "review_result": {
+        const unit = event.e === "shorten_offer" ? "system_first" : event.e === "shorten_answer" ? "chose" : "decided_card";
+        add(item(unit, event.e, entry.decision ? `${entry.title} · ${entry.decision.split(" · ")[0]}` : entry.title, entry.at, { place: event.place,
+          stepSeq: entry.stepAttempts?.length === 1 ? entry.stepAttempts[0]!.seq : seq }));
+        break;
+      }
       case "raise":
         open.set(stepKey, { card: event.card, at: entry.at, target: event.target });
         break;
@@ -148,6 +160,12 @@ export function personLedger(input: LedgerInput): PersonLedger {
         break;
       default: break;
     }
+    for (const counted of items.slice(start)) {
+      counted.journalId = entry.id;
+      counted.phase = "run";
+      if (entry.attempt !== undefined) counted.attempt = entry.attempt;
+      if (entry.place !== undefined && counted.place !== null) counted.place = entry.place;
+    }
     if (entry.who !== "사람") lastOther = entry.at;
   }
   // A raise still open on a run that ended: the card went away undecided (the run ended around it) — not a step.
@@ -172,6 +190,8 @@ export function personLedger(input: LedgerInput): PersonLedger {
     version: LEDGER_VERSION, runId: run.id, workId: run.workId, title: run.title, state: run.state, ended, endedAt: run.endedAt,
     counts, steps, stepsAtLeast: outside.state === "some", outsideUnknown: !["none", "some"].includes(outside.state),
     waitedMs, outside, baseline, items, line: "", unknown,
+    waitIncomplete: items.some((entry) => entry.unit === "decided_card" && entry.waitedMs === null),
+    people: { creator: input.profileRole === "creator" ? steps : null, recipient: input.profileRole === "recipient" ? steps : null },
     // 0.5.8 55a: the closing entry the amend unit writes for a run that ended well (read back, never counted).
     ...(() => { const found = input.journal.find((entry) => entry.title === "일감 끝 · 잘 끝난 조건"); return found ? { conditions: found.checked } : {}; })(),
   };
@@ -183,7 +203,7 @@ export function personLedger(input: LedgerInput): PersonLedger {
  * 「지금 내가 하던 것 5가지 → 계획은 1가지 → 이번에 실제로 한 것 2가지(정한 카드 1, 답한 질문 1) · 나를 기다린 시간 40분 ·
  * 묻지 않고 지나간 것 7」. A missing baseline is said, never invented; no percentages, no "saved", no ranking.
  */
-export function ledgerLine(ledger: Pick<PersonLedger, "baseline" | "counts" | "steps" | "stepsAtLeast" | "outside" | "waitedMs" | "ended">): string {
+export function ledgerLine(ledger: Pick<PersonLedger, "baseline" | "counts" | "steps" | "stepsAtLeast" | "outside" | "waitedMs" | "ended" | "waitIncomplete">): string {
   const { baseline, counts } = ledger;
   const today = baseline.today === undefined ? "지금 내가 하던 것: 적힌 것 없음" : baseline.today === null ? "지금 내가 하던 것: 모름" : `지금 내가 하던 것 ${baseline.today}가지`;
   const plan = baseline.plan === null ? "계획: 적힌 것 없음" : `계획은 ${baseline.plan}가지${baseline.unmarked ? `(성격이 안 적힌 단계 ${baseline.unmarked}개는 세지 않음)` : ""}`;
@@ -191,7 +211,7 @@ export function ledgerLine(ledger: Pick<PersonLedger, "baseline" | "counts" | "s
     .filter(([id]) => counts[id] > 0).map(([id, label]) => `${label} ${counts[id]}`);
   const did = `${ledger.ended ? "이번에 실제로 한 것" : "지금까지 한 것"} ${ledger.steps}가지${ledger.stepsAtLeast ? " 이상" : ""}${parts.length ? `(${parts.join(", ")})` : ""}`;
   const outside = ledger.outside.state === "none" ? "밖에서 한 일 없음" : ledger.outside.state === "some" ? "밖에서 손으로 한 일 있음" : ledger.ended ? "밖에서 한 일은 모름" : null;
-  const waited = ledger.waitedMs > 0 ? `나를 기다린 시간 ${durationLine(ledger.waitedMs)}` : "나를 기다린 시간 없음";
+  const waited = ledger.waitedMs > 0 ? `나를 기다린 시간 ${durationLine(ledger.waitedMs)}${ledger.waitIncomplete ? " 이상 (일부 모름)" : ""}` : ledger.waitIncomplete ? "나를 기다린 시간 모름" : "나를 기다린 시간 없음";
   return [`${today} → ${plan} → ${did}`, ...(outside ? [outside] : []), waited, `묻지 않고 지나간 것 ${counts.passed}`].join(" · ");
 }
 

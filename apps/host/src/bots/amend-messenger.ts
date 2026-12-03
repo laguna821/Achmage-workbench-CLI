@@ -48,7 +48,8 @@ export class AmendMessenger implements ChannelExtension {
     const card = event.replyTo ? store.byMessage(binding.id, event.replyTo) : event.thread ? store.byMessage(binding.id, event.thread) : null;
     let place = event.thread ? store.placeByRef(binding.id, event.thread, chatId) : null;
     if (!place && chatId !== binding.chatId) place = store.channelPlace(chatId);
-    return { place, runId: card?.card.runId ?? null };
+    const origin = store.originAt(binding.id, chatId, event.thread, event.replyTo);
+    return { place, runId: card?.card.runId ?? origin?.runId ?? null };
   }
 
   /** The live run a line is about: its card's run, the run's thread, the project's one live run. */
@@ -63,13 +64,22 @@ export class AmendMessenger implements ChannelExtension {
     return null;
   }
 
-  private async start(binding: Binding, run: WorkflowRun, rest: string, eventId: string, reply: (text: string, part?: string) => Promise<unknown>) {
+  private async start(binding: Binding, run: WorkflowRun, rest: string, event: Extract<Inbound, { type: "message" }>, reply: (text: string, part?: string) => Promise<unknown>) {
     if (!messengerMay(this.deps.level(binding.kind), "answer")) { await reply("이 메신저의 지휘는 「읽기와 세우기만」이라 계획을 고치는 일은 PC에서 합니다.", "amend"); return; }
     if (!rest) { await reply(AMEND_HELP, "amend"); return; }
     try {
-      const started = await this.deps.amend.startFrom(binding.kind, run.id, rest, "messenger");
+      const requestId = `amend-m:${binding.kind}:${binding.botId}:${event.eventId}`;
+      const thread = binding.kind === "slack" ? event.thread ?? event.messageId : event.thread;
+      const replyTo = binding.kind === "telegram" ? event.messageId ?? event.replyTo : undefined;
+      const to = { chatId: event.chat.chatId, ...(thread ? { thread } : {}), ...(replyTo ? { replyTo } : {}) };
+      const channel = { origin: { channel: binding.kind, bindingId: binding.id }, requestId,
+        remember: (sessionId: string, id: string) => this.deps.store.keepCreatorPlace(binding.id, sessionId, id, to) };
+      const started = await this.deps.amend.startFrom(binding.kind, run.id, rest, "messenger", channel);
       this.reach?.audit(binding, "amend", { target: run.id, sessionId: started.sessionId });
-      if (started.continued) await this.reach?.continueWith(binding.id, started.sessionId, `amend-m:${binding.kind}:${eventId}`, rest);
+      if (started.continued) {
+        channel.remember(started.sessionId, requestId);
+        await this.reach?.continueWith(binding.id, started.sessionId, requestId, rest);
+      }
       else await reply(started.line, "amend");
     } catch (error) {
       await reply(error instanceof Error ? error.message : String(error), "amend");
@@ -84,7 +94,7 @@ export class AmendMessenger implements ChannelExtension {
     const run = this.runOf(place, runId);
     if (run === null) return false;
     if (run === "none") { await reply("여기서 고칠 돌고 있는 일감이 없습니다(끝났거나 이 자리의 일감이 여럿입니다). 그 일감의 자리에서 보내 주세요.", "amend"); return true; }
-    await this.start(binding, run, rest, event.eventId, reply);
+    await this.start(binding, run, rest, event, reply);
     return true;
   }
 
@@ -95,12 +105,14 @@ export class AmendMessenger implements ChannelExtension {
     if (rest === null || this.deps.level(binding.kind) === "off") return false;
     const live = this.deps.runs().filter((run) => run.state !== "done" && run.state !== "cancelled");
     if (live.length !== 1) { await reply(live.length ? `돌고 있는 일감이 ${live.length}개입니다. 고칠 일감의 자리(주제 · 스레드)에서 보내 주세요.` : "돌고 있는 일감이 없습니다.", "amend"); return true; }
-    await this.start(binding, live[0]!, rest, event.eventId, reply);
+    await this.start(binding, live[0]!, rest, event, reply);
     return true;
   }
 
   /** The creator's answer of an amend started from a run goes to that run's place in this chat. */
-  answerPlace(binding: Binding, sessionId: string): MessagePlace | null {
+  answerPlace(binding: Binding, sessionId: string, requestId?: string): MessagePlace | null {
+    const source = requestId ? this.deps.store.creatorPlace(binding.id, sessionId, requestId) : null;
+    if (source) return source;
     const proposalId = this.deps.sessions().get(sessionId)?.creator?.proposalId;
     const record = proposalId ? this.deps.bots.record(proposalId) : null;
     const runId = record?.entrance === "amend" ? record.reentry?.runId ?? null : null;

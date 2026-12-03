@@ -1,3 +1,4 @@
+import { readEntry } from "./ledger-read.ts";
 import {
   LEDGER_LAST_RUNS, LEDGER_VERSION, OUTSIDE_CHOICES, OUTSIDE_LINE_MAX, OUTSIDE_QUESTION, OUTSIDE_ROW_DAYS,
   type CardPlace, type LedgerOutside, type LedgerOutsideRow, type PersonLedger, type ProjectNote, type ProposalRevision,
@@ -113,10 +114,12 @@ export class LedgerService {
     return this.options.bots.revisions(run.proposalId).find((revision) => revision.hash === run.revisionHash) ?? null;
   }
 
-  private approvalOf(run: WorkflowRun): { at: number; place: CardPlace | null } | null {
+  private approvalOf(run: Pick<WorkflowRun, "proposalId">): { at: number; place: CardPlace | null } | null {
     if (!run.proposalId) return null;
     const record = this.options.bots.record(run.proposalId);
     if (!record?.approvedAt) return null;
+    // Re-entry approvals are counted once from the work journal at their actual decision place.
+    if (record.reentry) return null;
     const card = this.options.cards.latest(`plan:${run.proposalId}`, "approve");
     if (card) return { at: card.at, place: card.place };
     const messenger = this.options.store.messengerApproval(run.proposalId);
@@ -174,10 +177,26 @@ export class LedgerService {
 
   private ledgerOf(run: WorkflowRun): PersonLedger {
     const team = this.options.team(run.teamId);
+    const startHash = run.amendments?.[0]?.from ?? run.revisionHash;
+    const candidates = [team?.proposalId, run.proposalId, ...(run.amendments ?? []).map((amendment) => amendment.proposalId)];
+    const initial = candidates.flatMap((id) => id ? this.options.bots.revisions(id).filter((entry) => entry.hash === startHash).map((revision) => ({ id, revision })) : [])[0];
+    const earlier = this.options.bots.runs.runs(run.workId).some((other) =>
+      other.id !== run.id && other.teamId === run.teamId && (other.createdAt < run.createdAt || other.createdAt === run.createdAt && other.id < run.id)
+      && (other.amendments?.[0]?.from ?? other.revisionHash) === startHash);
+    const countSetup = !earlier && !(initial && this.options.bots.record(initial.id)?.reentry);
     const extra = this.extraSources.flatMap((source) => { try { return source(run); } catch { return []; } });
+    const journal = this.options.bots.runs.runJournal(run.id);
+    const system = this.systemOf(run, team);
+    if (!journal.some((entry) => entry.action === "shorten_offer")) {
+      const earlier = this.options.store.earlierShorten(run.id);
+      if (earlier !== null) system.push({ kind: "shorten_offer", at: earlier, answered: false, label: "다음에는 더 짧게 · 제안" });
+    }
+    const received = team?.proposalId && this.options.store.receivedTeam(team.proposalId);
+    const localCreator = team?.proposalId && this.options.bots.record(team.proposalId)?.creatorSessionId;
     return personLedger({
-      run, journal: this.options.bots.runs.runJournal(run.id), revision: this.revisionOf(run), approval: this.approvalOf(run),
-      todayAskedHere: this.todayAskedHere(run), allowed: this.allowedOf(run, team), system: this.systemOf(run, team), extra, outside: this.outsideOf(run),
+      run, journal, profileRole: received ? "recipient" : localCreator ? "creator" : null, revision: initial?.revision ?? this.revisionOf(run),
+      approval: countSetup && initial ? this.approvalOf({ proposalId: initial.id }) : null, countSetup,
+      todayAskedHere: this.todayAskedHere(run), allowed: this.allowedOf(run, team), system, extra, outside: this.outsideOf(run),
     });
   }
 
@@ -194,7 +213,9 @@ export class LedgerService {
     const facts: LedgerRunFacts[] = this.options.bots.runs.runs(workId).map((run) => ({ run, ledger: this.ledgerOf(run), revision: this.revisionOf(run) }));
     const groups = new Map<string, LedgerRunFacts[]>();
     for (const entry of facts) groups.set(planKey(entry.run), [...(groups.get(planKey(entry.run)) ?? []), entry]);
-    return { version: LEDGER_VERSION, workId, runs: facts.map((entry) => entry.ledger), plans: [...groups.values()].map((group) => planFacts(group, last)) };
+    const projectDecisions = this.options.bots.runs.journal(workId).filter((entry) => entry.runId === null && readEntry(entry).e === "amend_approval")
+      .map(({ id, title, decision, at, place }) => ({ id, title, decision, at, place }));
+    return { ...(projectDecisions.length ? { projectDecisions } : {}), version: LEDGER_VERSION, workId, runs: facts.map((entry) => entry.ledger), plans: [...groups.values()].map((group) => planFacts(group, last)) };
   }
 
   /** The quiet rows still offered (newest first): asked once per ended run, gone once answered or after OUTSIDE_ROW_DAYS. */

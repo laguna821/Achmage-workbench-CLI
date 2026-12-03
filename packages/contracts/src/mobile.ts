@@ -41,12 +41,12 @@ export const BUTTON_ACTION: Record<string, MessengerAction> = {
   "offer-view": "read", "offer-narrow": "read", "offer-recheck": "read", "offer-narrow-pick": "stop", "offer-snooze": "stop", "offer-case-snooze": "stop",
   "offer-make": "decide", "offer-accept": "decide", "offer-case-plan": "decide",
   // bots/talk-messenger.ts (52a)
-  "talk-later": "stop", "talk-take": "decide", "talk-keep": "decide", "talk-project": "decide",
+  "talk-later": "stop", "talk-never-revive": "stop", "weekly-keep": "decide", "talk-take": "decide", "talk-keep": "decide", "talk-project": "decide",
   // channels/table-messenger.ts (0.5.8 54a 원탁): driving the room is a decision; 그만 is a stop word, 마치기 a stop.
   "table-call": "decide", "table-pass": "decide", "table-all": "decide", "table-say": "decide", "table-conclude": "decide", "table-keep": "decide", "table-open": "decide",
   "table-stop": "halt", "table-end": "stop",
   // typed words (channels/cardmsg.ts)
-  pause: "halt", resume: "decide", answer: "decide",
+  "tools-keep": "stop", pause: "halt", resume: "decide", answer: "decide",
 };
 export function messengerAction(kind: string, choiceId?: string | null): MessengerAction {
   if (kind === "card") return choiceId && (STOP_CHOICES as readonly string[]).includes(choiceId) ? "stop" : "decide";

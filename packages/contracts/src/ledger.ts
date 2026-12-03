@@ -77,6 +77,10 @@ export type LedgerItem = {
   stepSeq: number | null;
   /** Cards: from when it was raised to when it was decided (ms); null when the record does not show when it was raised. */
   waitedMs: number | null;
+  journalId?: string;
+  attempt?: number;
+  /** The plan maker / operator can be the same person. This distinguishes work phases. */
+  phase?: "setup" | "run";
   /** What the card or question was about (the question, the command), for the facts over runs. */
   target?: string;
   /** How the person answered it (the choice's words, the answer). */
@@ -101,6 +105,8 @@ export type LedgerBaseline = { today: number | null | undefined; plan: number | 
 export type LedgerCounts = Record<Exclude<LedgerUnitId, "waited_on_me" | "outside">, number>;
 
 export type PersonLedger = {
+  people?: { creator: number | null; recipient: number | null };
+  waitIncomplete?: boolean;
   version: typeof LEDGER_VERSION;
   runId: string;
   workId: string;
@@ -150,7 +156,7 @@ export type LedgerPlanFacts = {
   formatOnly: LedgerFormatOnly[];
 };
 
-export type WorkLedger = { version: typeof LEDGER_VERSION; workId: string; runs: PersonLedger[]; plans: LedgerPlanFacts[] };
+export type WorkLedger = { projectDecisions?: Pick<import("./bots.ts").JournalEntry, "id" | "title" | "decision" | "at" | "place">[]; version: typeof LEDGER_VERSION; workId: string; runs: PersonLedger[]; plans: LedgerPlanFacts[] };
 
 /** Default N for 「the last N runs」. */
 export const LEDGER_LAST_RUNS = 3;

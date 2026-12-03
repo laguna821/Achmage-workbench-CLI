@@ -1,8 +1,9 @@
+import { approvedTeamPlan, planRevision } from "./team-plan.ts";
 import { randomUUID } from "node:crypto";
 import { CREATOR_REENTRY_LABEL, STEP_STATE_LABEL, RUN_STATE_LABEL, type CreatorReentry, type ProjectProposal, type ProposalRevision, type Provider, type ReentryRef, type Session, type Work, type WorkflowRun } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import { reentryRequest, reentryShownText, REENTRY_LIMITS, type EarlierAnswers, type ReentryMaterial } from "./creator.ts";
-import type { BotServiceOptions } from "./service.ts";
+import type { BotServiceOptions, CreatorChannelTurn } from "./service.ts";
 import type { BotStore } from "./store.ts";
 
 // The creator called back (0.5.8 51d, plan § 5.9 "다시 불려 오는 때"): the same creator conversation kind, started from a
@@ -56,6 +57,8 @@ export function readLines(value: unknown): string[] {
 
 type Deps = {
   options: BotServiceOptions;
+  /** 0.5.8 55b (E3): waiting candidate lines of the project (gaps-service.ts), added to the material lines. */
+  candidateLines?: ((workId: string) => { lines: string[]; handed: (count: number) => void }) | null;
   now: () => number;
   changed: (proposalId: string | null, workId: string | null) => void;
   plan: (proposalId: string, revision: ProposalRevision, number: number) => string;
@@ -63,9 +66,22 @@ type Deps = {
 
 type Input = { entrance: CreatorReentry; workId?: unknown; runId?: unknown; stepId?: unknown; lines?: unknown; provider?: unknown; activate?: unknown };
 
+/** An internal caller can reserve one proposal and its first command before dispatch. */
+export type ReentryPacket = { shown: string; engineText: string; candidates: string[] };
+export type ReentryReservation = {
+  proposalId: string;
+  transaction: <T>(write: () => T) => T;
+  packet: ReentryPacket | null;
+  sending: (packet: ReentryPacket) => void;
+  refused: (error: HttpError) => void;
+};
+
 /** The approved plan a run (or else the project's live team) runs: the proposal, its revision and number. */
 function approvedPlan(store: BotStore, workId: string, run: WorkflowRun | null): { proposalId: string; revision: ProposalRevision; number: number } | null {
-  const candidates = run?.proposalId ? [store.record(run.proposalId)].filter(Boolean) : store.list(workId).filter((record) => LIVE.has(record.state) && record.approvedHash);
+  if (run?.proposalId) return planRevision(store, run.proposalId, run.revisionHash);
+  const team = store.provisions.teams(workId).find((entry) => entry.state !== "disbanded");
+  if (team) return approvedTeamPlan(store, team);
+  const candidates = store.list(workId).filter((record) => LIVE.has(record.state) && record.approvedHash);
   for (const record of candidates) {
     if (!record?.approvedHash) continue;
     const revisions = store.revisions(record.id);
@@ -76,7 +92,7 @@ function approvedPlan(store: BotStore, workId: string, run: WorkflowRun | null):
 }
 
 /** Starts a re-entry creator: checks, the proposal with its mark, the conversation, the first request (material). */
-export async function startReentry(deps: Deps, input: Input): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
+export async function startReentry(deps: Deps, input: Input, channel?: CreatorChannelTurn, reserved?: ReentryReservation): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
   const { options } = deps;
   const store = options.store;
   const entrance = input.entrance;
@@ -95,37 +111,71 @@ export async function startReentry(deps: Deps, input: Input): Promise<{ proposal
   const lines = readLines(input.lines);
   if (entrance === "shorten" && !lines.length) throw new HttpError(400, "lines", "넘겨줄 기록(lines)이 없습니다. 이번 실행에서 무엇이 짧아질 수 있는지 한 줄 이상 넘겨 주세요.");
 
+  // 0.5.8 55b (E3): the candidates the person chose go with this re-entry as material lines (handed once).
+  // Review N1: marked handed only after the creator's first request really went (below).
+  const candidates = entrance !== "reframe" ? deps.candidateLines?.(work.id) ?? null : null;
+  const included = candidates?.lines.slice(0, Math.max(0, REENTRY_LIMITS.lines - lines.length)) ?? [];
+  lines.push(...included);
   const approved = approvedPlan(store, work.id, run);
-  const plan = approved ? deps.plan(approved.proposalId, approved.revision, approved.number) : null;
+  const plan = approved && !reserved?.packet ? deps.plan(approved.proposalId, approved.revision, approved.number) : null;
   const provider: Provider = input.provider === "claude" || input.provider === "codex" || input.provider === "gemini" ? input.provider : options.defaultProvider();
   const at = deps.now();
-  const id = randomUUID();
+  const id = reserved?.proposalId ?? randomUUID();
   const reentry: ReentryRef = { runId: run?.id ?? null, stepId: step?.id ?? null, teamId: run?.teamId ?? null, proposalId: approved?.proposalId ?? null };
   const purpose = step ? `${CREATOR_REENTRY_LABEL[entrance]} · ${step.role ?? `${step.seq}번 단계`}`.slice(0, 80) : CREATOR_REENTRY_LABEL[entrance];
-  let session = options.createSession(work.id, { provider, purpose }, input.activate === true);
-  store.create({ id, workId: work.id, entrance, creatorSessionId: session.id, state: "interviewing", at, reentry });
-  const replaced = store.supersede(work.id, entrance, id, at);
-  session = options.markCreator(session.id, id);
-  for (const old of replaced) deps.changed(old, work.id);
-  deps.changed(id, work.id);
+  const create = () => {
+    const original = reserved && store.record(id);
+    if (original) {
+      const old = original.creatorSessionId ? options.sessions().get(original.creatorSessionId) : null;
+      if (original.workId !== work.id || original.entrance !== entrance || original.reentry?.runId !== reentry.runId
+        || original.state !== "interviewing" || !old || old.archivedAt) throw new HttpError(409, "creator_changed", "기존 크리에이터 대화와 계획을 다시 확인해 주세요.");
+      return old;
+    }
+    const created = options.createSession(work.id, { provider, purpose }, input.activate === true);
+    store.create({ id, workId: work.id, entrance, creatorSessionId: created.id, state: "interviewing", at, reentry });
+    const replaced = store.supersede(work.id, entrance, id, at);
+    const session = options.markCreator(created.id, id);
+    for (const old of replaced) deps.changed(old, work.id);
+    deps.changed(id, work.id);
+    return session;
+  };
+  const session = reserved ? reserved.transaction(create) : create();
 
   let sent = true, problem: string | null = null;
   try {
-    const material: ReentryMaterial = {
-      entrance, work, note: options.note(work), earlier: earlierAnswers(store, work.id, id), plan,
-      run: run && (entrance === "amend" || entrance === "reframe") ? {
-        title: run.title, state: RUN_STATE_LABEL[run.state] ?? run.state,
-        steps: run.steps.map((entry) => ({ seq: entry.seq, role: entry.role ?? "", state: STEP_STATE_LABEL[entry.state] ?? entry.state, instruction: entry.instruction, attempt: entry.attempt, outputs: entry.outputs.map((output) => output.path ?? output.artifactId ?? "").filter(Boolean), summary: entry.summary, problem: entry.problem ?? null })),
-      } : null,
-      step: step ? {
-        seq: step.seq, role: step.role ?? "", instruction: step.instruction, attempts: step.attempt,
-        goal: stepGoal(step.seq, step.handsOver, approved?.revision ?? null, run!.goal),
-        failures: [...failuresOf(store, run!, step.id), ...lines],
-      } : null,
-      lines: entrance === "reframe" ? [] : lines,
-      scrub: options.scrub,
+    const makePacket = (): ReentryPacket => {
+      const material: ReentryMaterial = {
+        entrance, work, note: options.note(work), earlier: earlierAnswers(store, work.id, id), plan,
+        run: run && (entrance === "amend" || entrance === "reframe") ? {
+          title: run.title, state: RUN_STATE_LABEL[run.state] ?? run.state,
+          steps: run.steps.map((entry) => ({ seq: entry.seq, role: entry.role ?? "", state: STEP_STATE_LABEL[entry.state] ?? entry.state, instruction: entry.instruction, attempt: entry.attempt, outputs: entry.outputs.map((output) => output.path ?? output.artifactId ?? "").filter(Boolean), summary: entry.summary, problem: entry.problem ?? null })),
+        } : null,
+        step: step ? {
+          seq: step.seq, role: step.role ?? "", instruction: step.instruction, attempts: step.attempt,
+          goal: stepGoal(step.seq, step.handsOver, approved?.revision ?? null, run!.goal),
+          failures: [...failuresOf(store, run!, step.id), ...lines],
+        } : null,
+        lines: entrance === "reframe" ? [] : lines,
+        scrub: options.scrub,
+      };
+      return { shown: reentryShownText(entrance), engineText: reentryRequest(material), candidates: included };
     };
-    await options.send(session.id, `creator-${id}`, reentryShownText(entrance), reentryRequest(material));
+    const requestId = channel?.requestId ?? `creator-${id}`;
+    channel?.remember(session.id, requestId);
+    const packet = reserved?.packet ?? makePacket();
+    reserved?.sending(packet);
+    try {
+      await options.send(session.id, requestId, packet.shown, packet.engineText, channel?.origin);
+    } catch (error) {
+      // These specific gateway checks run before creating a receipt or calling an engine.
+      if (reserved && error instanceof HttpError && ["session_busy", "person_only", "repeat_limit", "chain_limit"].includes(error.code)) reserved.refused(error);
+      throw error;
+    }
+    if (reserved) {
+      const failure = options.items(session.id).find((item) => item.kind === "notice" && (item.id === `error:${requestId}` || item.id === `queue-failed:${requestId}`));
+      if (failure?.kind === "notice") throw new Error(failure.text);
+    }
+    if (packet.candidates.every((line, index) => candidates?.lines[index] === line)) candidates?.handed(packet.candidates.length);
   } catch (error) {
     sent = false;
     problem = error instanceof Error ? error.message : String(error);

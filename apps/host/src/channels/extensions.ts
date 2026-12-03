@@ -29,7 +29,7 @@ export function joinExtensions(first: ChannelExtension, second: ChannelExtension
     ...(first.stopIn || second.stopIn ? { stopIn: async (adapter, binding, event) => (await first.stopIn?.(adapter, binding, event)) ?? (await second.stopIn?.(adapter, binding, event)) ?? null } : {}),
     ...(first.pressedBefore || second.pressedBefore ? { pressedBefore: async (adapter, binding, event, row) => Boolean((await first.pressedBefore?.(adapter, binding, event, row)) || (await second.pressedBefore?.(adapter, binding, event, row))) } : {}),
     ...(first.placeFor || second.placeFor ? { placeFor: (binding, sessionId) => first.placeFor?.(binding, sessionId) ?? second.placeFor?.(binding, sessionId) ?? null } : {}),
-    ...(first.answerPlace || second.answerPlace ? { answerPlace: (binding, sessionId) => first.answerPlace?.(binding, sessionId) ?? second.answerPlace?.(binding, sessionId) ?? null } : {}),
+    ...(first.answerPlace || second.answerPlace ? { answerPlace: (binding, sessionId, requestId) => first.answerPlace?.(binding, sessionId, requestId) ?? second.answerPlace?.(binding, sessionId, requestId) ?? null } : {}),
   };
 }
 

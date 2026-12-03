@@ -9,7 +9,7 @@
 //      no percentage / saving word.
 //   G3 the project's pages (넘겨주는 글 of the project, 보여 줄 한 장 of its repeated plan).
 //   G4 주간 돌아보기: off by default (nothing made, the rig's make refused); on → ONE page (the attention number counts it
-//      once: 「주간 한 장」), never twice for the week; ② names the real run; ③ from the plan / ledger; three empty lines;
+//      once: 「주간 한 장」), never twice for the week; ② names the real run; ③ from the plan / ledger; four voluntary DIKM answers;
 //      the template's edited wording used for the next week; 남기기 → ONE new note in the fixture vault's inbox, nothing
 //      else in the vault changed, inert (no link, tag, embed).
 //   G5 nothing reached an engine: no conversation got a request while the pages were made.
@@ -145,7 +145,7 @@ function mapCheck(sheet: Sheet, known: { run: Set<string>; step: Set<string>; jo
     if (!text.trim()) return;
     const entry = mapped.get(index + 1);
     if (!entry || entry.text !== text) { problems.push(`unmapped ${index + 1}: ${text}`); return; }
-    if (entry.fixed) { if (!/^(#{1,3} |> |- 기록에 없음|- 없음$|이번 주에 시스템이 먼저 꺼낸 말은 0개|아래 칸은 비워 두었습니다|사람의 장부: 기록에 없음)/.test(text)) problems.push(`fixed but not the page's own: ${text}`); return; }
+    if (entry.fixed) { if (!/^(#{1,3} |> |- 기록에 없음|- 없음$|이번 주에 시스템이 먼저 꺼낸 말은 0개|아래 칸은 비워 두었습니다|원하는 질문에만 내 말로 답합니다|사람의 장부: 기록에 없음)/.test(text)) problems.push(`fixed but not the page's own: ${text}`); return; }
     if (!entry.sources.length) problems.push(`no source: ${text}`);
     for (const source of entry.sources) {
       const set = (known as Record<string, Set<string>>)[source.kind];
@@ -281,10 +281,10 @@ try {
   check("G4: on → ONE page, offered on 지금; the same week is never made twice", made.state === "offered" && twice.status === 409 && live.length === 1 && live[0]!.id === made.id, `${twice.status}`);
   check("G4: …counted once under the attention number (주간 한 장)", (attention.byKind.weekly_page ?? 0) <= 1, JSON.stringify(attention.byKind));
   const weekly = made.sheet.markdown;
-  const tried = weekly.split(/^## ② .*$/m)[1]?.split(/^## ③/m)[0] ?? "";
-  check("G4: four questions by rule — ② names the real run; ③ is from the plan / ledger (or 없음); the said-first line; three empty lines",
-    ["## ① 이번 주에 끝난 것", "## ② 써 본 것", "## ③ 이번 주에 내가 덜 하게 된 것", "## ④ 다음 주로 넘어가는 것", "## 내면 질문"].every((part) => weekly.includes(part))
-    && tried.includes(`일감 「${final.run.title}」에서 내가 한 단계`) && /이번 주에 시스템이 먼저 꺼낸 말은 \d+개/.test(weekly) && (weekly.split("## 내면 질문")[1]?.match(/^### /gm)?.length ?? 0) === 3,
+  const tried = weekly.split(/^### ② .*$/m)[1]?.split(/^### ③/m)[0] ?? "";
+  check("G4: four questions by rule — ② names the real run; ③ is from the plan / ledger (or 없음); the said-first line; four voluntary DIKM answers",
+    ["## ① 이번 주에 끝난 것", "## ② 써 본 것", "## ③ 이번 주에 내가 덜 하게 된 것", "## ④ 다음 주로 넘어가는 것", "## 나의 돌아보기"].every((part) => weekly.includes(part))
+    && tried.includes(`일감 「${final.run.title}」에서 내가 한 단계`) && /이번 주에 시스템이 먼저 꺼낸 말은 \d+개/.test(weekly) && (weekly.split("## 나의 돌아보기")[1]?.match(/^### /gm)?.length ?? 0) === 4,
     tried.trim().split("\n")[0] ?? "");
   const weeklyKnown = { ...known };
   check("G4: every line of the weekly page traced", mapCheck(made.sheet, weeklyKnown).length === 0, mapCheck(made.sheet, weeklyKnown).slice(0, 2).join(" | "));
@@ -332,7 +332,7 @@ try {
   const nowCount = await page.locator(`${row} .now-count, ${row} [data-card-id]`).count();
   check("S3: 지금 — the weekly page is one quiet row (not a card, no count) with when it goes away", rowShown && nowCount === 0 && await visible(row, "저절로 사라집니다"));
   await shown(`${row} [data-weekly-open]`).click();
-  check("S3: 열기 shows the page", await visible(`${row} [data-sheet='weekly']`, "내면 질문"));
+  check("S3: 열기 shows the page", await visible(`${row} [data-sheet='weekly']`, "나의 돌아보기"));
   await shown(row).scrollIntoViewIfNeeded();
   await shot("04-지금-주간-돌아보기");
   const vaultBefore = tree(vault);
@@ -345,7 +345,7 @@ try {
   const note = added[0] ? readFileSync(join(vault, added[0]), "utf8") : "";
   check("G4: 남기기 wrote ONE new note into the vault's inbox; nothing else in the vault changed", added.length === 1 && added[0]!.startsWith("01. Inbox/") && unchanged, added.join());
   check("G4: …the note is inert (no link, tag, embed or HTML made), its rule-made blocks quoted and marked, no tags in its front matter",
-    inertProblems(note).length === 0 && !/^tags:/m.test(note) && note.includes("> 아래 네 질문의 칸은 Workbench가") && (note.split("## 내면 질문")[1]?.match(/^### /gm)?.length ?? 0) === 3, inertProblems(note).slice(0, 2).join(" | "));
+    inertProblems(note).length === 0 && !/^tags:/m.test(note) && note.includes("> Workbench가 업무일지와 프로젝트 기록에서 모았습니다") && (note.split("## 나의 돌아보기")[1]?.match(/^### /gm)?.length ?? 0) === 4, inertProblems(note).slice(0, 2).join(" | "));
   writeFileSync(join(out, "주간-돌아보기-남긴-노트.md"), note);
 
   await openSettingsMessenger();

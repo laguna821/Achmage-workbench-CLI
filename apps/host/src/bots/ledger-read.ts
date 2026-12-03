@@ -27,6 +27,7 @@ export type LedgerEvent =
   | { e: "unpaused"; place: CardPlace }
   /** 0.5.8 53b: the person's choice on a member's draft (내가 보낸다 · 보냈음 · 고쳐서 다시 · 보내지 않기). */
   | { e: "outward"; choice: string; place: CardPlace }
+  | { e: "amend_approval" | "amend_inflight" | "shorten_answer" | "shorten_offer" | "review_result"; place: CardPlace | null }
   /** Everything else (a step started, done, a verdict, a lesson…): not counted. */
   | { e: "other" };
 
@@ -52,9 +53,17 @@ const memberWords = (text: string | null) => (text && text.startsWith("(팀원�
 const stripPlace = (decision: string) => decision.replace(/ · [^·]+에서 정함$/, "");
 
 /** What one journal entry tells the ledger. */
-export function readEntry(entry: Pick<JournalEntry, "kind" | "who" | "title" | "checked" | "judgement" | "decision">): LedgerEvent {
+export function readEntry(entry: Pick<JournalEntry, "kind" | "who" | "title" | "checked" | "judgement" | "decision" | "action" | "place">): LedgerEvent {
   const { kind, who, title } = entry;
   const decision = entry.decision ?? "";
+  // v0.5.8 journaled the approval, choice and reply with these fixed titles, before structured actions existed.
+  let action = entry.action;
+  if (!action && kind === "decided" && who === PERSON) {
+    if (/ · 고친 판 [0-9]+$/.test(title) && decision.startsWith("새 판을 승인함(사람)")) action = "amend_approval";
+    else if (title.endsWith(" · 하던 단계")) action = "amend_inflight";
+    else if (/^다음에는 더 짧게 · [0-9]+번$/.test(title)) action = "shorten_answer";
+  }
+  if (action) return { e: action, place: entry.place ?? PLACES.find(([, label]) => decision.endsWith(` · ${label}에서 정함`))?.[0] ?? null };
   switch (kind) {
     case "waiting":
       return title.endsWith("· 사람에게 질문") ? { e: "raise", card: "question", target: memberWords(entry.judgement) } : { e: "other" };

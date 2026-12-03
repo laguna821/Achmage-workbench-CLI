@@ -108,7 +108,7 @@ function sourceKnown(id: string, kind: string, gens: Gen[]): boolean {
   return false;
 }
 
-const FIXED = [/^#{1,3} /, /^> /, /^- 기록에 없음/, /^- 없음$/, /기준 · 이 프로젝트에는 아직 일감이 없습니다/, /^사람의 장부: 기록에 없음$/, /^이번 주에 시스템이 먼저 꺼낸 말은 0개/, /^아래 칸은 비워 두었습니다/];
+const FIXED = [/^#{1,3} /, /^> /, /^- 기록에 없음/, /^- 없음$/, /기준 · 이 프로젝트에는 아직 일감이 없습니다/, /^사람의 장부: 기록에 없음$/, /^이번 주에 시스템이 먼저 꺼낸 말은 0개/, /^아래 칸은 비워 두었습니다/, /^원하는 질문에만 내 말로 답합니다/];
 
 function checkMap(sheet: Sheet, gens: Gen[]) {
   const lines = sheet.markdown.split("\n");
@@ -188,6 +188,20 @@ describe("보여 줄 한 장 (E4) by rule", () => {
     if (gen.records.ledger?.items.some((item) => item.kind === "hold")) expect(sheet.markdown).toContain("허락 범위 밖 요청 — 허락 범위 밖의 이 요청을");
   });
 
+  it("keeps unlike outcomes separate and follows exact journal ids even when two decisions share a timestamp", () => {
+    const original = GENS[0]!.records;
+    const entry = original.journal[0]!;
+    const journal = [{ ...entry, id: "also-at-that-time" }, { ...entry, id: "picked-record" }];
+    const ledger = { ...original.ledger!, items: [{ ...original.ledger!.items[0]!, kind: "amend_inflight", unit: "decided_card" as const, journalId: "picked-record", at: entry.at, place: "phone" as const, label: "하던 단계 · 그대로 둠" }] };
+    const part = { ...original, ledger, journal };
+    const single = showcaseSheet({ scope: { kind: "run", workId: original.run.workId, runId: original.run.id }, runs: [part], now: T0 });
+    const line = single.lines.find((line) => line.text.includes("하던 단계 · 그대로 둠"))!;
+    expect(line.sources.some((source) => source.kind === "journal" && source.id === "picked-record")).toBe(true);
+    expect(line.sources.some((source) => source.id === "also-at-that-time")).toBe(false);
+    const other = { ...part, run: { ...part.run, id: "another", goal: "다른 목적" } };
+    const sheet = showcaseSheet({ scope: { kind: "plan", workId: original.run.workId, planKey: "same-title", runIds: [part.run.id, other.run.id] }, runs: [part, other], now: T0 });
+    expect(sheet.markdown).toContain("비교할 수 없음");
+  });
   it("a repeated plan: one line per run from its ledger", () => {
     const gens = [GENS[0]!, GENS[6]!];
     const sheet = showcaseSheet({ scope: { kind: "plan", workId: "w", planKey: "k", runIds: gens.map((gen) => gen.records.run.id) }, runs: gens.map((gen) => gen.records), now: T0 });
@@ -207,7 +221,7 @@ function weeklyRecords(gens: Gen[], extra: Partial<WeeklyRecords> = {}): WeeklyR
 const talk = (id: string, proposalId: string | null): Talk => ({ id, expertId: "e", topicId: null, subject: `이야기 ${id}`, sessionId: `s-${id}`, provider: "claude", state: "closed", openedVia: "pc", bindingId: null, threadFile: "x.md", summary: null, kept: [`/vault/Inbox/${id}.md`], proposalId, createdAt: T0, updatedAt: T0 });
 
 describe("주간 돌아보기 (D7) by rule", () => {
-  it("four questions filled by rule, three empty lines, the number said first", () => {
+  it("work records precede the manual’s four unanswered prompts; attention and evidence stay in the work section", () => {
     const gens = GENS.slice(0, 12);
     const said = [{ kind: "talk_invitation" as const, ref: "t1", at: T0 + D }, { kind: "weekly_page" as const, ref: "p0", at: T0 + 2 * D }];
     const sheet = weeklySheet(weeklyRecords(gens, { said }));
@@ -217,9 +231,11 @@ describe("주간 돌아보기 (D7) by rule", () => {
     expect(sheet.markdown).toContain("이번 주에 시스템이 먼저 꺼낸 말은 2개입니다 (이야깃거리 1 · 주간 한 장 1). 내가 정한 수는 하루 3개입니다.");
     for (const [index, question] of WEEKLY_QUESTIONS_DEFAULT.entries()) expect(sheet.markdown).toContain(`## ${"①②③④"[index]} ${question}`);
     // the three empty lines: a heading each, nothing under it
-    const inner = sheet.markdown.split("## 내면 질문")[1]!;
+    expect(sheet.markdown).toContain("## 이번 주 업무 기록");
+    expect(sheet.reflection?.answers).toEqual([]);
+    const inner = sheet.markdown.split("## 나의 돌아보기")[1]!;
     for (const heading of WEEKLY_INNER_DEFAULT) expect(inner).toContain(`### ${inert(heading, 200)}\n\n\n`);
-    expect(inner.replace(/^###.*$/gm, "").replace("아래 칸은 비워 두었습니다 — 나만 씁니다.", "").trim()).toBe("");
+    expect(inner.replace(/^###.*$/gm, "").replace(/^> 질문 출처 · .*$/gm, "").replace("원하는 질문에만 내 말로 답합니다.", "").trim()).toBe("");
   });
 
   it("HC-13 GENERATED: a talk, a kept note or an invitation without a run never appears under 써 본 것", () => {
@@ -230,7 +246,7 @@ describe("주간 돌아보기 (D7) by rule", () => {
       // invitations and kept notes alone are said-first rows / talk files — never a run
       const said = variant % 2 ? [{ kind: "talk_invitation" as const, ref: `inv${variant}`, at: T0 + D }] : [];
       const sheet = weeklySheet(weeklyRecords(gens, { talks, said }));
-      const tried = sheet.markdown.split(/^## ② .*$/m)[1]!.split(/^## ③/m)[0]!;
+      const tried = sheet.markdown.split(/^### ② .*$/m)[1]!.split(/^### ③/m)[0]!;
       expect(tried).not.toContain(`이야기 a${variant}`);
       expect(tried).not.toContain(`이야기 b${variant}`);
       expect(tried).not.toMatch(/Inbox|남긴 노트|이야깃거리/);
@@ -255,7 +271,7 @@ describe("주간 돌아보기 (D7) by rule", () => {
   });
 
   it("the template's edited words are used; a broken template falls back with a plain line", () => {
-    const edited = WEEKLY_TEMPLATE_DEFAULT.replace("1. 이번 주에 끝난 것", "1. 이번 주에 마무리한 일").replace("- X · 이번 주가 내 사고에 어떤 점을 던져 주었는가?", "- 나에게 던진 물음");
+    const edited = WEEKLY_TEMPLATE_DEFAULT.replace("1. 이번 주에 끝난 것", "1. 이번 주에 마무리한 일").replace(`- ${WEEKLY_INNER_DEFAULT[0]}`, "- 나에게 던진 물음");
     const parsed = parseTemplate(edited);
     expect(parsed.problem).toBeNull();
     expect(parsed.questions[0]).toBe("이번 주에 마무리한 일");
@@ -281,13 +297,13 @@ describe("주간 돌아보기 (D7) by rule", () => {
     expect(note.startsWith("---\ntitle: \"주간 돌아보기")).toBe(true);
     expect(note).not.toMatch(/^tags:/m);
     const body = note.split("\n---\n")[1]!;
-    const head = body.split("## 내면 질문")[0]!;
+    const head = body.split("## 나의 돌아보기")[0]!;
     for (const line of head.split("\n")) {
       if (!line.trim() || /^#{1,6} /.test(line)) continue;
       expect(line.startsWith(">"), `not quoted: ${line}`).toBe(true);
       expect(line).not.toMatch(/(^|[^\\])\[\[|(^|[^\\])!\[|<[a-z]|https?:\/\/|(^|\s)#[^\s#\\]/);
     }
-    expect(head).toContain("Workbench가 이번 주 기록에서 규칙으로 채웠습니다");
+    expect(head).toContain("Workbench가 업무일지와 프로젝트 기록에서 모았습니다");
     for (const heading of WEEKLY_INNER_DEFAULT) expect(body).toContain(`### ${inert(heading, 200)}\n\n\n`);
   });
 

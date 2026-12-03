@@ -179,7 +179,10 @@ describe("HC-19: tools changed — shown once, nothing changes, last caught by r
     expect(parts.amend.toolsOpen(started.team.id)).toBeNull();
     expect({ run: t.runs.run(started.run.id), team: t.store.bots.provisions.team(started.team.id), revisions: t.store.bots.revisions(started.p.id) }).toEqual(before);
     expect(await parts.amend.toolsAnswer(started.team.id, { key: sheet.key, choice: "keep" }, "pc")).toMatchObject({ proposalId: null });
-    const recheck = await parts.amend.toolsAnswer(started.team.id, { key: sheet.key, choice: "recheck", lines: [sheet.items[0]!.text] }, "phone");
+    await expect(parts.amend.toolsAnswer(started.team.id, { key: sheet.key, choice: "recheck", lines: [sheet.items[0]!.text] }, "phone")).rejects.toMatchObject({ code: "tools_changed" });
+    build = "0.5.9";
+    const again = parts.amend.toolsOpen(started.team.id)!;
+    const recheck = await parts.amend.toolsAnswer(started.team.id, { key: again.key, choice: "recheck", lines: [again.items[0]!.text] }, "phone");
     expect(recheck.proposalId).toBeTruthy();
     expect(t.store.bots.record(recheck.proposalId!)!.entrance).toBe("tools-changed");
     expect(parts.creatorSent.at(-1)!.engineText).toContain(sheet.items[0]!.text);

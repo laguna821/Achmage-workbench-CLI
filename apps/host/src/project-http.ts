@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { PROPERTY_TYPES, type ProjectStage, type PropertyType } from "@workbench/contracts";
+import { PROPERTY_TYPES, type ProjectSourcePin, type ProjectStage, type PropertyType } from "@workbench/contracts";
 import { HttpError } from "./errors.ts";
 import { readBody, sendJson } from "./http.ts";
 import type { Projects } from "./project.ts";
@@ -99,6 +99,18 @@ export async function handleProject(projects: Projects, req: IncomingMessage, re
   const action = parts[1] ?? "";
   if (method === "POST" && action === "initialize-note") return (sendJson(res, 200, projects.initializeNote(workId)), true);
   if (method === "GET" && !action) return (sendJson(res, 200, projects.page(workId)), true);
+  if (method === "POST" && action === "record-index") {
+    const body = await readJson(req);
+    return (sendJson(res, 200, projects.recordIndex(workId, requiredBase(body), documentAccess(req))), true);
+  }
+  if (method === "GET" && action === "source") {
+    const revision = url.searchParams.get("revision");
+    return (sendJson(res, 200, projects.sourceDocument(workId, url.searchParams.get("artifactId") ?? "", revision === null ? undefined : Number(revision))), true);
+  }
+  if (method === "POST" && action === "sources") {
+    const body = await readJson(req);
+    return (sendJson(res, 200, projects.adoptSource(workId, body.source as ProjectSourcePin, body.judgment as ProjectSourcePin | null, String(body.reason ?? ""), requiredBase(body), documentAccess(req), body.basis)), true);
+  }
   if (method === "GET" && action === "events") return (sendJson(res, 200, projects.allEvents(workId)), true);
   if (method === "PUT" && action === "property") {
     const body = await readJson(req);

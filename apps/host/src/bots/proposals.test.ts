@@ -114,6 +114,15 @@ describe("approval bound to the hash", () => {
     expect(kit.store.bots.record(kit.proposal.id)!.state).toBe("interviewing");
   });
 
+  it("records the actual messenger for the person's answer and retains it when the creator writes again", async () => {
+    const kit = await started();
+    await propose(kit);
+    const first = kit.store.bots.current(kit.proposal.id)!.revision.hash;
+    kit.service.answer(kit.proposal.id, { questionId: "end", answer: "검증까지", hash: first }, "slack");
+    await propose(kit, draftJson({ title: "고친 제목" }));
+    expect(kit.store.bots.current(kit.proposal.id)!.revision.openQuestions[0]).toMatchObject({ answer: "검증까지", answeredBy: "person", answerPlace: "slack" });
+  });
+
   it("open questions block approval unless the person says 그대로 진행; an answer makes a new revision", async () => {
     const kit = await started();
     await propose(kit);
@@ -123,13 +132,33 @@ describe("approval bound to the hash", () => {
     expect(blocked.message).toBe('답하지 않은 질문이 1개 있습니다. 답하거나 "그대로 진행"을 골라 주세요.');
     const answered = kit.service.answer(kit.proposal.id, { questionId: "end", answer: "요청서 준비까지", hash: first });
     expect(answered.hash).not.toBe(first);
-    expect(kit.store.bots.current(kit.proposal.id)!.revision.openQuestions[0]).toMatchObject({ answer: "요청서 준비까지", answeredBy: "person" });
+    expect(kit.store.bots.current(kit.proposal.id)!.revision.openQuestions[0]).toMatchObject({ answer: "요청서 준비까지", answeredBy: "person", answerPlace: "pc" });
     expect(kit.store.bots.current(kit.proposal.id)!.revision.by).toEqual({ kind: "person" });
     // The creator hears the answer as the person's words.
     expect(kit.sent.at(-1)).toMatchObject({ sessionId: kit.creator.id, text: "질문에 답했습니다. 「이번 목표는 요청서 준비까지인가요, 업체의 수정 완료 확인까지인가요?」 → 요청서 준비까지" });
     // The answered question's old revision is refused; the new one approved.
     expect(rejection(() => kit.service.approve(kit.proposal.id, first)).message).toBe(PROPOSAL_CHANGED);
     expect(kit.service.approve(kit.proposal.id, answered.hash).state).toBe("approved");
+  });
+
+  it("validates an entire batch before saving it, binds it to one revision and tells the creator once", async () => {
+    const kit = await started();
+    await propose(kit, draftJson({ openQuestions: [{ id: "a", text: "자료 범위" }, { id: "b", text: "최종 형식" }, { id: "c", text: "받을 곳" }] }));
+    const current = () => kit.store.bots.current(kit.proposal.id)!;
+    const { hash } = current().revision;
+    const before = kit.sent.length;
+    const first = { questionId: "a", answer: "공개 자료" }, second = { questionId: "b", answer: "보고서" };
+    for (const invalid of [first, { questionId: "missing", answer: "잘못된 칸" }, { questionId: "b", answer: "" }]) {
+      expect(() => kit.service.answer(kit.proposal.id, { answers: [first, invalid], hash })).toThrow();
+      expect(current().number).toBe(1);
+    }
+    kit.service.answer(kit.proposal.id, { answers: [first, second], hash });
+    expect(current().number).toBe(2);
+    expect(current().revision.openQuestions.map((q) => q.answer ?? null)).toEqual(["공개 자료", "보고서", null]);
+    expect(kit.sent).toHaveLength(before + 1);
+    expect(kit.sent.at(-1)!.text).toContain("「최종 형식」 → 보고서");
+    expect(rejection(() => kit.service.answer(kit.proposal.id, { answers: [first, second], hash })).message).toBe(PROPOSAL_CHANGED);
+    expect(kit.sent).toHaveLength(before + 1);
   });
 
   it("그대로 진행 approves with a question left open", async () => {

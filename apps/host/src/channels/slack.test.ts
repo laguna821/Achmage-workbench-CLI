@@ -730,6 +730,18 @@ describe("files", () => {
     expect(r.fake.shared).toEqual([{ id: expect.any(String), name: "결과.md", title: "결과.md", channel: "D0HONG", comment: "전체 &lt;답&gt;", bytes: Buffer.byteLength("# 결과") }]);
   });
 
+  it("identifies the result file's shared message in the requested thread and retains a successful upload when metadata is unavailable", async () => {
+    const r = await rig();
+    const path = join(r.dir, "결과.md"), thread = "1700000000.000001";
+    writeFileSync(path, "내용");
+    const out = { text: "", thread, files: [{ path, name: "결과.md", mime: "text/markdown", messageReceipt: true }] };
+    const receipt = await r.adapter.send(dm(r), out);
+    expect(r.fake.messages.at(-1)).toMatchObject({ ts: receipt.messageId, thread_ts: thread, channel: "D0HONG" });
+    r.fake.failAt("files.info", 1, { kind: "refuse", error: "file_not_found" });
+    expect((await r.adapter.send(dm(r), out)).messageId).toMatch(/^file:F/);
+    expect(r.fake.of("files.completeUploadExternal")).toHaveLength(2);
+  });
+
   it("an upload failing at the n-th step after the text went: the message is delivered and the file named; before anything went: the send fails", async () => {
     const r = await rig();
     const path = join(r.dir, "a.txt");

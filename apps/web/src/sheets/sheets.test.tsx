@@ -107,6 +107,23 @@ describe("지금: the weekly page", () => {
     expect(api.calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/api/bots/sheets/weekly/p1/open", "/api/bots/sheets/weekly/p1/keep"]);
   });
 
+  it("the four response fields start empty and only the chosen words and evidence are submitted", async () => {
+    const offer = page();
+    const questions = WEEKLY_INNER_DEFAULT.map((question, index) => ({ question, headingLine: 10 + index }));
+    offer.sheet.lines.push(...questions.map((entry) => ({ line: entry.headingLine, text: `### ${entry.question}`, sources: [], fixed: true })));
+    offer.sheet.reflection = { format: "dikm", questions, answers: [] };
+    const api = fakeApi((call) => call.path.endsWith("/live") ? [offer] : offer);
+    render(<NowWeekly api={api} state={initialState} now={() => AT + 1} />);
+    fireEvent.click(await screen.findByRole("button", { name: "열기" }));
+    expect(screen.getAllByRole("textbox").map((box) => (box as HTMLTextAreaElement).value)).toEqual(["", "", "", ""]);
+    const field = screen.getByRole("textbox", { name: WEEKLY_INNER_DEFAULT[3] });
+    fireEvent.change(field, { target: { value: "다음 논문에 직접 적용했다." } });
+    const source = offer.sheet.lines.find((line) => line.sources.length)!;
+    fireEvent.change(screen.getByRole("combobox", { name: `${WEEKLY_INNER_DEFAULT[3]} 근거` }), { target: { value: String(source.line) } });
+    fireEvent.click(screen.getByRole("button", { name: "남기기" }));
+    await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/keep"))?.body).toEqual({ answers: [{ prompt: 3, text: "다음 논문에 직접 적용했다.", evidenceLine: source.line }] }));
+  });
+
   it("past its time, lapsed or kept: nothing is drawn", async () => {
     for (const shown of [page({ lapseAt: AT }), page({ state: "lapsed" }), page({ state: "kept" })]) {
       const api = fakeApi(() => [shown]);
@@ -121,7 +138,7 @@ describe("지금: the weekly page", () => {
 describe("설정: the weekly switch, day, hour and template", () => {
   const view = (extra: Partial<WeeklyView["settings"]> = {}, template: Partial<WeeklyView["template"]> = {}): WeeklyView => ({
     settings: { ...WEEKLY_DEFAULT, ...extra }, pages: [], next: extra.on ? AT : null,
-    template: { text: WEEKLY_TEMPLATE_DEFAULT, path: "/data/sheets/주간-돌아보기-양식.md", own: false, questions: [...WEEKLY_QUESTIONS_DEFAULT], inner: [...WEEKLY_INNER_DEFAULT], problem: null, ...template },
+    template: { format: "dikm", text: WEEKLY_TEMPLATE_DEFAULT, path: "/data/sheets/주간-돌아보기-양식.md", own: false, questions: [...WEEKLY_QUESTIONS_DEFAULT], inner: [...WEEKLY_INNER_DEFAULT], problem: null, ...template },
   });
 
   it("off by default; one press turns it on; the day and the hour are saved at once; the default wording is said to be editable", async () => {
@@ -129,7 +146,7 @@ describe("설정: the weekly switch, day, hour and template", () => {
     render(<WeeklySetting api={api} />);
     const box = await screen.findByRole("checkbox") as HTMLInputElement;
     expect(box.checked).toBe(false);
-    expect(screen.getByText(/Workbench가 임시로 적은 기본값입니다 — 내 말로 고쳐도 됩니다/)).toBeTruthy();
+    expect(screen.getByText(/기본 양식을 내 말로 고칠 수 있습니다/)).toBeTruthy();
     for (const question of WEEKLY_QUESTIONS_DEFAULT) expect(screen.getByText(question)).toBeTruthy();
     fireEvent.click(box);
     await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true));
@@ -146,6 +163,6 @@ describe("설정: the weekly switch, day, hour and template", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "주간 돌아보기 양식" }), { target: { value: "## 네 질문\n1. 하나\n" } });
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
     expect(await screen.findByText(/저장했지만 그대로 쓰지 못합니다 — 기본 질문으로 만듭니다/)).toBeTruthy();
-    expect(api.calls.find((call) => call.method === "PUT")!.body).toEqual({ text: "## 네 질문\n1. 하나\n" });
+    expect(api.calls.find((call) => call.method === "PUT")!.body).toEqual({ text: "## 네 질문\n1. 하나\n", format: "dikm" });
   });
 });

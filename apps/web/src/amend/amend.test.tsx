@@ -5,7 +5,8 @@ import { AMEND_WIDENS_LINE, NEVER_CAUGHT, type AmendPreview, type ToolsSheet } f
 import type { Api } from "../api.ts";
 import { AmendPreviewBlock } from "./AmendPreview.tsx";
 import { PhoneAmend } from "./PhoneAmend.tsx";
-import { ToolsSheetOnOpen } from "./ToolsSheet.tsx";
+import { ResultReview } from "./ResultReview.tsx";
+import { ToolsSheetOnOpen, ToolsSheetView } from "./ToolsSheet.tsx";
 
 // 0.5.8 unit 55a — the amend screens: the preview (바뀌는 것 old → new, finished as 그대로, the widening lines apart), the
 // tools-changed sheet (once; why and last caught; 그대로 둔다 / 다시 살핀다 with lines) and the phone's text box.
@@ -30,6 +31,26 @@ const PREVIEW: AmendPreview = {
 };
 
 describe("the amended plan's preview", () => {
+  it("reads the historical result revision and submits one reason against the reviewed plan hash", async () => {
+    const preview: AmendPreview = { ...PREVIEW, state: "applied", results: [{ id: "h1", runId: "r1", stepId: "s1", seq: 1, attempt: 2,
+      path: "자료/결과.md", artifactId: "doc", revision: 3, sha256: "a".repeat(64), planHash: "b".repeat(64), state: "affected", reasons: ["완료 기준이 이 문서를 참조했습니다."] }] };
+    const api = fakeApi(() => preview);
+    api.raw = vi.fn(async () => { throw new Error("보관한 판을 읽을 수 없습니다."); });
+    const update = vi.fn(), open = vi.fn();
+    render(<ResultReview preview={preview} api={api} open={open} update={update} canWrite />);
+    fireEvent.click(screen.getByRole("button", { name: "당시 결과 r3 내려받기" }));
+    await screen.findByRole("alert");
+    expect(api.raw).toHaveBeenCalledWith("doc", 3);
+    fireEvent.click(screen.getByRole("button", { name: "현재 결과 문서 열기" }));
+    expect(open).toHaveBeenCalledWith("doc");
+    const keep = screen.getByRole("button", { name: "그대로 사용" }) as HTMLButtonElement;
+    expect(keep.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "결과를 그대로 쓰거나 고칠 이유" }), { target: { value: "확인한 범위는 같다." } });
+    fireEvent.click(keep);
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(api.calls).toEqual([{ method: "POST", path: "/api/bots/amend/proposals/p2/results/h1", body: { choice: "keep", reason: "확인한 범위는 같다.", hash: preview.hash } }]);
+  });
+
   it("lists every step old → new (finished as 그대로), the in-flight question to come, and the widening lines apart", () => {
     render(<AmendPreviewBlock preview={PREVIEW} />);
     expect(screen.getByText(/그대로\(끝난 단계는 다시 돌지 않습니다\)/)).toBeTruthy();
@@ -59,6 +80,19 @@ const SHEET: ToolsSheet = {
 };
 
 describe("tools changed: the sheet", () => {
+  it("opens with the recorded selection and only permits a retry for a known pre-dispatch failure", () => {
+    const lines = SHEET.items.map((item) => item.text), send = vi.fn();
+    const props = { busy: false, line: null, onAnswer: send, onClose: vi.fn() };
+    const view = render(<ToolsSheetView {...props} sheet={{ ...SHEET, pending: { lines, state: "retry" } }} />);
+    expect((screen.getAllByRole("checkbox") as HTMLInputElement[]).every((box) => box.checked && box.disabled)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "보관한 2줄 다시 보내기" }));
+    expect(send).toHaveBeenCalledWith("recheck", lines);
+    view.rerender(<ToolsSheetView {...props} sheet={{ ...SHEET, pending: { lines, state: "check" } }} />);
+    expect(screen.queryByRole("button", { name: /다시 보내기/ })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("전달 여부");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("opens once with why and last caught; 다시 살핀다 sends the chosen lines; nothing else", async () => {
     const api = fakeApi((call) => call.path.endsWith("/tools/open") ? { sheet: SHEET } : { line: "크리에이터를 다시 불렀습니다. 새 판은 승인해야 바뀝니다.", proposalId: "p9" });
     const view = render(<ToolsSheetOnOpen api={api} workId="w1" />);

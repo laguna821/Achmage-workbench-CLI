@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { WEEKLY_DEFAULT, type CardPlace, type Sheet, type SaidFirstKind, type WeeklyPage, type WeeklySettings } from "@workbench/contracts";
+import { WEEKLY_DEFAULT, type CardPlace, type Sheet, type SaidFirstKind, type WeeklyFormat, type WeeklyPage, type WeeklySettings } from "@workbench/contracts";
 
 // The records of the pages made by rule (0.5.8 unit 55c) — new tables only (a 0.5.7 gateway never reads them):
 //   sheet_documents   the last file each page (kind + what it is about) was written to: a page made again becomes a new
@@ -67,6 +67,13 @@ export class SheetStore {
 
   setSettings(settings: WeeklySettings) { this.setMeta(SETTINGS, JSON.stringify(settings)); }
 
+  templateFormat(): WeeklyFormat | null {
+    const format = this.getMeta("sheets.weekly.template");
+    return format === "legacy" || format === "dikm" ? format : null;
+  }
+
+  setTemplateFormat(format: WeeklyFormat) { this.setMeta("sheets.weekly.template", format); }
+
   // ── weekly pages ────────────────────────────────────────────────────────────────────────────────
 
   private page_(row: Row): WeeklyPage {
@@ -100,9 +107,16 @@ export class SheetStore {
     return (this.db.prepare("SELECT * FROM weekly_pages ORDER BY made_at DESC LIMIT ?").all(limit) as Row[]).map((row) => this.page_(row));
   }
 
+  archive(): { id: string; week: string }[] {
+    return this.db.prepare("SELECT id, week FROM weekly_pages WHERE state = 'kept' ORDER BY week DESC").all() as { id: string; week: string }[];
+  }
+
   setMessenger(id: string) { this.db.prepare("UPDATE weekly_pages SET messenger = 1 WHERE id = ?").run(id); }
   setOpened(id: string, at: number) { this.db.prepare("UPDATE weekly_pages SET state = 'opened', opened_at = COALESCE(opened_at, ?) WHERE id = ? AND state = 'offered'").run(at, id); }
-  setKept(id: string, path: string, where: "vault" | "workbench") { this.db.prepare("UPDATE weekly_pages SET state = 'kept', kept_path = ?, kept_where = ? WHERE id = ? AND state IN ('offered', 'opened')").run(path, where, id); }
+  setKept(id: string, path: string, where: "vault" | "workbench", sheet: Sheet) {
+    this.db.prepare("UPDATE weekly_pages SET state = 'kept', kept_path = ?, kept_where = ?, sheet = ? WHERE id = ? AND state IN ('offered', 'opened')")
+      .run(path, where, JSON.stringify(sheet), id);
+  }
   /** Lapsed: the text goes (nothing of an unopened invitation stays); the row stays so the week is never made again. */
   setLapsed(id: string) { return Number(this.db.prepare("UPDATE weekly_pages SET state = 'lapsed', sheet = NULL WHERE id = ? AND state IN ('offered', 'opened')").run(id).changes) > 0; }
   due(now: number): WeeklyPage[] {
@@ -110,6 +124,11 @@ export class SheetStore {
   }
   live(): WeeklyPage[] {
     return (this.db.prepare("SELECT * FROM weekly_pages WHERE state IN ('offered', 'opened') ORDER BY made_at DESC").all() as Row[]).map((row) => this.page_(row));
+  }
+
+  weekForMessage(bindingId: string, messageId: string): string | null {
+    const row = this.db.prepare("SELECT page_id FROM weekly_messages WHERE binding_id = ? AND message_id = ?").get(bindingId, messageId) as Row | undefined;
+    return row ? String(row.page_id) : null;
   }
 
   messages(pageId: string): WeeklyMessageRow[] {

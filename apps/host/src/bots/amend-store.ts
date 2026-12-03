@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { PlanAmendment, ShortenAnswer, ShortenOffer } from "@workbench/contracts";
+import type { CardPlace, PlanAmendment, ShortenAnswer, ShortenOffer } from "@workbench/contracts";
+import type { ReentryPacket } from "./reentry.ts";
 
 // 0.5.8 unit 55a: the amend unit's tables in the gateway's database (additions only — a 0.5.7 gateway never reads them):
 //   plan_amendments   one row per re-entry proposal approved (its intent first, then approved → choosing → applied / kept);
@@ -9,6 +10,12 @@ import type { PlanAmendment, ShortenAnswer, ShortenOffer } from "@workbench/cont
 //   amend_tools_seen  the tools-changed sheet shown (once per plan revision and change), and what the person chose.
 
 type Row = Record<string, unknown>;
+
+export type ToolsRecheck = {
+  teamId: string; key: string; proposalId: string; runId: string | null;
+  lines: string[]; place: CardPlace; packet: ReentryPacket | null;
+  state: "ready" | "sending" | "done"; problem: string | null;
+};
 
 export class AmendStore {
   private readonly db: DatabaseSync;
@@ -26,6 +33,7 @@ export class AmendStore {
       CREATE TABLE IF NOT EXISTS amend_shorten_kept (plan_hash TEXT NOT NULL, item_key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (plan_hash, item_key));
       CREATE TABLE IF NOT EXISTS amend_tools (team_id TEXT NOT NULL, plan_hash TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (team_id, plan_hash));
       CREATE TABLE IF NOT EXISTS amend_tools_seen (team_id TEXT NOT NULL, key TEXT NOT NULL, choice TEXT, at INTEGER NOT NULL, PRIMARY KEY (team_id, key));
+      CREATE TABLE IF NOT EXISTS amend_tools_recheck (team_id TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (team_id, key));
     `);
   }
 
@@ -108,6 +116,26 @@ export class AmendStore {
 
   markSeen(teamId: string, key: string, choice: string | null, at: number) {
     this.db.prepare(`INSERT INTO amend_tools_seen (team_id, key, choice, at) VALUES (?, ?, ?, ?) ON CONFLICT(team_id, key) DO UPDATE SET choice = COALESCE(excluded.choice, amend_tools_seen.choice)`).run(teamId, key, choice, at);
+  }
+
+  recheck(teamId: string, key: string): ToolsRecheck | null {
+    const row = this.db.prepare("SELECT data FROM amend_tools_recheck WHERE team_id = ? AND key = ?").get(teamId, key);
+    return row ? JSON.parse(String(row.data)) as ToolsRecheck : null;
+  }
+
+  reserveRecheck(value: ToolsRecheck) {
+    this.db.prepare("INSERT OR IGNORE INTO amend_tools_recheck (team_id, key, state, data) VALUES (?, ?, ?, ?)").run(value.teamId, value.key, value.state, JSON.stringify(value));
+    return this.recheck(value.teamId, value.key)!;
+  }
+
+  pendingRechecks(): ToolsRecheck[] {
+    return this.db.prepare("SELECT data FROM amend_tools_recheck WHERE state <> 'done'").all().map((row) => JSON.parse(String(row.data)) as ToolsRecheck);
+  }
+
+  moveRecheck(from: ToolsRecheck["state"], value: ToolsRecheck) {
+    const saved = this.db.prepare("UPDATE amend_tools_recheck SET state = ?, data = ? WHERE team_id = ? AND key = ? AND state = ?")
+      .run(value.state, JSON.stringify(value), value.teamId, value.key, from);
+    return Number(saved.changes) === 1;
   }
 }
 

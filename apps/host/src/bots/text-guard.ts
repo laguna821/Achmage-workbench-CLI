@@ -24,9 +24,10 @@ export const shownLine = (text: string) => breakFrames(text.replace(INVISIBLE, "
 // tag, or filler) character is joined before the scan sees it and never leaves whole.
 //  - HIDDEN: every format character (\p{Cf}: zero-width, direction marks and overrides, isolates, soft hyphen, BOM, the
 //    Unicode TAG characters U+E0000–E007F …), the variation selectors (U+FE00–FE0F, U+E0100–E01EF), the combining
-//    grapheme joiner U+034F, the Hangul fillers U+115F / U+1160 / U+3164 / U+FFA0, U+180E — and the INVISIBLE list.
+//    grapheme joiner U+034F, the Hangul fillers U+115F / U+1160 / U+3164 / U+FFA0, U+180E, the braille blank U+2800
+//    (0.5.8 55b review M1) — and the INVISIBLE list.
 
-export const HIDDEN = /[\p{Cf}­͏؜ᅟᅠ᠎​-‏‪-‮⁠-⁩ㅤ︀-️﻿ﾠ\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+export const HIDDEN = /[\p{Cf}\u2800­͏؜ᅟᅠ᠎​-‏‪-‮⁠-⁩ㅤ︀-️﻿ﾠ\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 /** Hidden characters taken out. */
 export const withoutHidden = (text: string) => text.replace(HIDDEN, "");
 /** Hidden characters written out (⟦U+XXXX⟧) — what is shown is what was written. */

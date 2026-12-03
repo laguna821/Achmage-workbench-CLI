@@ -8,6 +8,11 @@ import type { DatabaseSync } from "node:sqlite";
 //   mobile_board           per paired chat: the 지금 판 messages (part index → message id, the text shown).
 // Nothing a messenger sends is trusted from here: a press is the core's own button row; these rows only say where to edit.
 
+import type { RequestStarted } from "@workbench/contracts";
+import type { MessagePlace } from "./core.ts";
+
+export type RunOrigin = { bindingId: string; workId: string; runId: string; to: MessagePlace; receipt: string };
+
 type Row = Record<string, unknown>;
 
 export type CardMessageRow = {
@@ -17,7 +22,7 @@ export type CardMessageRow = {
   card: CardShown;
 };
 /** The text of the message that carries the buttons, the choices' labels, and where the card belongs. */
-export type CardShown = { headline: string; shown: string; shownMarks?: import("./types.ts").Mark[]; choices: { id: string; label: string; text?: boolean }[]; kind: string; runId: string | null; workId: string | null; expertId: string | null };
+export type CardShown = { proposal?: { id: string; hash: string }; headline: string; shown: string; shownMarks?: import("./types.ts").Mark[]; choices: { id: string; label: string; text?: boolean }[]; kind: string; runId: string | null; workId: string | null; expertId: string | null };
 /** `kind`: topic (Telegram), thread (a Slack thread parent), channel (a Slack private channel), header (Telegram without topics). */
 export type PlaceRow = { bindingId: string; key: string; kind: "topic" | "thread" | "channel" | "header"; chatId: string; ref: string | null; last: string | null; title: string; at: number };
 export type BoardRow = { bindingId: string; part: number; messageId: string; text: string; chatId: string; at: number };
@@ -39,11 +44,89 @@ export class MobileStore {
         PRIMARY KEY (binding_id, key)
       );
       CREATE INDEX IF NOT EXISTS mobile_places_ref ON mobile_places(binding_id, ref);
+      CREATE TABLE IF NOT EXISTS mobile_tools_messages (
+        binding_id TEXT NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, thread TEXT, sheet TEXT NOT NULL,
+        PRIMARY KEY(binding_id,chat_id,message_id)
+      );
+      CREATE TABLE IF NOT EXISTS mobile_creator_places (
+        binding_id TEXT NOT NULL, session_id TEXT NOT NULL, request_id TEXT NOT NULL, destination TEXT NOT NULL,
+        PRIMARY KEY(binding_id, session_id, request_id)
+      );
+      CREATE TABLE IF NOT EXISTS mobile_run_requests (
+        binding_id TEXT NOT NULL, event_id TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE, work_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL, thread TEXT, reply_to TEXT, receipt TEXT NOT NULL,
+        PRIMARY KEY(binding_id, event_id)
+      );
+      CREATE INDEX IF NOT EXISTS mobile_run_requests_place ON mobile_run_requests(binding_id, chat_id, thread);
       CREATE TABLE IF NOT EXISTS mobile_board (
         binding_id TEXT NOT NULL, part INTEGER NOT NULL, message_id TEXT NOT NULL, text TEXT NOT NULL, chat_id TEXT NOT NULL, at INTEGER NOT NULL,
         PRIMARY KEY (binding_id, part)
       );
     `);
+  }
+
+  keepToolsSheet(bindingId: string, chatId: string, messageId: string, thread: string | null, sheet: import("@workbench/contracts").ToolsSheet) {
+    this.db.prepare("INSERT OR IGNORE INTO mobile_tools_messages VALUES(?,?,?,?,?)").run(bindingId, chatId, messageId, thread, JSON.stringify(sheet));
+  }
+
+  toolsSheet(bindingId: string, chatId: string, messageId?: string, thread?: string): import("@workbench/contracts").ToolsSheet | null {
+    const row = messageId ? this.db.prepare("SELECT sheet FROM mobile_tools_messages WHERE binding_id=? AND chat_id=? AND message_id=?").get(bindingId, chatId, messageId)
+      : thread ? this.db.prepare("SELECT sheet FROM mobile_tools_messages WHERE binding_id=? AND chat_id=? AND thread=? ORDER BY rowid DESC LIMIT 1").get(bindingId, chatId, thread) : undefined;
+    return row ? JSON.parse(String(row.sheet)) as import("@workbench/contracts").ToolsSheet : null;
+  }
+
+  keepCreatorPlace(bindingId: string, sessionId: string, requestId: string, to: MessagePlace) {
+    this.db.prepare("INSERT OR IGNORE INTO mobile_creator_places(binding_id,session_id,request_id,destination) VALUES(?,?,?,?)").run(bindingId, sessionId, requestId, JSON.stringify(to));
+  }
+
+  creatorPlace(bindingId: string, sessionId: string, requestId: string): MessagePlace | null {
+    const row = this.db.prepare("SELECT destination FROM mobile_creator_places WHERE binding_id=? AND session_id=? AND request_id=?").get(bindingId, sessionId, requestId);
+    return row ? JSON.parse(String(row.destination)) as MessagePlace : null;
+  }
+
+  private origin(row: Row | undefined): RunOrigin | null {
+    if (!row) return null;
+    return { bindingId: String(row.binding_id), workId: String(row.work_id), runId: String(row.run_id), receipt: String(row.receipt),
+      to: { chatId: String(row.chat_id), ...(row.thread ? { thread: String(row.thread) } : {}), ...(row.reply_to ? { replyTo: String(row.reply_to) } : {}) } };
+  }
+
+  originOfRun(runId: string): RunOrigin | null {
+    return this.origin(this.db.prepare("SELECT * FROM mobile_run_requests WHERE run_id = ?").get(runId));
+  }
+
+  /** A Telegram reply may refer to the person's own line. In a shared topic, prefer its exact parent. */
+  originAt(bindingId: string, chatId: string, thread?: string, replyTo?: string): RunOrigin | null {
+    if (replyTo) {
+      const row = this.db.prepare("SELECT * FROM mobile_run_requests WHERE binding_id = ? AND chat_id = ? AND reply_to = ? ORDER BY rowid DESC LIMIT 1").get(bindingId, chatId, replyTo);
+      if (row) return this.origin(row);
+      // The outbox stores the native message ID when the send succeeds, including across a gateway restart.
+      const receipt = this.db.prepare(`SELECT r.* FROM mobile_run_requests r JOIN channel_outbox o
+        ON o.binding_id=r.binding_id AND o.key=('team-request:' || r.binding_id || ':' || r.event_id)
+        WHERE r.binding_id=? AND r.chat_id=? AND o.state='sent' AND o.message_id=? LIMIT 1`).get(bindingId, chatId, replyTo);
+      if (receipt) return this.origin(receipt);
+    }
+    return thread ? this.origin(this.db.prepare("SELECT * FROM mobile_run_requests WHERE binding_id = ? AND chat_id = ? AND thread = ? ORDER BY rowid DESC LIMIT 1").get(bindingId, chatId, thread)) : null;
+  }
+
+  /** A gateway restart can replay the inbound event. The local team's run and its private destination commit together. */
+  startRequest(bindingId: string, eventId: string, workId: string, to: MessagePlace & { chatId: string }, start: () => RequestStarted): RunOrigin {
+    this.db.exec("SAVEPOINT mobile_request");
+    try {
+      let origin = this.origin(this.db.prepare("SELECT * FROM mobile_run_requests WHERE binding_id = ? AND event_id = ?").get(bindingId, eventId));
+      if (!origin) {
+        const started = start();
+        if (!started.runId) throw new Error("팀의 일감을 찾지 못했습니다.");
+        this.db.prepare("INSERT INTO mobile_run_requests(binding_id,event_id,run_id,work_id,chat_id,thread,reply_to,receipt) VALUES(?,?,?,?,?,?,?,?)")
+          .run(bindingId, eventId, started.runId, workId, to.chatId, to.thread ?? null, to.replyTo ?? null, started.line);
+        origin = { bindingId, workId, runId: started.runId, to, receipt: started.line };
+      }
+      this.db.exec("RELEASE mobile_request");
+      return origin;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO mobile_request");
+      this.db.exec("RELEASE mobile_request");
+      throw error;
+    }
   }
 
   private card(row: Row): CardMessageRow {

@@ -16,6 +16,7 @@ export type AnswerResult = RunView & { hold?: HoldOutcome | null };
 
 export const teamApi = (api: Api) => ({
   teams: (workId: string) => api.request<Team[]>("GET", `/api/bots/teams${q(workId)}`),
+  access: (team: Team, localAccess: boolean) => api.request<Team>("POST", `/api/bots/teams/${id(team.id)}/access`, { revision: team.revision, localAccess }),
   disband: (teamId: string) => api.request<Team>("POST", `/api/bots/teams/${id(teamId)}/disband`, {}),
   runs: (workId: string) => api.request<WorkflowRun[]>("GET", `/api/bots/runs${q(workId)}`),
   run: (runId: string) => api.request<RunView>("GET", `/api/bots/runs/${id(runId)}`),
@@ -24,8 +25,10 @@ export const teamApi = (api: Api) => ({
   proposal: (proposalId: string) => api.request<ProposalView>("GET", `/api/bots/proposals/${id(proposalId)}`),
   answerQuestion: (proposalId: string, questionId: string, answer: string, hash: string | null) =>
     api.request<{ proposal: ProjectProposal; hash: string }>("POST", `/api/bots/proposals/${id(proposalId)}/answers`, { questionId, answer, ...(hash ? { hash } : {}) }),
-  approve: (proposalId: string, hash: string, proceed: boolean) =>
-    api.request<ProposalApproval>("POST", `/api/bots/proposals/${id(proposalId)}/approve`, { hash, ...(proceed ? { proceed: true } : {}) }),
+  answerQuestions: (proposalId: string, answers: { questionId: string; answer: string }[], hash: string) =>
+    api.request<{ proposal: ProjectProposal; hash: string }>("POST", `/api/bots/proposals/${id(proposalId)}/answers`, { answers, hash }),
+  approve: (proposalId: string, hash: string, proceed: boolean, localAccess = false) =>
+    api.request<ProposalApproval>("POST", `/api/bots/proposals/${id(proposalId)}/approve`, { hash, ...(proceed ? { proceed: true } : {}), ...(localAccess ? { localAccess: true } : {}) }),
   provision: (provisionId: string) => api.request<ProvisionOperation>("GET", `/api/bots/provisions/${id(provisionId)}`),
   retryProvision: (provisionId: string) => api.request<ProvisionOperation>("POST", `/api/bots/provisions/${id(provisionId)}/retry`, {}),
   startCreator: (body: { entrance: "team"; workId: string; tabs?: { title: string; url: string }[] } | { entrance: "repeat"; sessionId: string; tabs?: { title: string; url: string }[] }) =>

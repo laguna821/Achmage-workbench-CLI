@@ -10,7 +10,7 @@ import { REFRAME_EFFECT, REFRAME_LABEL, reframeOffered } from "../bots/card-buil
 import { cardScreenUrl, messengerMay } from "@workbench/contracts";
 import { CHANGED_LINE, GONE_LINE, allowedAt, boardBlocks, boardText, buttonLabel, cardParts, decidedLine, lineWith, oneLine, partsOfCard, whereToDecide, type Marked } from "./cardmsg-text.ts";
 import { everyday } from "./words.ts";
-import type { CardMessageRow, CardShown, MobileStore, PlaceRow } from "./cardmsg-store.ts";
+import type { CardMessageRow, CardShown, MobileStore, PlaceRow, RunOrigin } from "./cardmsg-store.ts";
 import type { ChannelExtension, ChannelMessage, ChannelReach, MessagePlace } from "./core.ts";
 import { SLACK_CHANNEL_SCOPES } from "./slack.ts";
 import type { Binding, ButtonRow } from "./store.ts";
@@ -101,8 +101,21 @@ export type MobileCardsOptions = {
   /** Ordinary log lines (never a token, never a card's text). */
   note?: (what: string, error?: unknown) => void;
   /** 0.5.8 53a (M4): the run service's hand functions, and where hand-over notices are kept. */
+  teams?: () => { workId: string; title: string }[];
+  questions?: MobileQuestions;
+  resultDelivery?: Pick<import("./service.ts").ChannelService["resultDelivery"], "deliver" | "retry" | "runForReply" | "sourceForReply" | "canUsePlace" | "dmThread" | "recoverToDm">;
   hands?: HandsRuns;
   handStore?: HandsStore;
+  /**
+   * 0.5.8 55b (E1, HC-25): a line said in a project's place is a request to that project's approved team — the same
+   * function as the PC's 「무엇을 맡길까요」 (bots/userview-service.ts `requestTeam`); it answers the line to reply with.
+   */
+  request?: (workId: string, line: string, place: CardPlace) => import("@workbench/contracts").RequestStarted;
+};
+
+export type MobileQuestions = {
+  current: (proposalId: string) => { hash: string; questions: { id: string; text: string }[] } | null;
+  answer: (proposalId: string, questionId: string, text: string, hash: string, place: CardPlace) => void;
 };
 
 type CardButton = { c: string; o: string; r: string };
@@ -221,11 +234,20 @@ export class MobileCards implements ChannelExtension {
     return list.cards.filter((card) => !(card.kind === "plan_approval" && card.subject.proposalId && this.options.offered?.(card.subject.proposalId)));
   }
 
+  private visibleRun(binding: Binding, runId: string | null | undefined): boolean {
+    const origin = runId ? this.options.store.originOfRun(runId) : null;
+    return !origin || origin.bindingId === binding.id;
+  }
+
+  private visibleCards(binding: Binding, list: CardsList): PersonCard[] {
+    return this.shownCards(list).filter((card) => this.visibleRun(binding, card.subject.runId));
+  }
+
   private rowKey(bindingId: string, cardId: string, revision: string) { return `${bindingId}|${cardId}|${revision}`; }
 
   private async syncBinding(binding: Binding, adapter: ChannelAdapter, list: CardsList) {
     const store = this.options.store;
-    const cards = this.shownCards(list);
+    const cards = this.visibleCards(binding, list);
     // Messages whose card changed or no longer waits: closed with a line (the new revision is sent below).
     for (const row of store.openCards(binding.id)) {
       const now = cards.find((card) => card.id === row.cardId);
@@ -255,6 +277,12 @@ export class MobileCards implements ChannelExtension {
       await this.sendCard(binding, adapter, card, Boolean(row));
     }
     await this.board(binding, adapter, { ...list, cards }, false);
+    if (this.options.resultDelivery) {
+      for (const run of this.options.runs()) {
+        const origin = this.options.store.originOfRun(run.id);
+        if (origin?.bindingId === binding.id) await this.options.resultDelivery.deliver(binding, adapter, this.reach!, run, origin.to);
+      }
+    }
     if (this.options.hands && this.options.handStore) await this.syncHandovers(binding, adapter).catch((error: unknown) => this.note("hand_notice_failed", error));
   }
 
@@ -270,6 +298,9 @@ export class MobileCards implements ChannelExtension {
     const store = this.options.handStore!;
     const works = this.options.works();
     for (const run of this.options.runs()) {
+      const origin = this.options.store.originOfRun(run.id);
+      if (origin && origin.bindingId !== binding.id) continue;
+      if (origin && this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, this.destination(binding, origin))) continue;
       for (const handover of handovers(run)) {
         if (store.has(binding.id, handover.step.id, handover.sha256)) continue;
         if ((handover.step.endedAt ?? 0) < this.now() - DAY && !(handover.step.handoverEdits ?? []).some((edit) => edit.at >= this.now() - DAY)) continue;
@@ -277,10 +308,10 @@ export class MobileCards implements ChannelExtension {
         const where = await this.where(binding, adapter, { subject: { workId: run.workId, work: work?.title ?? null, runId: run.id, run: run.title } } as PersonCard);
         const to: MessagePlace = binding.kind === "slack" && where.runThread ? { ...where.to, thread: where.runThread } : where.to;
         const abs = work ? resolve(work.cwd, handover.path) : null;
-        const files = abs && existsSync(abs) ? [{ path: abs, name: basename(handover.path), mime: "text/markdown" }] : [];
+        const files = !(origin && this.options.resultDelivery) && abs && existsSync(abs) ? [{ path: abs, name: basename(handover.path), mime: "text/markdown" }] : [];
         const text = handoverNoticeText({ run, step: handover.step, next: handover.next, path: handover.path, revision: handover.revision, by: handover.step.by ?? "member", edited: Boolean(handover.step.handoverEdits?.length), header: where.header });
         const key = `mhand:${binding.id}:${handover.step.id}:${handover.sha256 ?? "-"}`;
-        const messageId = await reach.say(binding.id, key, { text, plain: true, silent: true, to, ...(files.length ? { files } : {}) });
+        const messageId = await reach.say(binding.id, key, { text, plain: true, silent: true, to, ...(origin && binding.kind === "slack" ? { privateRecipient: binding.userId } : {}), ...(files.length ? { files } : {}) });
         if (!messageId) continue;
         store.add({ bindingId: binding.id, stepId: handover.step.id, runId: run.id, revision: handover.revision, sha256: handover.sha256, messageId, chatId: where.chatId, thread: to.thread ?? null, at: this.now() });
         if (where.key !== "main") this.options.store.setLast(binding.id, where.key, messageId);
@@ -292,17 +323,24 @@ export class MobileCards implements ChannelExtension {
   /** Files the person sent with the line (at most five, each within the messenger's limit), in a folder of their own. */
   private async received(adapter: ChannelAdapter, event: Extract<Inbound, { type: "message" }>): Promise<{ dir: string | null; files: { name: string; path: string }[] }> {
     if (!event.files.length || !this.options.dataDir) return { dir: null, files: [] };
+    if (event.files.length > 5) throw new HttpError(400, "hand_files", "한 번에 다섯 파일까지 보낼 수 있습니다.");
     const dir = join(this.options.dataDir, "channels", "hands", `${this.now()}-${randomBytes(4).toString("hex")}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const files: { name: string; path: string }[] = [];
     const limit = Math.min(adapter.limits.downloadBytes, 64 * 1024 * 1024);
-    for (const file of event.files.slice(0, 5)) {
-      if (file.size > limit) throw new HttpError(400, "hand_file_large", `${safeName(file.name)}: 파일이 너무 큽니다.`);
-      const path = join(dir, `${files.length}-${safeName(file.name)}`);
-      await adapter.download(file, path);
-      files.push({ name: file.name, path });
+    try {
+      for (const file of event.files) {
+        if (file.size > limit) throw new HttpError(400, "hand_file_large", `${safeName(file.name)}: 파일이 너무 큽니다.`);
+        const path = join(dir, `${files.length}-${safeName(file.name)}`);
+        await adapter.download(file, path);
+        if (statSync(path).size > limit) throw new HttpError(400, "hand_file_large", `${safeName(file.name)}: 파일이 너무 큽니다.`);
+        files.push({ name: file.name, path });
+      }
+      return { dir, files };
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
     }
-    return { dir, files };
   }
 
   /**
@@ -314,9 +352,12 @@ export class MobileCards implements ChannelExtension {
     if (!allowedAt(level, "answer")) { await reply(whereToDecide(level, binding.kind)); return true; }
     const runs = this.options.runs();
     const noticeOf = (ref: string | undefined) => (ref ? this.options.handStore?.byMessage(binding.id, ref) ?? null : null);
-    const notice = noticeOf(event.replyTo) ?? noticeOf(event.thread);
+    const foundNotice = noticeOf(event.replyTo) ?? noticeOf(event.thread);
+    const notice = foundNotice?.chatId === event.chat.chatId ? foundNotice : null;
+    const source = event.replyTo ? this.options.resultDelivery?.sourceForReply(binding.id, event.chat.chatId, event.replyTo) : null;
     let run: WorkflowRun | null = null;
     if (notice) run = runs.find((entry) => entry.id === notice.runId) ?? null;
+    else if (source) run = runs.find((entry) => entry.id === source.runId) ?? null;
     else if (card?.card.runId) run = runs.find((entry) => entry.id === card.card.runId) ?? null;
     else if (place?.key.startsWith("run:")) run = runs.find((entry) => entry.id === place.key.slice(4)) ?? null;
     else if (place?.key.startsWith("project:")) {
@@ -329,7 +370,13 @@ export class MobileCards implements ChannelExtension {
     const named = (step: WorkflowStep) => `${step.seq}단계 「${oneLine(step.role ?? "팀원")}」`;
     let received: { dir: string | null; files: { name: string; path: string }[] } = { dir: null, files: [] };
     try {
+      const target: MessagePlace = { chatId: event.chat.chatId };
+      const delivery = this.options.resultDelivery;
+      if (delivery && !await delivery.canUsePlace(binding, adapter, target)) return true;
       received = await this.received(adapter, event);
+      const fresh = this.reach?.binding(binding.id);
+      if (!fresh || !this.active(fresh) || !allowedAt(this.options.level(binding.kind), "answer")) return true;
+      if (delivery && !await delivery.canUsePlace(fresh, adapter, target)) return true;
       const files = received.files;
       if (words.kind === "take") {
         const target = (card ? stepOfCard(run, card.cardId) : null) ?? currentStep(run);
@@ -350,17 +397,29 @@ export class MobileCards implements ChannelExtension {
         await reply(`그 말을 붙여 ${named(target)}를 다시 합니다. 앞 시도의 결과는 이전 시도로 남습니다.`);
       } else {
         // Slack: a line in the run's thread cannot reply to one message — it is about the run's latest hand-over.
-        const about = notice ?? (binding.kind === "slack" ? this.options.handStore?.latest(binding.id, run.id) ?? null : null);
+        const choices = handovers(run);
+        const selected = /^(\d+)단계\s+(초판|\d+판)\s+수정본[：:]/u.exec(event.text.trim());
+        const chosen = selected ? choices.find((item) => item.step.seq === Number(selected[1]) && (item.revision === null ? "초판" : `${item.revision}판`) === selected[2]) : null;
+        if (selected && !chosen) { await reply(CARD_CHANGED); return true; }
+        const contextual = binding.kind === "slack" || place?.key === `run:${run.id}`;
+        if (contextual && !source && !notice && !chosen && choices.length && (choices.length > 1 || choices[0]!.step.handoverEdits?.length)) {
+          await reply(["수정할 인계판을 골라 같은 가닥에 파일이나 본문을 보내 주세요.", ...choices.map((item) => `${item.step.seq}단계 ${item.revision === null ? "초판" : `${item.revision}판`} 수정본:`)].join("\n"));
+          return true;
+        }
+        const id = source?.stepId ?? chosen?.step.id ?? (contextual && choices.length === 1 ? choices[0]!.step.id : null);
+        const about = notice ?? (id ? this.options.handStore?.forStep(binding.id, id) ?? null : null);
         const producer = about ? run.steps.find((entry) => entry.id === about.stepId) ?? null : null;
         if (!producer || !about) { await reply("「이렇게 고쳐서 넘겨」는 인계 문서 알림에 답장으로, 고친 파일 전체와 함께 보내 주세요."); return true; }
         const markdown = files.find((file) => /\.md$/i.test(file.name)) ?? null;
-        if (markdown) {
-          const view = await hands.editHandoverWith(run.id, producer.id, { data: readFileSync(markdown.path), shown: about.revision }, where);
+        const submitted = /^(?:\d+단계\s+(?:초판|\d+판)\s+)?수정본[：:]\s*/u.test(event.text.trim());
+        if (files.length || submitted) {
+          const data = markdown ? readFileSync(markdown.path) : submitted ? Buffer.from(words.rest) : Buffer.alloc(0);
+          const view = await hands.editHandoverWith(run.id, producer.id, { data, shown: about.revision, shownHash: about.sha256,
+            attachments: files.filter((file) => file !== markdown), source }, where);
           const next = view.run.steps.find((entry) => entry.seq > producer.seq && entry.state !== "skipped");
           const stale = next?.handoverStale ?? null;
           await reply(`고친 파일을 인계 문서의 새 판(${stale?.to ?? view.run.steps.find((entry) => entry.id === producer.id)?.outputs.find((output) => output.handover)?.revision ?? "?"}판)으로 넣었습니다.${next ? stale ? ` ${named(next)}는 앞 판으로 이미 시작했습니다. PC나 휴대폰 화면에서 「고친 판으로 이 단계 다시」 또는 「그대로 두기」를 골라 주세요.` : ` ${named(next)}가 그 판을 받습니다.` : ""}`);
-        } else if (files.length) {
-          await reply("인계 문서는 고친 Markdown(.md) 파일 전체로 보내 주세요. 보낸 파일은 넣지 않았습니다.");
+
         } else if (words.rest) {
           await hands.again(run.id, producer.id, { note: words.rest }, where);
           await reply(`파일이 없어 인계 문서의 새 판은 만들지 않았습니다(글로 적은 지시로 문서를 고치지 않습니다). 대신 그 말을 붙여 ${named(producer)}를 다시 합니다. 앞 시도의 결과는 이전 시도로 남습니다.`);
@@ -402,12 +461,20 @@ export class MobileCards implements ChannelExtension {
 
   private async sendCard(binding: Binding, adapter: ChannelAdapter, listed: PersonCard, again: boolean) {
     const reach = this.reach!;
-    const card = this.withReframe(listed);
+    let card = this.withReframe(listed);
+    const proposalId = card.subject.proposalId;
+    const questions = proposalId && (card.kind === "plan_approval" || card.kind === "amend_approval") ? this.options.questions?.current(proposalId) : null;
+    if (questions && card.subject.proposalHash !== questions.hash) { this.schedule(); return; }
+    if (questions?.questions.length) {
+      card = { ...card, basis: { ...card.basis, lines: [...card.basis.lines, ...questions.questions.map((question, i) => `질문 ${i + 1}. ${question.text}`)] },
+        choices: [...card.choices, ...questions.questions.map((question, i) => ({ id: `plan-question:${question.id}`, label: `질문 ${i + 1}에 답하기`, effect: "답을 적어 새 판에 남깁니다.", widens: false, outward: false, text: true }))] };
+    }
     const store = this.options.store;
     const id = this.rowKey(binding.id, card.id, card.revision);
     const tried = this.tries.get(id) ?? 0;
     if (tried >= SEND_TRIES) return;
     const where = await this.where(binding, adapter, card);
+    if (card.subject.runId && this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, where.to)) return;
     const made = cardParts(card, where.header, this.screenLink(card.id));
     const limit = binding.kind === "slack" ? 3000 : adapter.limits.text;
     const file = made.text.length > limit ? this.file(card, made.text) : null;
@@ -442,6 +509,7 @@ export class MobileCards implements ChannelExtension {
     }
     const last = partsOfCard(made, limit).at(-1) ?? made;
     const shown: CardShown = {
+      ...(questions && proposalId ? { proposal: { id: proposalId, hash: questions.hash } } : {}),
       headline: card.headline, shown: last.text, shownMarks: last.marks, kind: card.kind,
       choices: card.choices.map((choice) => ({ id: choice.id, label: choice.label, ...(choice.text ? { text: true } : {}) })),
       runId: card.subject.runId ?? null, workId: card.subject.workId ?? null, expertId: card.subject.expertId ?? null,
@@ -548,9 +616,19 @@ export class MobileCards implements ChannelExtension {
 
   // ── places ────────────────────────────────────────────────────────────────────────────────
 
+  private destination(binding: Binding, origin: RunOrigin): MessagePlace {
+    const thread = this.options.resultDelivery?.dmThread(binding.id, origin.runId);
+    return thread ? { chatId: binding.chatId, thread } : origin.to;
+  }
+
   private async where(binding: Binding, adapter: ChannelAdapter, card: PersonCard): Promise<Where> {
     const main: Where = { key: "main", title: null, to: {}, header: null, chatId: binding.chatId, thread: null };
     const subject = card.subject;
+    const origin = subject.runId ? this.options.store.originOfRun(subject.runId) : null;
+    if (origin?.bindingId === binding.id) {
+      const to = this.destination(binding, origin);
+      return { key: `run:${origin.runId}`, title: subject.run ?? null, header: null, chatId: to.chatId!, thread: to.thread ?? null, to };
+    }
     const expertOnly = subject.expertId && !subject.workId;
     const key = subject.workId ? `project:${subject.workId}` : expertOnly ? `expert:${subject.expertId}` : null;
     if (!key) return main;
@@ -650,6 +728,16 @@ export class MobileCards implements ChannelExtension {
     }
     if (!place && chatId !== binding.chatId) place = store.channelPlace(chatId);
     if (!place && card) place = store.placeRow(binding.id, card.card.runId ? `run:${card.card.runId}` : card.placeKey) ?? store.placeRow(binding.id, card.placeKey);
+    const parent = event.replyTo ?? (binding.kind === "slack" ? event.thread : undefined);
+    const fileRun = parent ? this.options.resultDelivery?.runForReply(binding.id, chatId, parent) : null;
+    const notice = event.replyTo ? this.options.handStore?.byMessage(binding.id, event.replyTo) : null;
+    const replyRun = fileRun ?? (notice?.chatId === chatId ? notice.runId : null) ?? (card?.chatId === chatId ? card.card.runId : null);
+    const origin = replyRun ? store.originOfRun(replyRun) : store.originAt(binding.id, chatId, event.thread, event.replyTo);
+    const recovered = origin && chatId === binding.chatId && parent && this.options.resultDelivery?.dmThread(binding.id, origin.runId) === parent;
+    if (origin?.bindingId === binding.id && (origin.to.chatId === chatId || recovered)) {
+      place = { bindingId: binding.id, key: `run:${origin.runId}`, kind: binding.kind === "slack" ? "thread" : origin.to.thread ? "topic" : "header",
+        chatId, ref: recovered ? parent : origin.to.thread ?? null, last: recovered ? null : origin.to.replyTo ?? null, title: "", at: 0 };
+    }
     return { place, card };
   }
 
@@ -698,7 +786,7 @@ export class MobileCards implements ChannelExtension {
     }
     await this.serial(async () => {
       const list = await this.options.cards.list();
-      await this.board(binding, adapter, { ...list, cards: this.shownCards(list) }, true);
+      await this.board(binding, adapter, { ...list, cards: this.visibleCards(binding, list) }, true);
     });
   }
 
@@ -798,8 +886,8 @@ export class MobileCards implements ChannelExtension {
       await this.serial(() => this.reshow(binding, shownRow));
       return true;
     }
-    if (choice?.text && data.o === "answer" && shownRow) {
-      this.pending.set(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId });
+    if (choice?.text && (data.o === "answer" || data.o.startsWith("plan-question:")) && shownRow) {
+      this.pending.set(binding.id, { cardId: data.c, revision: data.r, until: this.now() + ANSWER_WAIT, chatId: shownRow.chatId, thread: shownRow.thread, messageId: shownRow.messageId, choiceId: data.o });
       await ack("답을 적어 보내 주세요");
       await say(binding.kind === "telegram" ? "답을 이 카드가 있는 자리에, 이 카드에 답장으로 또는 바로 다음 줄로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다." : "답을 이 카드가 있는 스레드(또는 같은 자리)에 바로 적어 보내 주세요(10분 안에). 다른 자리에 쓴 글은 답이 되지 않습니다.");
       await this.serial(() => this.reshow(binding, shownRow));
@@ -814,6 +902,15 @@ export class MobileCards implements ChannelExtension {
   private async decide(adapter: ChannelAdapter, binding: Binding, ackHandle: string | null, cardId: string, revision: string, choiceId: string, text: string | null, shownRow: CardMessageRow | null, say: (text: string) => Promise<unknown>) {
     const ack = (note?: string) => (ackHandle ? adapter.ackButton(ackHandle, note).catch(() => undefined) : Promise.resolve());
     try {
+      if (choiceId.startsWith("plan-question:")) {
+        const proposal = shownRow?.card.proposal;
+        const current = (await this.options.cards.list()).cards.find((candidate) => candidate.id === cardId);
+        if (!proposal || !text || !this.options.questions || current?.revision !== revision || !shownRow?.card.choices.some((choice) => choice.id === choiceId)) throw new HttpError(409, "card_changed", CARD_CHANGED);
+        this.options.questions.answer(proposal.id, choiceId.slice("plan-question:".length), text, proposal.hash, placeLabel(binding.kind));
+        await say("답을 새 판에 남겼습니다. 다음 판단은 새 카드에서 이어집니다.");
+        this.schedule();
+        return;
+      }
       const decision = await this.options.cards.decideFrom(placeLabel(binding.kind), cardId, { choiceId, revision, ...(text ? { text } : {}) });
       this.reach!.audit(binding, "card.decided", { target: cardId, result: decision.again ? `again:${decision.choiceId}` : decision.choiceId });
       await ack(decision.again ? "이미 정한 카드입니다" : "정했습니다");
@@ -835,8 +932,24 @@ export class MobileCards implements ChannelExtension {
 
   /** Whether a line was said where the awaited card is (finding 10): its own place, or as a reply to it. */
   private samePlace(pending: Pending, event: Extract<Inbound, { type: "message" }>): boolean {
+    if (event.chat.chatId !== pending.chatId) return false;
     if (event.replyTo === pending.messageId || event.thread === pending.messageId) return true;
-    return event.chat.chatId === pending.chatId && (event.thread ?? null) === pending.thread;
+    return (event.thread ?? null) === pending.thread;
+  }
+
+  private async startTeam(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, workId: string, line: string, reply: (text: string) => Promise<unknown>) {
+    try {
+      const thread = binding.kind === "slack" ? event.thread ?? event.messageId : event.thread;
+      const replyTo = binding.kind === "telegram" ? event.messageId ?? event.replyTo : undefined;
+      const to = { chatId: event.chat.chatId, ...(thread ? { thread } : {}), ...(replyTo ? { replyTo } : {}) };
+      if (this.options.resultDelivery && !await this.options.resultDelivery.canUsePlace(binding, adapter, to)) {
+        await reply("팀 일감은 본인과 봇만 있는 비공개 채널이나 연결한 개인 DM에서 맡겨 주세요.");
+        return;
+      }
+      const started = this.options.store.startRequest(binding.id, event.eventId, workId, to, () => this.options.request!(workId, line, placeLabel(binding.kind)));
+      await this.reach!.say(binding.id, `team-request:${binding.id}:${event.eventId}`, { text: started.receipt, to: started.to });
+      this.schedule();
+    } catch (error) { await reply(errorLine(error)); }
   }
 
   /** A line of the DM's main line (after the core's own words): 지금, 멈춤/이어 with a run named, an awaited answer. */
@@ -847,6 +960,21 @@ export class MobileCards implements ChannelExtension {
     const line = event.text.trim();
     const pending = this.pending.get(binding.id);
     if (pending && pending.until > this.now() && line && this.samePlace(pending, event)) return this.answerPending(adapter, binding, pending, line, reply, level);
+    if (this.options.teams && this.options.request) {
+      const named = /^팀\s+(.+?)[：:]\s*(.+)$/su.exec(line);
+      if (line === "팀 목록" || named) {
+        const teams = this.options.teams();
+        const label = (team: { workId: string; title: string }) => teams.filter((item) => item.title === team.title).length > 1 ? `${team.title} [${team.workId}]` : team.title;
+        if (!named) await reply(teams.length ? ["승인한 팀", ...teams.map(label), "팀 프로젝트명: 맡길 일을 적어 주세요."].join("\n") : "승인한 팀이 없습니다.");
+        else if (!messengerMay(level, "answer")) await reply(whereToDecide(level, binding.kind));
+        else {
+          const found = teams.find((team) => label(team) === named[1]!.trim());
+          if (found) await this.startTeam(adapter, binding, event, found.workId, named[2]!.trim(), reply);
+          else await reply("팀 목록에서 프로젝트 이름을 확인해 주세요.");
+        }
+        return true;
+      }
+    }
     return this.words(adapter, binding, line, null, reply, level, false);
   }
 
@@ -854,6 +982,15 @@ export class MobileCards implements ChannelExtension {
   async placed(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, reply: (text: string, part?: string) => Promise<unknown>): Promise<boolean> {
     const { place, card } = this.placeOfLine(binding, event);
     const owned = event.chat.chatId !== binding.chatId;
+    const parent = event.thread ?? event.replyTo;
+    if (binding.kind === "slack" && !owned && !event.forwarded && parent && event.text.trim() === "결과 받기" && this.options.resultDelivery) {
+      if (!messengerMay(this.options.level(binding.kind), "answer")) { await reply(whereToDecide(this.options.level(binding.kind), binding.kind)); return true; }
+      const id = this.options.resultDelivery.runForReply(binding.id, binding.chatId, parent);
+      const run = this.options.runs().find((entry) => entry.id === id);
+      if (run && await this.options.resultDelivery.recoverToDm(binding, adapter, this.reach!, run, parent)) return true;
+      await reply("개인 DM에서 결과 보류 안내에 답장해 주세요.");
+      return true;
+    }
     if (!place && !card && !owned) return false;
     const line = event.text.trim();
     // The chat's everyday words (도움말, 상태, …) are the core's in every place.
@@ -869,12 +1006,23 @@ export class MobileCards implements ChannelExtension {
     if (expertId && fresh.pointerSessionId && this.options.expertOfSession?.(fresh.pointerSessionId) === expertId) return false;
     const level = this.options.level(binding.kind);
     if (level === "off") { await reply(whereToDecide("off", binding.kind)); return true; }
-    if (!line) return true;
+    if (!line && !event.files.length) return true;
     const pending = this.pending.get(binding.id);
     if (pending && pending.until > this.now() && this.samePlace(pending, event) && !PAUSE_WORDS.has(line) && !RESUME_WORDS.has(line) && !BOARD_WORDS.has(line)) return this.answerPending(adapter, binding, pending, line, reply, level);
+    const origin = place?.key.startsWith("run:") ? this.options.store.originOfRun(place.key.slice(4)) : null;
+    if (/^PDF\s*다시[.!]?$/iu.test(line)) {
+      if (!messengerMay(level, "answer")) { await reply(whereToDecide(level, binding.kind)); return true; }
+      const run = origin?.bindingId === binding.id ? this.options.runs().find((entry) => entry.id === origin.runId) : null;
+      if (run && this.options.resultDelivery && origin) {
+        const count = await this.options.resultDelivery.retry(binding, adapter, this.reach!, run, this.destination(binding, origin), event.eventId);
+        if (count === 0) await reply("이 일감에 다시 변환할 PDF가 없습니다. 전달 여부가 불명확한 파일은 기록에서 확인해 주세요.");
+      } else await reply("PDF를 받은 업무 가닥에서 보내 주세요.");
+      return true;
+    }
     if (await this.words(adapter, binding, line, place, reply, level, true)) return true;
     // 0.5.8 53a (M4): the person's hands — 「내가」, 「이렇게 고쳐서 넘겨」, 「다시: …」.
-    const hand = this.options.hands ? handWords(line) : null;
+    const literal = /^(?:\d+단계\s+(?:초판|\d+판)\s+)?수정본[：:]\s*([\s\S]*)$/u.exec(line);
+    const hand = this.options.hands ? handWords(line) ?? (literal || (event.files.length && (origin || event.replyTo) && !line) ? { kind: "correct" as const, rest: literal?.[1] ?? "" } : null) : null;
     if (hand) return this.hand(adapter, binding, event, hand, place, card, reply, level);
     // A reply to a member's question card (or in that card's own thread) answers it.
     const question = card?.state === "open" && card.card.kind === "question" && (event.replyTo === card.messageId || event.thread === card.messageId) ? card : null;
@@ -892,6 +1040,23 @@ export class MobileCards implements ChannelExtension {
         return true;
       }
       await reply(level === "all" ? "이 전문가의 책상 대화를 찾지 못했습니다. PC에서 확인해 주세요." : whereToDecide(level, binding.kind));
+      return true;
+    }
+    // 0.5.8 55b (E1, HC-25): in a project's own place, the line is a request to its approved team (a run of the plan).
+    const requestWork = origin?.workId ?? (place?.key.startsWith("project:") ? place.key.slice("project:".length)
+      : place?.key.startsWith("run:") ? this.options.runs().find((run) => run.id === place.key.slice(4))?.workId : null);
+    if (requestWork && !event.files.length && /^(?:네|넵|확인(?:했(?:어요|습니다)?)?|감사(?:해요|합니다|드립니다)?|고마워(?:요)?|고맙습니다|수고(?:했어요|하셨습니다)|ok(?:ay)?|thanks?(?: you)?|thank you|👍)[\s.!~😊🙏👍]*$/iu.test(line)) return true;
+    if (requestWork && this.options.request && !event.files.length) {
+      if (!messengerMay(level, "answer")) { await reply(whereToDecide(level, binding.kind)); return true; }
+      const explicit = /^새 일감[：:]\s*(.+)$/su.exec(line);
+      const related = place?.key.startsWith("run:") ? this.options.runs().find((run) => run.id === place.key.slice(4)) : null;
+      // A new top-level line in a Telegram project topic still starts a request. Chat about an old result stays with it.
+      const inResult = binding.kind === "slack" || !!event.replyTo || !!card;
+      if (related && ["done", "cancelled", "failed"].includes(related.state) && inResult && !explicit) {
+        await reply("이 일감은 끝났습니다. 같은 팀에 다시 맡길 때는 ‘새 일감: 맡길 일’을 보내 주세요.");
+        return true;
+      }
+      await this.startTeam(adapter, binding, event, requestWork, explicit?.[1]?.trim() ?? line, reply);
       return true;
     }
     await reply(this.options.hands ? `${PLACE_HELP}\n${HAND_HELP}` : PLACE_HELP);
@@ -913,7 +1078,7 @@ export class MobileCards implements ChannelExtension {
     if (BOARD_WORDS.has(line)) {
       await this.serial(async () => {
         const list = await this.options.cards.list();
-        await this.board(binding, adapter, { ...list, cards: this.shownCards(list) }, true);
+        await this.board(binding, adapter, { ...list, cards: this.visibleCards(binding, list) }, true);
       });
       return true;
     }
@@ -950,7 +1115,8 @@ export class MobileCards implements ChannelExtension {
 
   // ── 지금 판 ───────────────────────────────────────────────────────────────────────────────
 
-  private async board(binding: Binding, adapter: ChannelAdapter, list: CardsList, force: boolean) {
+  private async board(binding: Binding, adapter: ChannelAdapter, source: CardsList, force: boolean) {
+    const list = { ...source, passages: source.passages.filter((passage) => this.visibleRun(binding, passage.subject.runId)) };
     const reach = this.reach!;
     const store = this.options.store;
     const rows = store.board(binding.id);

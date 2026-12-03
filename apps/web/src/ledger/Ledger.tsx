@@ -101,11 +101,13 @@ export function WorkLedgerTable({ api, state, workId }: { api: Api; state: State
   const { data } = useWorkLedger(api, workId, botsVersion(state.pkm));
   const [opened, setOpened] = useState<string | null>(null);
   const runs = (data?.runs ?? []).filter((ledger) => ledger.ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-  if (!runs.length) return null;
+  if (!runs.length && !data?.projectDecisions?.length) return null;
   return (
     <section className="pn-block ledger-page" aria-label={LEDGER_TITLE} data-ledger-work={workId}>
       <SectionLabel>{LEDGER_TITLE}</SectionLabel>
       <p className="ledger-lead">{LEDGER_LEAD}</p>
+      {data?.projectDecisions?.length ? <details><summary>특정 일감에 속하지 않는 프로젝트 판단 · {data.projectDecisions.length}건</summary>
+        <ul>{data.projectDecisions.map((entry) => <li key={entry.id}>{when(entry.at)} · {entry.title} · {entry.decision}</li>)}</ul></details> : null}
       <div className="ledger-table-wrap">
         <table className="ledger-table">
           <thead>

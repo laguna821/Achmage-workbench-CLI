@@ -5,7 +5,7 @@ import { shownArg } from "../spool-folders.ts";
 import { EXPERT_STARTERS, EXPERT_STARTER_LABEL, type ExpertStarter } from "@workbench/contracts";
 import { creatorRequest, creatorShownText, expertCreatorRequest, readTabs, type CreatorExpert, type CreatorProject, type CreatorTab } from "./creator.ts";
 import { NO_TEAM_LINE_PREFIX, isNoTeam, isReentry, type NoTeamAcceptance } from "@workbench/contracts";
-import { earlierAnswers, startReentry, type NoteWriter } from "./reentry.ts";
+import { earlierAnswers, startReentry, type NoteWriter, type ReentryReservation } from "./reentry.ts";
 import { questionKey, settleQuestions } from "./plan-guard.ts";
 import { checkExpertReadiness, expertPlanMarkdown, starterDraft, starterLine } from "./expert-draft.ts";
 import { DRAFT_LIMITS, readDraft } from "./draft.ts";
@@ -24,6 +24,12 @@ const OPEN_STATES = new Set(["draft", "offered", "interviewing"]);
 
 export type ToolAnswer = { code: number; stdout: string; stderr: string };
 
+export type CreatorChannelTurn = {
+  origin: import("@workbench/contracts").RequestOrigin;
+  requestId: string;
+  remember: (sessionId: string, requestId: string) => void;
+};
+
 export type BotServiceOptions = {
   store: BotStore;
   publish: (event: WorkbenchEvent) => void;
@@ -33,7 +39,7 @@ export type BotServiceOptions = {
   /** Marks a conversation as this proposal's creator (`Session.creator`). */
   markCreator: (sessionId: string, proposalId: string) => Session;
   /** Sends a request the person started (shown text in the conversation, the engine reads `engineText`). */
-  send: (sessionId: string, requestId: string, text: string, engineText: string) => Promise<unknown>;
+  send: (sessionId: string, requestId: string, text: string, engineText: string, origin?: import("@workbench/contracts").RequestOrigin) => Promise<unknown>;
   note: (work: Work) => ProjectNote | null;
   documents: (workId: string) => { name: string }[];
   items: (sessionId: string) => readonly TranscriptItem[];
@@ -63,6 +69,8 @@ export class BotService {
   private readonly options: BotServiceOptions;
   /** 0.5.7 D2 (bots/offer-service.ts): where a proposal's messenger message stands, for the list and the view. */
   offerOf: ((proposalId: string) => import("@workbench/contracts").ProposalOffer | null) | null = null;
+  /** 0.5.8 55b (E3): the candidate lines the person chose on 「여기서 설명이 모자랐습니다」, handed to a re-entry creator once. */
+  candidateLines: ((workId: string) => { lines: string[]; handed: (count: number) => void }) | null = null;
   constructor(options: BotServiceOptions) { this.options = options; }
 
   private now() { return this.options.now?.() ?? Date.now(); }
@@ -108,10 +116,10 @@ export class BotService {
    * conversation, then sends the first request: what to do first and the project's record as material.
    * `activate`: whether the new conversation becomes the project's current one (the caller decides).
    */
-  async startCreator(input: { entrance: ProposalEntrance; workId?: unknown; sessionId?: unknown; tabs?: unknown; provider?: unknown; activate?: unknown; description?: unknown; starter?: unknown; runId?: unknown; stepId?: unknown; lines?: unknown }): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
+  async startCreator(input: { entrance: ProposalEntrance; workId?: unknown; sessionId?: unknown; tabs?: unknown; provider?: unknown; activate?: unknown; description?: unknown; starter?: unknown; runId?: unknown; stepId?: unknown; lines?: unknown }, channel?: CreatorChannelTurn, reserved?: ReentryReservation): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
     if (input.entrance === "expert") return this.startExpertCreator(input);
     // 0.5.8 51d: the creator called back (amend / reframe / shorten / tools-changed) — reentry.ts.
-    if (isReentry(input.entrance)) return startReentry(this.reentryDeps(), { ...input, entrance: input.entrance });
+    if (isReentry(input.entrance)) return startReentry(this.reentryDeps(), { ...input, entrance: input.entrance }, channel, reserved);
     const works = this.options.works(), sessions = this.options.sessions();
     let work: Work | undefined, from: Session | undefined;
     if (input.entrance === "team") {
@@ -279,13 +287,13 @@ export class BotService {
   private keepPersonAnswers(proposalId: string, draft: ProposalDraft): ProposalDraft {
     const revisions = this.options.store.revisions(proposalId);
     if (!revisions.length) return draft;
-    const answered = new Map<string, string>();
-    for (const revision of revisions) for (const question of revision.openQuestions) if (question.answer && question.answeredBy === "person") answered.set(questionKey(question.text), question.answer);
+    const answered = new Map<string, Pick<ProposalRevision["openQuestions"][number], "answer" | "answerPlace">>();
+    for (const revision of revisions) for (const question of revision.openQuestions) if (question.answer && question.answeredBy === "person") answered.set(questionKey(question.text), { answer: question.answer, answerPlace: question.answerPlace });
     return {
       ...draft,
       openQuestions: draft.openQuestions.map((question) => {
         const answer = answered.get(questionKey(question.text));
-        return answer !== undefined && (!question.answer || question.answer === answer) ? { ...question, answer, answeredBy: "person" as const } : question;
+        return answer !== undefined && (!question.answer || question.answer === answer.answer) ? { ...question, ...answer, answeredBy: "person" as const } : question;
       }),
     };
   }
@@ -318,23 +326,38 @@ export class BotService {
     return { proposal, plan: this.plan(id, now, current.number), readiness: items, ...offer };
   }
 
-  /** A person answers one open question at the screen: a new revision; the creator is told so it can rewrite the plan. */
-  answer(id: string, input: { questionId: unknown; answer: unknown; hash?: unknown }): { proposal: ProjectProposal; hash: string } {
+  /** One submission makes one plan revision and one message to its creator. */
+  answer(id: string, input: { questionId?: unknown; answer?: unknown; answers?: unknown; hash?: unknown }, place: import("@workbench/contracts").CardPlace = "pc"): { proposal: ProjectProposal; hash: string } {
     const record = this.record(id);
     if (!OPEN_STATES.has(record.state)) throw new HttpError(409, "proposal_closed", closedLine(record));
     const current = this.options.store.current(id);
     if (!current) throw new HttpError(409, "proposal_empty", "아직 계획이 없습니다.");
     if (input.hash !== undefined && input.hash !== current.revision.hash) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
-    const question = current.revision.openQuestions.find((entry) => entry.id === input.questionId);
-    if (!question) throw new HttpError(404, "question_missing", "그 질문을 찾지 못했습니다.");
-    const answer = typeof input.answer === "string" ? input.answer.replace(/\s+/g, " ").trim() : "";
-    if (!answer || answer.length > DRAFT_LIMITS.answer) throw new HttpError(400, "answer", `답은 1~${DRAFT_LIMITS.answer}자로 적어 주세요.`);
+    const batch = input.answers !== undefined;
+    if (batch && (typeof input.hash !== "string" || input.questionId !== undefined || input.answer !== undefined)) throw new HttpError(400, "answers", "일괄 답변에는 확인한 판과 질문별 답이 필요합니다.");
+    const rows = batch ? input.answers : [input];
+    if (!Array.isArray(rows) || !rows.length || rows.length > DRAFT_LIMITS.questions) throw new HttpError(400, "answers", "보낼 답을 골라 주세요.");
+    const answers = new Map<string, string>();
+    const lines: string[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || typeof row.questionId !== "string") throw new HttpError(400, "answers", "질문을 확인해 주세요.");
+      const question = current.revision.openQuestions.find((entry) => entry.id === row.questionId);
+      if (!question) throw new HttpError(404, "question_missing", "그 질문을 찾지 못했습니다.");
+      if (answers.has(question.id)) throw new HttpError(400, "answers", "한 질문에는 답 하나를 보내 주세요.");
+      const answer = typeof row.answer === "string" ? row.answer.replace(/\s+/g, " ").trim() : "";
+      if (!answer || answer.length > DRAFT_LIMITS.answer) throw new HttpError(400, "answer", `답은 1~${DRAFT_LIMITS.answer}자로 적어 주세요.`);
+      answers.set(question.id, answer);
+      lines.push(`「${question.text}」 → ${answer}`);
+    }
     const { hash: _hash, at: _at, by: _by, readiness, ...draft } = current.revision;
-    const next: ProposalDraft = { ...draft, openQuestions: draft.openQuestions.map((entry) => (entry.id === question.id ? { ...entry, answer, answeredBy: "person" as const } : entry)) };
+    const next: ProposalDraft = { ...draft, openQuestions: draft.openQuestions.map((entry) => (answers.has(entry.id) ? { ...entry, answer: answers.get(entry.id)!, answeredBy: "person" as const, answerPlace: place } : entry)) };
     const person: RequestActor = { kind: "person" };
     let result;
     try {
-      result = this.options.store.append(id, next, readiness, person, this.now(), (now) => { if (!OPEN_STATES.has(now.state)) throw new Closed(closedLine(now)); });
+      result = this.options.store.append(id, next, readiness, person, this.now(), (now) => {
+        if (!OPEN_STATES.has(now.state)) throw new Closed(closedLine(now));
+        if (this.options.store.current(id)?.revision.hash !== current.revision.hash) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+      });
     } catch (error) {
       if (error instanceof Closed) throw new HttpError(409, "proposal_closed", error.message);
       if (error instanceof RevisionLimit) throw new HttpError(409, "proposal_revisions", error.message);
@@ -343,7 +366,7 @@ export class BotService {
     this.changed(id, record.workId ?? null);
     // The creator writes the plan; it hears the answer as the person's words (best effort: the revision is kept either way).
     if (record.creatorSessionId && result.appended) {
-      const told = `질문에 답했습니다. 「${question.text}」 → ${answer}`;
+      const told = `질문에 답했습니다. ${lines.join("\n")}`;
       void this.options.send(record.creatorSessionId, `answer-${id}-${result.number}`, told, `${told}\n이 답에 맞게 작전지도를 workbench-bot propose 로 다시 써 주세요(같은 질문 id에 이 답을 그대로 두세요).`).catch(() => undefined);
     }
     return { proposal: this.options.store.get(id)!, hash: result.revision.hash };
@@ -431,7 +454,7 @@ export class BotService {
   }
 
   private reentryDeps() {
-    return { options: this.options, now: () => this.now(), changed: (proposalId: string | null, workId: string | null) => this.changed(proposalId, workId), plan: (proposalId: string, revision: ProposalRevision, number: number) => this.plan(proposalId, revision, number) };
+    return { options: this.options, candidateLines: this.candidateLines, now: () => this.now(), changed: (proposalId: string | null, workId: string | null) => this.changed(proposalId, workId), plan: (proposalId: string, revision: ProposalRevision, number: number) => this.plan(proposalId, revision, number) };
   }
 
   decline(id: string): ProjectProposal {

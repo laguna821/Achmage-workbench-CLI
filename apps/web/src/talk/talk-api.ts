@@ -1,4 +1,4 @@
-import type { ExpertTalkSettings, ExpertTalkView, SaidFirstToday, Talk, TalkFrequency, TalkKeptNote, TalkProjectStart, TalkThread, TalkTopic } from "@workbench/contracts";
+import type { ExpertTalkSettings, ExpertTalkView, SaidFirstToday, Talk, TalkFrequency, TalkKeptNote, TalkProjectStart, TalkThread, TalkTopic, TalkUtterance } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
 
 // The talk screens' calls into the gateway's 0.5.8 routes (apps/host/src/bots/talk-http.ts). Nothing here decides
@@ -16,7 +16,8 @@ export const talkApi = (api: Api) => ({
   talk: (talkId: string) => api.request<Talk>("GET", `/api/experts/talk/talks/${id(talkId)}`),
   thread: (talkId: string) => api.request<TalkThread>("GET", `/api/experts/talk/talks/${id(talkId)}/thread`),
   writeThread: (talkId: string, text: string, expectedRevision: number) => api.request<TalkThread>("PUT", `/api/experts/talk/talks/${id(talkId)}/thread`, { text, expectedRevision }),
-  keep: (talkId: string) => api.request<TalkKeptNote>("POST", `/api/experts/talk/talks/${id(talkId)}/keep`, {}),
+  mine: (talkId: string) => api.request<TalkUtterance[]>("GET", `/api/experts/talk/talks/${id(talkId)}/mine`),
+  keep: (talkId: string, itemIds?: string[]) => api.request<TalkKeptNote>("POST", `/api/experts/talk/talks/${id(talkId)}/keep`, itemIds ? { itemIds } : {}),
   project: (talkId: string) => api.request<TalkProjectStart>("POST", `/api/experts/talk/talks/${id(talkId)}/project`, {}),
   view: (expertId: string) => api.request<ExpertTalkView>("GET", `/api/experts/${id(expertId)}/talk`),
   setFrequency: (expertId: string, frequency: TalkFrequency) => api.request<ExpertTalkSettings>("PUT", `/api/experts/${id(expertId)}/talk/frequency`, { frequency }),

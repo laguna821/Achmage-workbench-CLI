@@ -4,7 +4,7 @@ import { join, relative, isAbsolute } from "node:path";
 import {
   TALK_FREQUENCIES, TALK_FREQUENCY_LABEL,
   type CreateSessionRequest, type Expert, type ExpertTalkSettings, type ExpertTalkView, type Provider, type RequestActor, type RunSettings, type Session, type Talk,
-  type TalkFrequency, type TalkKeptNote, type TalkProjectStart, type TalkThread, type TalkTopic, type TalkTopicOrigin, type TranscriptItem, type WorkbenchEvent, type Work, type WorkflowRun,
+  type TalkFrequency, type TalkKeptNote, type TalkProjectStart, type TalkThread, type TalkTopic, type TalkTopicOrigin, type TalkUtterance, type TranscriptItem, type WorkbenchEvent, type Work, type WorkflowRun,
 } from "@workbench/contracts";
 import { writeAtomic } from "../atomic-write.ts";
 import { HttpError } from "../errors.ts";
@@ -436,16 +436,18 @@ export class TalkService {
    * The person's own sentences of the talk, in order: the requests a person sent (at this PC or from the paired chat),
    * never one the gateway sent (its opening, a look), never another conversation's or a schedule's, never an engine's.
    */
-  mine(talk: Talk): string[] {
+  utterances(talk: Talk): TalkUtterance[] {
     const gateway = this.store.gatewayRequests(talk.id);
     return this.deps.items(talk.sessionId)
       .filter((item): item is Extract<TranscriptItem, { kind: "user" }> => item.kind === "user")
       .filter((item) => !gateway.has(item.id.replace(/^user:/, "")))
       .filter((item) => !item.from && !item.peer && !item.link && !item.scheduled && !item.undelivered)
       .filter((item) => !item.actor || item.actor.kind === "person" || item.actor.kind === "messenger")
-      .map((item) => item.text)
-      .filter((text) => text.trim().length > 0);
+      .filter((item) => item.text.trim().length > 0)
+      .map(({ id, text }) => ({ id, text }));
   }
+
+  mine(talk: Talk): string[] { return this.utterances(talk).map((item) => item.text); }
 
   /** The front matter template (the person's file when they replaced it; the generic default otherwise). */
   templatePath(): string { return join(this.deps.expertsRoot, NOTE_TEMPLATE_FILE); }
@@ -495,9 +497,15 @@ export class TalkService {
   }
 
   /** 남겨: a NEW note from the talk (create-only; a second keep makes another file, never overwrites). */
-  keep(talkId: string): TalkKeptNote {
+  keep(talkId: string, selected?: unknown): TalkKeptNote {
     const talk = this.talk(talkId), expert = this.expert(talk.expertId);
-    const mine = this.mine(talk);
+    let mine = this.utterances(talk);
+    if (selected !== undefined) {
+      if (!Array.isArray(selected) || !selected.length || selected.length > mine.length) throw new HttpError(400, "keep_selection", "이 대화에서 남길 내 말을 골라 주세요.");
+      const ids = new Set<unknown>(selected);
+      mine = mine.filter((item) => ids.has(item.id));
+      if (mine.length !== selected.length) throw new HttpError(409, "keep_selection", "골랐던 발언을 확인할 수 없습니다. 내 말을 다시 선택해 주세요.");
+    }
     if (!mine.length) throw new HttpError(409, "keep_empty", "아직 내가 한 말이 없어 남길 것이 없습니다.");
     const topic = talk.topicId ? this.store.topic(talk.topicId) : null;
     const now = this.now(), date = this.day(now);
@@ -510,12 +518,17 @@ export class TalkService {
       "",
       KEEP_MINE_HEADING,
       "",
-      mine.map(quoteVerbatim).join("\n\n"),
+      mine.map((item) => quoteVerbatim(item.text)).join("\n\n"),
       "",
       KEEP_AI_HEADING,
       "",
       // 0.5.8 54a review F5: the AI's words are inert in the person's vault (text-guard.ts `inertQuote`: no tag, link, embed, HTML).
       talk.summary ? inertQuote(talk.summary, this.deps.scrub) : "(전문가가 정리를 올리지 않았습니다.)",
+      "",
+      "## 발언 원문과 대화 근거",
+      "",
+      ...mine.map((item, index) => `- [내 발언 ${index + 1} 원문](workbench://session/${encodeURIComponent(talk.sessionId)}#${encodeURIComponent(item.id)})`),
+      ...(topic?.evidence ?? []).map((basis) => inertQuote(`대화 근거 · ${basis.name}${basis.ref ? ` · ${basis.ref}` : ""}`, this.deps.scrub)),
       "",
       ...KEEP_QUESTIONS.flatMap((question) => [`## ${question}`, "", ""]),
     ].join("\n");
@@ -560,10 +573,10 @@ export class TalkService {
 
   /** The talk as the creator's material: the person's words, the expert's answers, the 줄거리 (framed by the caller). */
   material(talk: Talk, expert: Expert): string {
-    const gateway = this.store.gatewayRequests(talk.id);
+    const personItems = new Set(this.utterances(talk).map((item) => item.id));
     const lines: string[] = [`커피챗 「${cleanText(talk.subject, this.deps.scrub)}」 (전문가 「${cleanText(expert.name, this.deps.scrub)}」)`];
     for (const item of this.deps.items(talk.sessionId)) {
-      if (item.kind === "user" && !gateway.has(item.id.replace(/^user:/, ""))) lines.push(`[사람] ${blockMaterial(item.text, this.deps.scrub)}`);
+      if (item.kind === "user" && personItems.has(item.id)) lines.push(`[사람] ${blockMaterial(item.text, this.deps.scrub)}`);
       else if (item.kind === "assistant" && item.text.trim()) lines.push(`[전문가] ${blockMaterial(item.text, this.deps.scrub)}`);
     }
     lines.push("", "줄거리:", blockMaterial(readText(this.threadPath(expert, talk)), this.deps.scrub));

@@ -6,6 +6,7 @@ import { teamApi } from "./team/team-api.ts";
 import { PLAN_MIN, PlanPanel } from "./team/PlanPanel.tsx";
 import { takeCardLink } from "./phone/card-link.ts";
 import { ExpertPage } from "./experts/ExpertPage.tsx";
+import { ExpertViews } from "./handon/Views.tsx";
 import { OffersSwitch } from "./experts/OffersSwitch.tsx";
 import { SaidFirstSetting } from "./talk/SaidFirst.tsx";
 import { WeeklySetting } from "./sheets/Sheets.tsx";
@@ -1389,7 +1390,11 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           fail(error);
         }
       },
-      openSession: entries.byId,
+      openSession: (sessionId, itemId) => {
+        const target = stateRef.current.sessions[sessionId];
+        if (target && itemId) entries.openThen(target, () => setFocusItem({ sessionId, itemId, nonce: Date.now() }));
+        else entries.byId(sessionId);
+      },
       // A file link in an answer on a phone: the document it names, a file of one of the phone's projects, or one line why not.
       ...(api?.isRemote ? { openLink: (href: string) => {
         const path = localPathOf(href);
@@ -3067,7 +3072,9 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     if (at.kind === "document" && owner) return <Suspense fallback={<LoadingView label="문서를 여는 중…" shape="document" />}>{documentView(owner, at.artifactId, at.proposalId, session ?? null)}</Suspense>;
     if (at.kind === "project" && state.works[at.workId]?.expertHome && api) {
       // 0.5.7 C4: an expert's place opens as the expert's page (its row in 전문가 leads here).
+      // 0.5.8 55b: 쓰는 사람의 보기 · 만드는 사람의 보기 of the expert (a view, not access control), 건네기.
       return (
+        <ExpertViews key={`views:${at.workId}`} api={api} state={state} expertId={state.works[at.workId]!.expertHome!.expertId} onOpenSession={(target) => openWhenKnown(target)} onToast={(text) => setToast(text)}>
         <ExpertPage key={at.workId} api={api} state={state} work={state.works[at.workId]!}
           // A creator the propose route just made may not have reached this window yet: open it once it is known.
           onOpenSession={(target, itemId) => { openWhenKnown(target); if (itemId) setFocusItem({ sessionId: target.id, itemId, nonce: Date.now() }); }}
@@ -3075,6 +3082,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           onOpenProject={actions.openProject}
           onAddMission={api.isRemote ? undefined : (expert) => startExpertRef.current({ description: `「${expert.name}」 전문가에게 상시 임무를 하나 더 맡기려고 합니다(새 전문가가 아니라 이 전문가에게 더하기). 무엇을 맡길지는 이 대화에서 말하겠습니다.` })}
           onToast={(text) => setToast(text)} />
+        </ExpertViews>
       );
     }
     if (at.kind === "project") {

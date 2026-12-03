@@ -30,7 +30,7 @@ export class CodexChildren {
   private readonly ports: Ports;
   constructor(ports: Ports) { this.ports = ports; }
   owner(threadId: string) { const child = this.children.get(threadId); return child?.verified ? child.sessionId : undefined; }
-  hasActive() { return [...this.children.values()].some(child => !ended(child.value.state) && child.value.identity.generation === this.generation); }
+  hasActive(sessionId?: string) { return [...this.children.values()].some(child => (!sessionId || child.sessionId === sessionId) && !ended(child.value.state) && child.value.identity.generation === this.generation); }
   list(sessionId: string) { return [...this.children.values()].filter(child => child.sessionId === sessionId).map(child => structuredClone(child.value)); }
   private emit(child: Child, source: "live" | "refresh" = "live") { this.capabilities(child); this.ports.publish(child.sessionId, this.list(child.sessionId), source); this.waiters.get(child.value.identity.childId)?.forEach(wake => wake()); }
   private capabilities(child: Child) {

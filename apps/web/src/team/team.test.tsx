@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProposalRevision, ProposalView, RunView, Session, Team, WorkflowRun, WorkflowStep, Work } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
@@ -98,7 +98,7 @@ describe("the live 작전지도 beside the creator", () => {
     panel(api);
     fireEvent.click(await screen.findByRole("button", { name: "이 판(1판)으로 팀 만들기" }));
     await waitFor(() => expect(api.calls.some((call) => call.path === "/api/bots/proposals/p1/approve")).toBe(true));
-    expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1 });
+    expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1, localAccess: true });
   });
 
   it("a 409 '제안이 바뀌었습니다' reads the plan again, says so in place, and the key then carries the new revision", async () => {
@@ -124,7 +124,7 @@ describe("the live 작전지도 beside the creator", () => {
     expect(api.calls.some((call) => call.path.endsWith("/approve"))).toBe(false);
     expect(screen.getByText(/답하지 않은 질문이 1개 있습니다/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "그대로 진행" }));
-    await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1, proceed: true }));
+    await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1, proceed: true, localAccess: true }));
   });
 
   it("a question answered from the plan's side posts its answer with the shown hash", async () => {
@@ -133,6 +133,29 @@ describe("the live 작전지도 beside the creator", () => {
     panel(api);
     fireEvent.click(await screen.findByRole("button", { name: "이렇게 답하기" }));
     await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/answers"))?.body).toEqual({ questionId: "q1", answer: "수정 완료 확인까지", hash: HASH_1 }));
+  });
+
+  it("keeps two drafts across a sibling answer, then sends only the two prepared answers against the new revision", async () => {
+    const questions = [{ id: "a", text: "첫 질문" }, { id: "b", text: "둘째 질문" }, { id: "c", text: "셋째 질문", choices: ["봄", "가을"] }];
+    let revisions = [revision(HASH_1, { openQuestions: questions })];
+    const api = fakeApi((call) => {
+      if (call.method === "GET") return proposalView(revisions);
+      revisions = [...revisions, revision(HASH_2, { openQuestions: [{ ...questions[0]!, answer: "첫 답", answeredBy: "person" }, ...questions.slice(1)] })];
+      return { proposal: proposalView(revisions).proposal, hash: HASH_2 };
+    });
+    panel(api);
+    fireEvent.change(await screen.findByRole("textbox", { name: "첫 질문 답" }), { target: { value: "첫 답" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "둘째 질문 답" }), { target: { value: "남겨 둔 초안" } });
+    fireEvent.click(screen.getByRole("radio", { name: "가을" }));
+    fireEvent.click(within(screen.getByRole("form", { name: "첫 질문" })).getByRole("button", { name: "이렇게 답하기" }));
+    await screen.findByText("첫 답", { selector: "strong" });
+    expect((screen.getByRole("textbox", { name: "둘째 질문 답" }) as HTMLTextAreaElement).value).toBe("남겨 둔 초안");
+    expect((screen.getByRole("radio", { name: "가을" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "일괄 답변 (2개)" }));
+    await waitFor(() => expect(api.calls.filter((call) => call.path.endsWith("/answers")).map((call) => call.body)).toEqual([
+      { questionId: "a", answer: "첫 답", hash: HASH_1 },
+      { answers: [{ questionId: "b", answer: "남겨 둔 초안" }, { questionId: "c", answer: "가을" }], hash: HASH_2 },
+    ]));
   });
 
   it("another team in the project: the line naming it, nothing else", async () => {

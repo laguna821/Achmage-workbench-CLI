@@ -34,15 +34,18 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
   const [threadOpen, setThreadOpen] = useState(false);
   const [busy, setBusy] = useState<"keep" | "project" | null>(null);
   const [kept, setKept] = useState<TalkKeptNote | null>(null);
+  const [picking, setPicking] = useState<{ talkId: string; ids: string[] } | null>(null);
+  const selecting = picking?.talkId === talkId && picking !== null;
+  const { data: utterances, status: mineStatus } = useTalkRead(api, selecting ? `mine:${talkId}` : null, version, (client) => talkApi(client).mine(talkId!));
   const [started, setStarted] = useState<string | null>(null);
   const [line, setLine] = useState<string | null>(null);
   if (!talkId) return null;
   const topic: TalkTopic | null = talk?.topicId ? view?.topics.find((entry) => entry.id === talk.topicId) ?? null : null;
   const phone = api.isRemote;
   const calls = talkApi(api);
-  const keep = () => {
+  const keep = (ids?: string[]) => {
     setBusy("keep"); setLine(null);
-    void calls.keep(talkId).then(setKept, (reason) => setLine(messageOf(reason, "노트를 남기지 못했습니다."))).finally(() => setBusy(null));
+    void calls.keep(talkId, ids).then((note) => { setKept(note); setPicking(null); }, (reason) => setLine(messageOf(reason, "노트를 남기지 못했습니다."))).finally(() => setBusy(null));
   };
   const project = () => {
     setBusy("project"); setLine(null);
@@ -72,9 +75,17 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
       ) : null}
       <div className="talk-head-keys">
         <button type="button" className="button small" data-talk-key="thread" aria-expanded={threadOpen} onClick={() => setThreadOpen(!threadOpen)}><Icon name="book" size={13} /> 줄거리</button>
-        {!phone ? <button type="button" className="button small" data-talk-key="keep" disabled={Boolean(busy)} title={KEEP_HINT} onClick={keep}><Icon name="quote" size={13} /> {busy === "keep" ? "남기는 중…" : "내 말 남기기"}</button> : null}
+        {!phone ? <button type="button" className="button small" data-talk-key="keep" disabled={Boolean(busy)} title={KEEP_HINT} onClick={() => keep()}><Icon name="quote" size={13} /> {busy === "keep" ? "남기는 중…" : "내 말 남기기"}</button> : null}
+        {!phone ? <button type="button" className="text-button small" aria-expanded={selecting} onClick={() => setPicking(selecting ? null : { talkId, ids: [] })}>남길 말 고르기</button> : null}
         {!phone ? <button type="button" className="button small" data-talk-key="project" disabled={Boolean(busy)} title={PROJECT_HINT} onClick={project}><Icon name="project" size={13} /> {busy === "project" ? "여는 중…" : "해 보자 — 프로젝트로"}</button> : null}
       </div>
+      {selecting && <fieldset className="talk-pick">
+        <legend>노트에 남길 내 발언</legend>
+        {utterances?.map((item) => <label key={item.id}><input type="checkbox" checked={picking.ids.includes(item.id)} onChange={(event) => setPicking({ talkId, ids: event.target.checked ? [...picking.ids, item.id] : picking.ids.filter((id) => id !== item.id) })} /> {item.text}</label>)}
+        {mineStatus === "ready" && !utterances?.length && <p className="team-muted">아직 이 대화에 내가 쓴 발언이 없습니다.</p>}
+        {mineStatus === "error" && <p role="alert">발언을 불러오지 못했습니다. 선택 창을 다시 열어 주세요.</p>}
+        <button type="button" className="button small" disabled={Boolean(busy) || !picking.ids.length} onClick={() => keep(picking.ids)}>고른 말 남기기</button>
+      </fieldset>}
       {!phone ? <p className="talk-head-hint" data-talk-hint="">내 말 남기기 — 내가 친 문장만 새 노트로 씁니다 · 해 보자 — 계획을 먼저 보여 드립니다. 아직 아무것도 만들지 않습니다.</p> : null}
       <p className="talk-head-readonly" data-talk-readonly=""><Icon name="eye" size={13} /> {TALK_READ_ONLY}</p>
       {kept ? (

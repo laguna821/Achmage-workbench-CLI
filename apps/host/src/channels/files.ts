@@ -6,7 +6,7 @@ import type { Artifact, Attachment, TranscriptItem } from "@workbench/contracts"
 // secret never does. The block list is by name and by place; it is applied to the real file (its
 // resolved path), whatever name a link or a copy gives it.
 
-export type OutFile = { path: string; name: string; mime: string; caption?: string };
+export type OutFile = { path: string; name: string; mime: string; caption?: string; asDocument?: boolean; messageReceipt?: boolean };
 
 const MIME: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",

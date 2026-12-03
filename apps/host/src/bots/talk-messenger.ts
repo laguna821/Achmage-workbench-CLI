@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { Expert, TalkTopic } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
-import type { ChannelExtension, ChannelReach, MessagePlace } from "../channels/core.ts";
+import type { ChannelExtension, ChannelMessage, ChannelReach, MessagePlace } from "../channels/core.ts";
 import type { Binding, ButtonRow, ChannelStore } from "../channels/store.ts";
 import type { ChannelAdapter, Inbound } from "../channels/types.ts";
 import type { TalkMessageRow, TalkStore } from "./talk-store.ts";
@@ -24,7 +24,7 @@ import { TALK_LABEL, TALK_LINES, invitationText } from "./talk-text.ts";
 // A press reaches this module only as a button row of the core's own table (owner, chat, gate, one press, not expired:
 // checked by the core); the row's data must name this module's own row and its topic.
 
-const KIND = { take: "talk-take", later: "talk-later", keep: "talk-keep", project: "talk-project" } as const;
+const KIND = { take: "talk-take", later: "talk-later", never: "talk-never-revive", keep: "talk-keep", project: "talk-project" } as const;
 const KINDS = new Set<string>(Object.values(KIND));
 const BUTTON_TTL = 4 * 86_400_000;
 const KEEP_WORDS = /^\s*(남겨|남겨\s*줘|남겨\s*주세요|남겨줘|남기기)\s*[.!。]?\s*$/;
@@ -36,6 +36,7 @@ export type TalkMessengerDeps = {
   store: TalkStore;
   channels: ChannelStore;
   expert: (id: string) => Expert | null;
+  noteSuppressed?: (path: string) => boolean;
   /** The chat's pointer moves to the talk (channels/core.ts `setPointer`). */
   setPointer: (bindingId: string, sessionId: string) => void;
   scrub: (text: string) => string;
@@ -44,6 +45,8 @@ export type TalkMessengerDeps = {
 
 export class TalkMessenger implements ChannelExtension {
   private readonly deps: TalkMessengerDeps;
+  /** Set by the gateway once the revived-note service is available. */
+  neverRevived: ((topicId: string) => unknown) | null = null;
   private reach: ChannelReach | null = null;
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -78,7 +81,8 @@ export class TalkMessenger implements ChannelExtension {
   topicChanged(topic: TalkTopic) {
     void this.serial(async () => {
       if (topic.state === "invited") { if (topic.messenger) await this.invite(topic); return; }
-      const line = topic.state === "taken" ? TALK_LINES.takenElsewhere : topic.state === "set_aside" ? TALK_LINES.later : TALK_LINES.lapsed;
+      const suppressed = topic.state === "set_aside" && topic.note && this.deps.noteSuppressed?.(topic.note.path);
+      const line = suppressed ? "이 노트는 다시 제안하지 않습니다." : topic.state === "taken" ? TALK_LINES.takenElsewhere : topic.state === "set_aside" ? TALK_LINES.later : TALK_LINES.lapsed;
       for (const row of this.store.messagesOf(topic.id)) await this.close(row, line);
     }).catch((error: unknown) => console.error("talk messenger:", error instanceof Error ? error.message : error));
   }
@@ -102,7 +106,9 @@ export class TalkMessenger implements ChannelExtension {
     const key = `talk:${row.id}`;
     const data = { o: row.id, t: topic.id };
     const to = await this.whereFor(row.bindingId, topic.expertId);
-    const messageId = reach?.running ? await reach.say(row.bindingId, key, { text, ...(to ? { to } : {}), buttons: [[{ label: TALK_LABEL.take, kind: KIND.take, set: "talk", ttl: BUTTON_TTL, data }, { label: TALK_LABEL.later, kind: KIND.later, set: "talk", ttl: BUTTON_TTL, data }]], group: { sessionId: `talk:${row.id}` } }) : null;
+    const buttons: NonNullable<ChannelMessage["buttons"]> = [[{ label: TALK_LABEL.take, kind: KIND.take, set: "talk", ttl: BUTTON_TTL, data }, { label: TALK_LABEL.later, kind: KIND.later, set: "talk", ttl: BUTTON_TTL, data }]];
+    if (topic.note && this.neverRevived) buttons.push([{ label: "이 노트 다시 제안하지 않기", kind: KIND.never, set: "talk", ttl: BUTTON_TTL, data }]);
+    const messageId = reach?.running ? await reach.say(row.bindingId, key, { text, ...(to ? { to } : {}), buttons, group: { sessionId: `talk:${row.id}` } }) : null;
     const state = reach?.sent(key) ?? null;
     const next: TalkMessageRow["state"] = messageId || state === "sent" ? "sent" : state === "unknown" || state === "sending" ? "unknown" : state === "undeliverable" ? "undeliverable" : "held";
     this.store.updateMessage(row.id, { state: next, ...(messageId ? { messageId } : {}) }, this.now());
@@ -176,6 +182,14 @@ export class TalkMessenger implements ChannelExtension {
       }
       const own = data.o ? this.store.message(data.o) : null;
       if (!own || own.bindingId !== binding.id || own.topicId !== data.t) { await ack(TALK_LINES.gone); return; }
+      if (row.kind === KIND.never) {
+        const topic = this.store.topic(own.topicId);
+        if (!topic?.note || topic.state !== "invited" || topic.lapseAt <= this.now() || !this.neverRevived) { await ack(TALK_LINES.gone); return; }
+        this.neverRevived(topic.id);
+        this.reach?.audit(binding, "talk.never-revive", { target: topic.id });
+        await ack("이 노트는 다시 제안하지 않습니다.");
+        return;
+      }
       if (row.kind === KIND.later) {
         const topic = this.deps.talk.setAside(own.topicId);
         this.reach?.audit(binding, "talk.later", { target: topic.id });

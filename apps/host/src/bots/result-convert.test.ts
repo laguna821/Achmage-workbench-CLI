@@ -9,6 +9,7 @@ import { CardService } from "./card-service.ts";
 import { cleanProvisionRigs, newDir } from "./provision-kit.ts";
 import { REPORT_MD } from "./result-fixture.ts";
 import { exportMaker, resultRuleStep, ruleOf } from "./result-convert.ts";
+import { pdfPages, resultPdf } from "./result-pdf.ts";
 import { runRig, startedRun, type RunRig } from "./run-kit.ts";
 import type { RunHooks } from "./run-service.ts";
 
@@ -35,13 +36,13 @@ const RULE_PLAN = (form: string) => ({
   ],
 });
 
-function kitWithRule(): RunRig {
+function kitWithRule(office: () => Pick<IeumOffice, "run"> | null = () => null): RunRig {
   const hooks: RunHooks = {};
   const t = runRig(newDir(), { hooks });
   kits.push(t);
   hooks.ruleStep = resultRuleStep({
     root: (workId) => t.manager.view.works.get(workId)!.cwd,
-    make: exportMaker((text, source, root, options) => t.manager.hangulConvert.exportBytes(text, source, root, options)),
+    make: exportMaker((text, source, root, options) => t.manager.hangulConvert.exportBytes(text, source, root, options), office),
     documents: t.manager.documents,
     now: () => t.clock.now,
   });
@@ -61,9 +62,9 @@ async function reportDone(t: RunRig, form: string) {
 }
 
 describe("the conversion table (what the bundled tools make from Markdown)", () => {
-  it("HWPX, HWP and DOCX have a bundled converter; PDF, PPTX and XLSX do not, and the plan says so in one plain line", () => {
-    expect(RESULT_FORMS.filter((form) => RESULT_CONVERTERS[form])).toEqual(["hwpx", "hwp", "docx"]);
-    expect(RESULT_FORMS.filter((form) => !RESULT_CONVERTERS[form])).toEqual(["pdf", "pptx", "xlsx"]);
+  it("HWPX, HWP, DOCX and PDF have a bundled converter; PPTX and XLSX do not, and the plan says so in one plain line", () => {
+    expect(RESULT_FORMS.filter((form) => RESULT_CONVERTERS[form])).toEqual(["hwpx", "hwp", "docx", "pdf"]);
+    expect(RESULT_FORMS.filter((form) => !RESULT_CONVERTERS[form])).toEqual(["pptx", "xlsx"]);
     expect(CANNOT_MAKE_LINE).toBe("이 꼴은 Workbench가 만들지 못합니다 — 팀원이 만들거나 사람이 바꿉니다");
     expect(ruleOf({ nature: "rule", tool: { kind: "converter", name: "HWPX" } })).toEqual({ rule: { form: "hwpx" } });
     expect(ruleOf({ nature: "rule", tool: { kind: "converter", name: "pandoc" } })).toEqual({});
@@ -124,6 +125,27 @@ describe("the conversion table (what the bundled tools make from Markdown)", () 
 });
 
 describe("a rule step in a run (HC-18): the gateway converts, no engine turn, no card", () => {
+  it("retries only a failed local PDF rule and registers the resulting document", async () => {
+    let ready = false;
+    const pdf = await resultPdf(null, png(), "fixture.png");
+    const t = kitWithRule(() => ready ? { run: async args => {
+      expect(readFileSync(args[1]!, "utf8")).toContain("HNMR 수정 요청서");
+      writeFileSync(args[5]!, pdf.bytes);
+      return { status: "ok" };
+    } } : null);
+    const { run, cwd } = await reportDone(t, "pdf");
+    const ruled = step(t, run.id, 2);
+    expect(ruled).toMatchObject({ state: "needs_check", outputs: [] });
+    expect(ruled.problem).toContain("이음오피스");
+    ready = true;
+    await t.runs.retry(run.id, ruled.id); await t.settle();
+    const finished = step(t, run.id, 2);
+    expect(finished).toMatchObject({ state: "verified", attempt: 2, converted: { source: { path: "보고서.md" }, output: { path: "보고서.pdf" } } });
+    expect(await pdfPages(readFileSync(join(cwd, "보고서.pdf")))).toBe(1);
+    expect(readFileSync(join(cwd, "보고서.md"), "utf8")).toBe(REPORT_MD);
+    expect(t.sent).toHaveLength(1);
+  });
+
   it("HWPX: step 2 is done by Workbench — no request is sent for it; the HWPX is a document of the project with its source's revision; the journal names the tool", async () => {
     const t = kitWithRule();
     const { run, worker, cwd } = await reportDone(t, "hwpx");
@@ -159,9 +181,9 @@ describe("a rule step in a run (HC-18): the gateway converts, no engine turn, no
     expect(read.markdown).toContain("HNMR 수정 요청서");
   }, 120_000);
 
-  it("a form nothing bundled makes (PDF): needs checking with the plain line, never done; no 원본 확인 턴; 다시 실행 tries again; 건너뛰기 goes on", async () => {
+  it("a form nothing bundled makes (PPTX): needs checking with the plain line, never done; no 원본 확인 턴; 다시 실행 tries again; 건너뛰기 goes on", async () => {
     const t = kitWithRule();
-    const { run } = await reportDone(t, "pdf");
+    const { run } = await reportDone(t, "pptx");
     const ruled = step(t, run.id, 2);
     expect(ruled.state).toBe("needs_check");
     expect(ruled.problem).toContain(CANNOT_MAKE_LINE);
@@ -169,7 +191,7 @@ describe("a rule step in a run (HC-18): the gateway converts, no engine turn, no
     expect(t.sent).toHaveLength(1);
     const view = t.runs.view(run.id);
     expect(view.current?.actions).toEqual(["skip", "retry"]);
-    const failed = t.runs.entries(run.workId).find((item) => item.title === "2단계 · PDF로 바꾸지 못함")!;
+    const failed = t.runs.entries(run.workId).find((item) => item.title === "2단계 · PPTX로 바꾸지 못함")!;
     expect(failed.kind).toBe("needs_check");
     expect(failed.checked).toContain(CANNOT_MAKE_LINE);
     await expect(t.runs.checkTurn(run.id, ruled.id)).rejects.toThrow(/규칙 단계/);

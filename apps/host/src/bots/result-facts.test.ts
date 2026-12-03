@@ -205,7 +205,7 @@ describe("the creator is told (rule 9: each rule says what it prevents)", async 
   const { CREATOR_RESULT_PART, CREATOR_RESULT_VERSION, creatorBrief } = await import("./creator.ts");
   it("five rules, each ending with 막으려는 것; part of every team creator's brief, not the expert's", () => {
     const rules = CREATOR_RESULT_PART.split("\n").slice(1);
-    expect(CREATOR_RESULT_VERSION).toBe(1);
+    expect(CREATOR_RESULT_VERSION).toBe(2);
     expect(rules.map((rule) => rule.slice(0, 3))).toEqual(["R1.", "R2.", "R3.", "R4.", "R5."]);
     for (const rule of rules) expect(rule).toMatch(/\(막으려는 것: [^)]+\)$/);
     expect(CREATOR_RESULT_PART).toContain("\"kind\": \"converter\", \"name\": \"hwpx\"");

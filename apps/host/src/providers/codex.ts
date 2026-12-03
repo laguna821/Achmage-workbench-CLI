@@ -283,15 +283,17 @@ export class CodexAdapter implements ProviderAdapter {
   private async threadConfig(cwd: string, sessionId?: string): Promise<Record<string, boolean> | null> {
     // 0.5.7 B2 (fourth look F3): a thread started or resumed for a conversation under a grant (or unattended) leaves the
     // person's own MCP servers and hooks off, whatever the setting says.
-    if (this.personalTools() && !(sessionId && this.policy?.concerns(sessionId))) return null;
+    const local = Boolean(sessionId && this.policy?.localTools?.(sessionId));
+    if (!local && this.personalTools() && !(sessionId && this.policy?.concerns(sessionId))) return null;
     const config = await this.rpc?.request<ConfigReadResponse>("config/read", { cwd }).catch(() => null);
     const servers = (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers;
     const names = servers && typeof servers === "object" ? Object.keys(servers).filter((name) => /^[A-Za-z0-9_-]+$/.test(name)) : [];
-    return { ...Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, false])), "features.codex_hooks": false };
+    const configured = servers as Record<string, { enabled?: boolean } | null> | undefined;
+    return { ...Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, local && configured?.[name]?.enabled !== false])), "features.codex_hooks": false };
   }
 
   /** thread/start or thread/resume with the overrides; a Codex that refuses the hooks key is asked again without it. */
-  private async threadRequest(method: "thread/start" | "thread/resume", params: Record<string, unknown>, config: Record<string, boolean> | null) {
+  private async threadRequest(method: "thread/start" | "thread/resume" | "thread/fork", params: Record<string, unknown>, config: Record<string, boolean> | null) {
     const rpc = this.rpc!;
     if (!config) return rpc.request<ThreadStartResponse>(method, params);
     try {
@@ -609,12 +611,15 @@ export class CodexAdapter implements ProviderAdapter {
     return { ...extras, access: this.runAccess(session), key: `${this.runAccess(session)}|${extras.readOnly}|${extras.excludeTmp}` };
   }
 
+  private readonly threadLocalTools = new Map<string, boolean>();
+
   /** The session's thread, started or resumed in this app-server with the session's access. */
   private async threadFor(session: Session & { access: AccessMode }, work: Work) {
     let threadId = session.nativeSessionId;
     const guard = this.guardOf(session, work);
     // The thread starts without the temporary-folder exclusion (a mode cannot say it): the first turn passes it.
     const startKey = `${guard.access}|${guard.readOnly}|false`;
+    const localTools = this.policy?.localTools?.(session.id) ?? false;
     if (!threadId) {
       // Developer instructions given at the start stay in the thread's history (also across resumes).
       const browsing = this.browser?.instructions(session) ?? null;
@@ -638,11 +643,29 @@ export class CodexAdapter implements ProviderAdapter {
       this.sink.updateSession(session.id, { nativeSessionId: threadId, engineModel: started.model, engineEffort: started.reasoningEffort });
       this.loaded.add(threadId);
       this.threadAccess.set(threadId, `${startKey}|`);
-    } else if (!this.loaded.has(threadId)) {
-      await this.threadRequest("thread/resume", { threadId, cwd: work.cwd, ...this.policyFor(guard.access, guard.readOnly), excludeTurns: true }, await this.threadConfig(work.cwd, session.id));
+    } else if (!this.loaded.has(threadId) || (this.threadLocalTools.get(threadId) ?? false) !== localTools) {
+      const config = await this.threadConfig(work.cwd, session.id);
+      const options = { threadId, cwd: work.cwd, ...this.policyFor(guard.access, guard.readOnly), excludeTurns: true };
+      if (this.loaded.has(threadId)) {
+        // Resuming a live Codex thread rejoins its existing MCP connections. Carry its
+        // conversation into a native fork with the new configuration; other threads keep running.
+        if (this.activeTurns.has(threadId) || this.children.hasActive(session.id)) throw new Error("Codex의 진행 중인 작업이 끝나면 새 팀 권한을 적용할 수 있습니다.");
+        const previous = threadId;
+        const fork = await this.threadRequest("thread/fork", options, config);
+        threadId = fork.thread.id;
+        this.sink.updateSession(session.id, { nativeSessionId: threadId, engineModel: fork.model, engineEffort: fork.reasoningEffort });
+        this.loaded.delete(previous);
+        this.threads.delete(previous);
+        this.threadLocalTools.delete(previous);
+        this.threadAccess.delete(previous);
+        await this.rpc!.request("thread/unsubscribe", { threadId: previous }).catch(() => undefined);
+      } else {
+        await this.threadRequest("thread/resume", options, config);
+      }
       this.loaded.add(threadId);
       this.threadAccess.set(threadId, `${startKey}|`);
     }
+    this.threadLocalTools.set(threadId, localTools);
     this.threads.set(threadId, session.id);
     this.sessionCwd.set(session.id, work.cwd);
     this.sessionAccess.set(session.id, session.access);

@@ -277,3 +277,33 @@ describe("documents and revisions", () => {
     expect((await resumed.text(artifact.id)).text).toContain("질문을 서로 나눕니다.");
   }, 60_000);
 });
+
+it("reviews two Markdown proposals from the same revision and merges only the selected competing changes", async () => {
+  const { manager, claude, work } = setup();
+  mkdirSync(work.cwd, { recursive: true });
+  const file = join(work.cwd, "MFT.md");
+  const header = "---\r\n\"unknown:\": [one, null] # 사람이 쓴 주석\r\n---\r\n";
+  const original = header + "정의 A\r\n\r\n사례 1\r\n";
+  writeFileSync(file, original);
+  const artifact = manager.openFile(work.id, file);
+  const writer = manager.createSession(work.id, { provider: "claude" });
+  const make = async (id: string, text: string) => {
+    claude.action = (prompt) => { writeFileSync(join(work.cwd, workingPathIn(prompt)!), text); };
+    await manager.send(writer.id, id, id, [{ artifactId: artifact.id, revision: 1, mode: "edit", selection: null }]);
+    return manager.snapshot().proposals.find((entry) => entry.requestId === id)!;
+  };
+  const one = await make("one", original.replace("정의 A", "정의 B"));
+  const two = await make("two", original.replace("정의 A", "정의 C").replace("사례 1", "사례 2"));
+  await manager.documents.applyProposal(one.id);
+  const view = await manager.documents.proposalTexts(two.id);
+  expect(view.merge?.conflicts).toEqual([{ start: 3, end: 4, base: "정의 A\r\n", current: "정의 B\r\n", proposed: "정의 C\r\n" }]);
+  expect(view.merge!.suggested).toBe(header + "정의 B\r\n\r\n사례 2\r\n");
+  const approval = { revision: 2, fingerprint: view.merge!.fingerprint, choices: ["current"] };
+  expect(() => manager.documents.mergeProposal(two.id, { ...approval, revision: 1 })).toThrow(/새 판/);
+  expect(() => manager.documents.mergeProposal(two.id, { ...approval, choices: [] })).toThrow(/겹치는/);
+  expect(() => manager.documents.mergeProposal(two.id, { ...approval, fingerprint: "outdated" })).toThrow(/수정안이 바뀌/);
+  const merged = manager.documents.mergeProposal(two.id, approval);
+  expect(merged.proposal).toMatchObject({ status: "applied", appliedRevision: 3, closedBy: "user" });
+  expect(readFileSync(file, "utf8")).toBe(view.merge!.suggested);
+  expect(readFileSync(manager.documents.revisionPath(artifact.id, 1), "utf8")).toBe(original);
+});

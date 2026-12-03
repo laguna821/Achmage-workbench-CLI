@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import {
-  SHEET_KEY_LABEL, SHEET_KIND_LABEL, WEEKDAY_LABEL, WEEKLY_LAPSE_DAYS,
-  type Sheet, type SheetLine, type SheetMade, type SheetSource, type WeeklyPage, type WeeklyTemplate, type WeeklyView,
+  SHEET_KEY_LABEL, SHEET_KIND_LABEL, WEEKDAY_LABEL, WEEKLY_ANSWER_LIMIT, WEEKLY_LAPSE_DAYS, WEEKLY_SOURCE,
+  type JournalEntry, type Sheet, type SheetLine, type SheetMade, type SheetSource, type WeeklyAnswer, type WeeklyFormat, type WeeklyPage, type WeeklyTemplate, type WeeklyView,
 } from "@workbench/contracts";
 import type { Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { botsVersion } from "../team/use-team.ts";
-import { errorLine } from "../team/team-api.ts";
+import { errorLine, teamApi } from "../team/team-api.ts";
 import { useWorkLedger } from "../ledger/use-ledger.ts";
 import { sheetsApi } from "./sheets-api.ts";
 import "./sheets.css";
@@ -25,13 +25,27 @@ export const when = (at: number) => { const date = new Date(at); return `${pad(d
 const dayOf = (at: number) => when(at).slice(0, 5);
 
 /** What a source link opens (the hosts decide how). */
-export type SheetOpeners = { onOpenDocument?: (artifactId: string) => void; onOpenWork?: (workId: string) => void; onOpenSession?: (sessionId: string) => void };
+export type SheetOpeners = { journal?: (runId: string) => Promise<JournalEntry[]>; onOpenDocument?: (artifactId: string) => void; onOpenWork?: (workId: string) => void; onOpenSession?: (sessionId: string) => void };
 
 /** The page's own backslashes off (the file keeps them: no tag, link or embed is made by record text). */
 const shown = (text: string) => text.replace(/\\([\\[\]<#%:/>+!-])/g, "$1");
 
 function SourceLink({ source, open }: { source: SheetSource; open: SheetOpeners }) {
+  const [entry, setEntry] = useState<JournalEntry | null>(null);
+  const [problem, setProblem] = useState("");
   const target = source.open;
+  if (source.kind === "journal" && target?.kind === "run" && open.journal) {
+    const read = async () => {
+      if (entry) { setEntry(null); return; }
+      try {
+        const found = (await open.journal!(target.runId)).find((row) => row.id === source.id);
+        setEntry(found ?? null); setProblem(found ? "" : "당시 일지 항목을 찾지 못했습니다.");
+      } catch (e) { setProblem(errorLine(e)); }
+    };
+    return <span><button type="button" className="link small sheet-source" aria-expanded={!!entry} data-sheet-source="journal" onClick={() => void read()}>{source.label}</button>
+      {entry && <span className="sheet-source-entry"> {entry.who} · {entry.title}{entry.attempt !== undefined ? ` · ${entry.attempt}번째 시도` : ""} · {entry.checked}
+        {entry.judgement ? ` · 판단: ${entry.judgement}` : ""}{entry.decision ? ` · 사람의 결정: ${entry.decision}` : ""}{entry.next ? ` · 다음: ${entry.next}` : ""}</span>}{problem && <span role="alert">{problem}</span>}</span>;
+  }
   const act = target?.kind === "document" && target.artifactId && open.onOpenDocument ? () => open.onOpenDocument!(target.artifactId!)
     : (target?.kind === "run" || target?.kind === "work") && open.onOpenWork ? () => open.onOpenWork!(target.workId)
     : target?.kind === "talk" && open.onOpenSession ? () => open.onOpenSession!(target.sessionId)
@@ -49,24 +63,24 @@ function SheetRow({ line, open }: { line: SheetLine; open: SheetOpeners }) {
     const Tag = (level === 1 ? "h3" : level === 2 ? "h4" : "h5") as "h3";
     return <Tag className={`sheet-h${level}`} data-sheet-line={line.line}>{shown(heading[2]!)}</Tag>;
   }
-  const quote = text.startsWith("> ");
+  const quote = text === ">" || text.startsWith("> ");
   const nested = text.startsWith("  - ");
   const item = /^(- |\d+\. )/.test(text) || nested;
   return (
     <p className={`sheet-line${quote ? " sheet-quote" : ""}${item ? " sheet-item" : ""}${nested ? " sheet-nested" : ""}`} data-sheet-line={line.line} data-sheet-fixed={line.fixed ? "" : undefined}>
-      <span className="sheet-text">{shown(quote ? text.slice(2) : text)}</span>
+      <span className="sheet-text">{line.author === "person" ? text.slice(2) : shown(quote ? text.slice(2) : text)}</span>
       {line.sources.length ? <span className="sheet-sources" aria-label="이 줄이 나온 기록">{line.sources.slice(0, 4).map((source) => <SourceLink key={`${source.kind}:${source.id}`} source={source} open={open} />)}{line.sources.length > 4 ? <span className="sheet-source sheet-source-plain">외 {line.sources.length - 4}</span> : null}</span> : null}
     </p>
   );
 }
 
 /** A page as the Markdown it is: rendered line by line with its sources; the file itself one press away. */
-export function SheetView({ sheet, made, open = {} }: { sheet: Sheet; made?: SheetMade | null; open?: SheetOpeners }) {
+export function SheetView({ sheet, made, open = {}, editor }: { sheet: Sheet; made?: SheetMade | null; open?: SheetOpeners; editor?: (line: number) => ReactNode }) {
   const [raw, setRaw] = useState(false);
   return (
     <article className="sheet" data-sheet={sheet.kind} aria-label={sheet.title}>
       <div className="sheet-bar">
-        <span className="sheet-kind">{SHEET_KIND_LABEL[sheet.kind]} · {when(sheet.madeAt)}에 기록에서 규칙으로 만듦</span>
+        <span className="sheet-kind">{SHEET_KIND_LABEL[sheet.kind]} · {when(sheet.madeAt)}에 {sheet.reflection ? "업무 기록을 모음" : "기록에서 규칙으로 만듦"}</span>
         {made?.document ? (
           made.document.artifactId && open.onOpenDocument
             ? <button type="button" className="link small" data-sheet-document="" onClick={() => open.onOpenDocument!(made.document!.artifactId!)}>문서 「{made.document.name}」{made.document.revision ? ` ${made.document.revision}판` : ""} 열기</button>
@@ -77,7 +91,7 @@ export function SheetView({ sheet, made, open = {} }: { sheet: Sheet; made?: She
       {made?.problem ? <p className="team-muted" role="status">{made.problem}</p> : null}
       {sheet.notes.map((note) => <p key={note} className="sheet-note" role="status">{note}</p>)}
       {raw ? <pre className="sheet-raw" data-sheet-markdown="">{sheet.markdown}</pre> : (
-        <div className="sheet-body" data-sheet-body="">{sheet.lines.map((line) => <SheetRow key={line.line} line={line} open={open} />)}</div>
+        <div className="sheet-body" data-sheet-body="">{sheet.lines.map((line) => <Fragment key={line.line}><SheetRow line={line} open={open} />{editor?.(line.line)}</Fragment>)}</div>
       )}
     </article>
   );
@@ -117,7 +131,7 @@ export function RunSheetKeys({ api, runId, open = {} }: { api: Api; runId: strin
         <button type="button" className="text-button small" data-sheet-key="showcase" disabled={state?.busy} onClick={() => make("showcase", () => sheetsApi(api).runShowcase(runId))}>{SHEET_KEY_LABEL.showcase}</button>
         <span className="team-muted sheet-keys-why">기록에서 규칙으로 만든 한 장 — 프로젝트의 문서로 남고, 파일 그대로 건넬 수 있습니다</span>
       </span>
-      <Made making={state} open={open} onClose={close} />
+      <Made making={state} open={{ ...open, journal: async (id) => (await teamApi(api).run(id)).journal }} onClose={close} />
     </div>
   );
 }
@@ -134,7 +148,7 @@ export function WorkSheetKeys({ api, state: app, workId, open = {} }: { api: Api
         <button type="button" className="text-button small" data-sheet-key="work-showcase" disabled={state?.busy} onClick={() => make("showcase", () => sheetsApi(api).workShowcase(workId))}>{SHEET_KEY_LABEL.showcase}</button>
         <span className="team-muted sheet-keys-why">이 프로젝트의 일감 전부(넘겨주는 글) · 되풀이하는 일의 앞뒤(보여 줄 한 장)</span>
       </span>
-      <Made making={state} open={open} onClose={close} />
+      <Made making={state} open={{ ...open, journal: async (id) => (await teamApi(api).run(id)).journal }} onClose={close} />
     </section>
   );
 }
@@ -161,10 +175,12 @@ function useWeeklyRead<T>(api: Api, version: number, read: () => Promise<T>) {
 export function NowWeekly({ api, state, now, open = {} }: { api: Api; state: State; now?: () => number; open?: SheetOpeners }) {
   const { data, reload } = useWeeklyRead(api, botsVersion(state.pkm), () => sheetsApi(api).live());
   const [opened, setOpened] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, { page: WeeklyPage; answers: WeeklyAnswer[] }>>({});
   const [line, setLine] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const at = (now ?? Date.now)();
-  const pages = (data ?? []).filter((page) => (page.state === "offered" || page.state === "opened") && page.lapseAt > at);
+  const live = (data ?? []).filter((page) => (page.state === "offered" || page.state === "opened") && page.lapseAt > at);
+  const pages = [...live, ...Object.values(drafts).filter((draft) => !live.some((page) => page.id === draft.page.id)).map((draft) => draft.page)];
   if (!pages.length) return line ? <p className="team-muted sheet-weekly-line" role="status">{line}</p> : null;
   const openPage = (page: WeeklyPage) => {
     if (opened === page.id) { setOpened(null); return; }
@@ -173,10 +189,43 @@ export function NowWeekly({ api, state, now, open = {} }: { api: Api; state: Sta
   };
   const keep = (page: WeeklyPage) => {
     setBusy(true); setLine(null);
-    void sheetsApi(api).keep(page.id).then(
-      (kept) => { setLine(`노트로 남겼습니다 — ${kept.kept?.where === "vault" ? "볼트의 받은편지함" : "Workbench의 주간 돌아보기 폴더"}: ${kept.kept?.path.split(/[\\/]/).at(-1) ?? ""}`); reload(); },
+    const answers = drafts[page.id]?.answers.filter((answer) => answer.text.trim());
+    void sheetsApi(api).keep(page.id, answers).then(
+      (kept) => {
+        setDrafts((current) => { const next = { ...current }; delete next[page.id]; return next; });
+        setLine(`노트로 남겼습니다 — ${kept.kept?.where === "vault" ? "볼트의 받은편지함" : "Workbench의 주간 돌아보기 폴더"}: ${kept.kept?.path.split(/[\\/]/).at(-1) ?? ""}`); reload();
+      },
       (reason) => { setLine(errorLine(reason)); reload(); },
     ).finally(() => setBusy(false));
+  };
+  const change = (page: WeeklyPage, answer: WeeklyAnswer) => {
+    setDrafts((current) => {
+      const answers = (current[page.id]?.answers ?? []).filter((prior) => prior.prompt !== answer.prompt);
+      if (answer.text) answers.push(answer);
+      const next = { ...current };
+      if (answers.length) next[page.id] = { page, answers }; else delete next[page.id];
+      return next;
+    });
+  };
+  const editor = (page: WeeklyPage, line: number) => {
+    const reflection = page.sheet.reflection;
+    if (!reflection) return null;
+    const prompt = reflection.questions.findIndex((entry) => entry.headingLine === line);
+    if (prompt < 0) return null;
+    const question = reflection.questions[prompt]!.question;
+    const answer = drafts[page.id]?.answers.find((entry) => entry.prompt === prompt) ?? { prompt, text: "" };
+    const facts = page.sheet.lines.filter((entry) => entry.line < reflection.questions[0]!.headingLine && entry.sources.length);
+    return (
+      <div className="sheet-answer">
+        <textarea className="pn-input" rows={2} aria-label={question} maxLength={WEEKLY_ANSWER_LIMIT} value={answer.text} onChange={(event) => change(page, { ...answer, text: event.target.value })} />
+        {answer.text.trim() && facts.length > 0 && <label>함께 남길 업무 기록
+          <select className="pn-input" aria-label={`${question} 근거`} value={answer.evidenceLine ?? ""} onChange={(event) => change(page, { prompt, text: answer.text, ...(event.target.value ? { evidenceLine: Number(event.target.value) } : {}) })}>
+            <option value="">선택하지 않음</option>
+            {facts.map((entry) => <option key={entry.line} value={entry.line}>{shown(entry.text.replace(/^- /, ""))}</option>)}
+          </select>
+        </label>}
+      </div>
+    );
   };
   return (
     <section className="sheet-now" aria-label="주간 돌아보기" data-now-weekly="">
@@ -189,8 +238,8 @@ export function NowWeekly({ api, state, now, open = {} }: { api: Api; state: Sta
               <button type="button" className="button small" data-weekly-keep="" disabled={busy} onClick={() => keep(page)}>남기기</button>
             </span>
           </p>
-          <p className="team-muted sheet-now-why">네 질문은 이번 주 기록에서 규칙으로 채웠고, 세 칸은 비워 두었습니다. 답하지 않아도 됩니다 — 그대로 두면 {when(page.lapseAt)}에 저절로 사라집니다.</p>
-          {opened === page.id ? <SheetView sheet={page.sheet} open={open} /> : null}
+          <p className="team-muted sheet-now-why">업무 기록을 열어 보고 원하는 질문에만 내 말을 남길 수 있습니다. 그대로 두면 {when(page.lapseAt)}에 저절로 사라집니다.</p>
+          {opened === page.id ? <SheetView sheet={page.sheet} open={open} editor={(line) => editor(page, line)} /> : null}
         </div>
       ))}
       {line ? <p className="team-muted sheet-weekly-line" role="status">{line}</p> : null}
@@ -204,6 +253,7 @@ export function WeeklySetting({ api, version = 0 }: { api: Api; version?: number
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [archive, setArchive] = useState<WeeklyPage | null>(null);
   if (status === "off" || api.isRemote) return null;
   if (!data) return <section className="said-first sheet-weekly" data-weekly-setting=""><p className="said-first-note">읽는 중입니다.</p></section>;
   const save = (input: { on?: boolean; day?: number; hour?: number }) => {
@@ -212,9 +262,17 @@ export function WeeklySetting({ api, version = 0 }: { api: Api; version?: number
   };
   const saveTemplate = (text: string) => {
     setBusy(true); setLine(null);
-    void sheetsApi(api).setTemplate(text).then((template: WeeklyTemplate) => { set({ ...data, template }); setEditing(null); setLine(template.problem ? `저장했지만 그대로 쓰지 못합니다 — 기본 질문으로 만듭니다: ${template.problem}` : "양식을 저장했습니다. 다음 한 장부터 이 문구로 만듭니다."); reload(); }, (reason) => setLine(errorLine(reason))).finally(() => setBusy(false));
+    void sheetsApi(api).setTemplate(text, data.template.format).then((template: WeeklyTemplate) => { set({ ...data, template }); setEditing(null); setLine(template.problem ? `저장했지만 그대로 쓰지 못합니다 — 기본 질문으로 만듭니다: ${template.problem}` : "양식을 저장했습니다. 다음 한 장부터 이 문구로 만듭니다."); reload(); }, (reason) => setLine(errorLine(reason))).finally(() => setBusy(false));
   };
   const { settings, template } = data;
+  const select = (format: WeeklyFormat) => {
+    setBusy(true); setLine(null);
+    void sheetsApi(api).selectTemplate(format).then((selected) => { set({ ...data, template: selected }); setEditing(null); }, (reason) => setLine(errorLine(reason))).finally(() => setBusy(false));
+  };
+  const readArchive = (id: string) => {
+    setBusy(true); setLine(null);
+    void sheetsApi(api).archived(id).then(setArchive, (reason) => setLine(errorLine(reason))).finally(() => setBusy(false));
+  };
   return (
     <section className="said-first sheet-weekly" aria-label="주간 돌아보기" data-weekly-setting="">
       <p className="said-first-head">주간 돌아보기</p>
@@ -235,7 +293,14 @@ export function WeeklySetting({ api, version = 0 }: { api: Api; version?: number
       </label>
       {settings.on && data.next ? <p className="said-first-today" data-weekly-next="">다음 한 장: {when(data.next)}</p> : null}
       <div className="sheet-template" data-weekly-template="">
-        <p className="said-first-note">질문 문구는 양식 파일 「{template.path.split(/[\\/]/).at(-1)}」에 있습니다. {template.own ? "내가 고친 양식을 씁니다." : "지금 문구는 Workbench가 임시로 적은 기본값입니다 — 내 말로 고쳐도 됩니다."}</p>
+        <label className="said-first-row">주간 양식
+          <select className="pn-input" aria-label="주간 양식" disabled={busy || editing !== null} value={template.format} onChange={(event) => select(event.target.value as WeeklyFormat)}>
+            <option value="dikm">0.5.9 · DIKM 주간 질문</option>
+            <option value="legacy">0.5.8 · 이전 양식</option>
+          </select>
+        </label>
+        {template.format === "dikm" && <p className="said-first-note">질문 출처 · {WEEKLY_SOURCE}</p>}
+        <p className="said-first-note">질문 문구는 양식 파일 「{template.path.split(/[\\/]/).at(-1)}」에 있습니다. {template.own ? "내가 고친 양식을 씁니다." : "기본 양식을 내 말로 고칠 수 있습니다."}</p>
         <ol className="sheet-template-questions">{template.questions.map((question) => <li key={question}>{question}</li>)}</ol>
         <p className="said-first-note">비워 두는 칸: {template.inner.join(" · ")}</p>
         {template.problem ? <p className="sheet-note" role="status">양식을 그대로 쓰지 못해 기본 질문으로 만듭니다: {template.problem}</p> : null}
@@ -251,6 +316,11 @@ export function WeeklySetting({ api, version = 0 }: { api: Api; version?: number
             </form>
           )}
       </div>
+      {Boolean(data.archive?.length) && <details className="sheet-template">
+        <summary>남긴 주간지</summary>
+        {data.archive!.map((entry) => <button type="button" key={entry.id} className="link small" disabled={busy} onClick={() => readArchive(entry.id)}>{entry.week} 주간지 열기</button>)}
+        {archive && <><p className="team-muted">{archive.kept?.path}</p><SheetView sheet={archive.sheet} /></>}
+      </details>}
       {line ? <p className="said-first-said" role="status">{line}</p> : null}
     </section>
   );

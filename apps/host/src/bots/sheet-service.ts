@@ -2,15 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import {
-  WEEKLY_LAPSE_DAYS, WEEKLY_TEMPLATE_DEFAULT, WEEKLY_TEMPLATE_FILE,
+  WEEKLY_ANSWER_LIMIT, WEEKLY_DIKM_TEMPLATE_FILE, WEEKLY_LAPSE_DAYS, WEEKLY_TEMPLATE_DEFAULT, WEEKLY_TEMPLATE_FILE, WEEKLY_TEMPLATE_LEGACY,
   type Artifact, type PersonCard, type PersonLedger, type ProposalRevision, type RunResults, type Sheet, type SheetMade, type SheetScope, type Talk,
-  type WeeklyPage, type WeeklySettings, type WeeklyTemplate, type WeeklyView, type WorkbenchEvent, type Work, type WorkflowRun,
+  type WeeklyAnswer, type WeeklyFormat, type WeeklyPage, type WeeklySettings, type WeeklyTemplate, type WeeklyView, type WorkbenchEvent, type Work, type WorkflowRun,
 } from "@workbench/contracts";
 import { writeAtomic } from "../atomic-write.ts";
 import { HttpError } from "../errors.ts";
 import type { SaidFirst } from "./attention.ts";
 import { planKey } from "./ledger-count.ts";
-import { handoverSheet, keptWeeklyNote, showcaseSheet, weeklySheet, type RunRecords } from "./sheet-build.ts";
+import { handoverSheet, keptWeeklyNote, showcaseSheet, weeklySheet, withWeeklyAnswers, type RunRecords } from "./sheet-build.ts";
 import type { SheetStore } from "./sheet-store.ts";
 import { isoDay, parseTemplate } from "./sheet-text.ts";
 import type { BotStore } from "./store.ts";
@@ -206,21 +206,36 @@ export class SheetService {
 
   // ── 주간 돌아보기 ──────────────────────────────────────────────────────────────────────────────
 
-  templatePath() { return join(this.deps.dataDir, "sheets", WEEKLY_TEMPLATE_FILE); }
-
-  template(): WeeklyTemplate {
-    const path = this.templatePath();
-    const own = existsSync(path);
-    let text = WEEKLY_TEMPLATE_DEFAULT;
-    if (own) { try { text = readFileSync(path, "utf8"); } catch { text = ""; } }
-    const parsed = parseTemplate(text);
-    return { text, path, own, questions: parsed.questions, inner: parsed.inner, problem: parsed.problem };
+  private activeFormat(): WeeklyFormat {
+    return this.store.templateFormat() ?? (existsSync(this.templatePath("legacy")) ? "legacy" : "dikm");
   }
 
-  writeTemplate(text: unknown): WeeklyTemplate {
+  templatePath(format: WeeklyFormat = this.activeFormat()) {
+    return join(this.deps.dataDir, "sheets", format === "legacy" ? WEEKLY_TEMPLATE_FILE : WEEKLY_DIKM_TEMPLATE_FILE);
+  }
+
+  template(): WeeklyTemplate {
+    const format = this.activeFormat();
+    const path = this.templatePath(format);
+    const own = existsSync(path);
+    let text = format === "legacy" ? WEEKLY_TEMPLATE_LEGACY : WEEKLY_TEMPLATE_DEFAULT;
+    if (own) { try { text = readFileSync(path, "utf8"); } catch { text = ""; } }
+    return { text, path, own, format, ...parseTemplate(text, format) };
+  }
+
+  selectTemplate(format: unknown): WeeklyTemplate {
+    if (format !== "legacy" && format !== "dikm") throw new HttpError(400, "template_format", "주간 양식의 판을 확인해 주세요.");
+    this.store.setTemplateFormat(format);
+    this.changed(null);
+    return this.template();
+  }
+
+  writeTemplate(text: unknown, expectedFormat?: unknown): WeeklyTemplate {
     if (typeof text !== "string" || text.length > 20_000) throw new HttpError(400, "template_text", "양식은 20,000자까지의 글입니다.");
+    const format = this.activeFormat();
+    if (expectedFormat !== undefined && expectedFormat !== format) throw new HttpError(409, "template_changed", "사용 중인 양식이 바뀌었습니다. 현재 양식을 다시 열어 주세요.");
     mkdirSync(join(this.deps.dataDir, "sheets"), { recursive: true });
-    writeAtomic(this.templatePath(), text);
+    writeAtomic(this.templatePath(format), text);
     this.changed(null);
     return this.template();
   }
@@ -253,7 +268,7 @@ export class SheetService {
   view(): WeeklyView {
     const settings = this.store.settings();
     const now = this.now();
-    return { settings, pages: this.store.pages(), template: this.template(), next: settings.on ? this.firstSlotFrom(now, settings) : null };
+    return { settings, pages: this.store.pages(), archive: this.store.archive(), template: this.template(), next: settings.on ? this.firstSlotFrom(now, settings) : null };
   }
 
   /** The invitations still offered (the PC home's rows). */
@@ -333,7 +348,7 @@ export class SheetService {
       return current ? current.revision.openQuestions.filter((question) => !question.answer).map((question) => ({ proposalId: record.id, title: current.revision.title, question })) : [];
     });
     return weeklySheet({
-      from, until, now: this.now(), questions: template.questions, inner: template.inner, templateProblem: template.problem,
+      from, until, now: this.now(), format: template.format, custom: template.own && !template.problem, questions: template.questions, inner: template.inner, templateProblem: template.problem,
       runs, opened, handed: this.store.handedBetween(from, until), talks: this.deps.talks(), shortened, openQuestions, cards,
       said: this.store.saidBetween(from, until), daily: this.deps.attention.daily(),
     });
@@ -349,7 +364,13 @@ export class SheetService {
   private livePage(id: string): WeeklyPage {
     const page = this.store.page(id);
     if (!page) throw new HttpError(404, "weekly_missing", "주간 돌아보기를 찾지 못했습니다.");
-    if (page.state === "lapsed" || page.lapseAt <= this.now()) throw new HttpError(409, "weekly_lapsed", "기한이 지나 사라진 한 장입니다. 남은 것은 없습니다.");
+    if (page.state !== "kept" && (page.state === "lapsed" || page.lapseAt <= this.now())) throw new HttpError(409, "weekly_lapsed", "기한이 지나 사라진 한 장입니다. 남은 것은 없습니다.");
+    return page;
+  }
+
+  archived(id: string): WeeklyPage {
+    const page = this.store.page(id);
+    if (!page || page.state !== "kept") throw new HttpError(404, "weekly_missing", "보관한 주간지를 찾지 못했습니다.");
     return page;
   }
 
@@ -361,15 +382,22 @@ export class SheetService {
   }
 
   /** 남기기: a NEW note (create-only) in the vault's inbox folder, else Workbench's own folder. Nothing else is written. */
-  keep(id: string): WeeklyPage {
+  keep(id: string, input?: unknown): WeeklyPage {
     const page = this.livePage(id);
-    if (page.state === "kept" && page.kept) return page;
+    const answers = readWeeklyAnswers(page.sheet, input);
+    if (page.state === "kept" && page.kept) {
+      if (answers.length && JSON.stringify(answers) !== JSON.stringify(page.sheet.reflection?.answers)) {
+        throw new HttpError(409, "weekly_kept", "다른 자리에서 이미 남긴 주간지입니다. 작성한 응답을 복사해 보관한 노트에 덧붙일 수 있습니다.");
+      }
+      return page;
+    }
+    const sheet = withWeeklyAnswers(page.sheet, id, answers);
     const place = this.keepPlace();
     mkdirSync(place.dir, { recursive: true });
     const at = this.now();
-    const text = keptWeeklyNote(page.sheet, at, this.deps.scrub);
+    const text = keptWeeklyNote(sheet, at, this.deps.scrub);
     const path = createOnly(place.dir, `주간 돌아보기 ${page.week}.md`, text);
-    this.store.setKept(page.id, path, place.where);
+    this.store.setKept(page.id, path, place.where, sheet);
     const after = this.store.page(id)!;
     this.changed(null);
     try { this.onWeekly?.(after); } catch { /* ignore */ }
@@ -402,6 +430,24 @@ export class SheetService {
     this.timer.unref?.();
   }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+}
+
+function readWeeklyAnswers(sheet: Sheet, input: unknown): WeeklyAnswer[] {
+  if (input === undefined) return [];
+  const prompts = sheet.reflection?.questions ?? [];
+  const invalid = () => new HttpError(400, "weekly_answers", "이 주간지에 표시된 질문과 근거를 선택해 주세요.");
+  if (!Array.isArray(input) || input.length > prompts.length) throw invalid();
+  const answers: WeeklyAnswer[] = [];
+  for (const value of input) {
+    if (!value || !Number.isInteger(value.prompt) || !prompts[value.prompt] || answers.some((answer) => answer.prompt === value.prompt)) throw invalid();
+    if (typeof value.text !== "string" || !value.text.trim() || value.text.length > WEEKLY_ANSWER_LIMIT) {
+      throw new HttpError(400, "weekly_text", `응답은 질문마다 ${WEEKLY_ANSWER_LIMIT}자까지 쓸 수 있습니다. 건너뛸 칸은 비워 주세요.`);
+    }
+    const { prompt, text, evidenceLine } = value;
+    if (evidenceLine !== undefined && !sheet.lines.some((line) => line.line === evidenceLine && line.line < prompts[0]!.headingLine && line.sources.length)) throw invalid();
+    answers.push({ prompt, text: text.replace(/\r\n?/g, "\n"), ...(evidenceLine !== undefined ? { evidenceLine } : {}) });
+  }
+  return answers.sort((a, b) => a.prompt - b.prompt);
 }
 
 /** Write a new file; never an existing one (O_EXCL), a number added when the name is taken. */

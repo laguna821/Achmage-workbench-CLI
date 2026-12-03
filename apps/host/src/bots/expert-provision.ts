@@ -153,10 +153,11 @@ export class ExpertMaker {
   private stepExpert(operation: ProvisionOperation, revision: ProposalRevision & { expert: ExpertDraft }) {
     const expertId = this.expertIdOf(operation);
     const expert = revision.expert;
+    // Creation commits its recipient reservation before publishing its files and home.
+    const made = this.hooks.experts.exists(expertId) ? this.hooks.experts.get(expertId)! : this.hooks.experts.create({ name: expert.name,
+      provider: expert.provider, model: expert.model ?? null, effort: expert.effort ?? null, role: expert.role, skills: expert.skills }, expertId);
     this.options.transaction(() => {
-      const existed = this.hooks.experts.exists(expertId);
-      const made = existed ? this.hooks.experts.get(expertId)! : this.hooks.experts.create({ name: expert.name, provider: expert.provider, model: expert.model ?? null, effort: expert.effort ?? null, role: expert.role, skills: expert.skills }, expertId);
-      if (!existed && expert.talkFrequency && !expert.expertId) this.hooks.talkFrequency?.(made.id, expert.talkFrequency);
+      if (expert.talkFrequency && !expert.expertId) this.hooks.talkFrequency?.(made.id, expert.talkFrequency);
       this.fault("expert", "between");
       this.store.step(operation.id, "expert", { state: "done", made: { expertId: made.id, homeWorkId: made.homeWorkId } }, this.now());
     });

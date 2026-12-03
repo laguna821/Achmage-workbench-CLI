@@ -1,3 +1,5 @@
+import { isUtf8 } from "node:buffer";
+import { textMerge } from "./proposal-merge.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -1532,11 +1534,45 @@ export class Documents {
     return [...this.proposals.values()].filter((proposal) => proposal.status === "running" && (sessionId === undefined || proposal.sessionId === sessionId));
   }
 
+  private mergeInputs(proposal: Proposal, artifact: Artifact) {
+    if (artifact.format !== "markdown" || proposal.status !== "pending" || proposal.problem || artifact.revision === proposal.baseRevision || artifact.diskState !== "same") return null;
+    const base = readFileOrNull(this.revisionPath(artifact.id, proposal.baseRevision));
+    const current = readFileOrNull(this.revisionPath(artifact.id, artifact.revision));
+    const proposed = readFileOrNull(proposal.workingPath);
+    if (!base || !current || !proposed || ![base, current, proposed].every((bytes) => isUtf8(bytes))) return null;
+    const merge = textMerge(base.toString("utf8"), current.toString("utf8"), proposed.toString("utf8"));
+    return { ...merge, fingerprint: sha256(JSON.stringify([artifact.sha256, sha256(proposed), merge.conflicts])) };
+  }
+
+  /** A reviewed stale Markdown proposal, applied to exactly the current revision shown in the three-way comparison. */
+  mergeProposal(id: string, input: { revision?: unknown; fingerprint?: unknown; choices?: unknown }, access?: DocumentAccess) {
+    const proposal = this.proposal(id);
+    this.registry.assertWrite(proposal.artifactId, access);
+    const artifact = this.check(proposal.artifactId);
+    if (artifact.revision !== input.revision) throw new HttpError(409, "stale_proposal", "대조한 뒤 문서가 바뀌었습니다. 새 판에서 다시 대조해 주세요.");
+    const preview = this.mergeInputs(proposal, artifact);
+    if (!preview || preview.fingerprint !== input.fingerprint) throw new HttpError(409, "merge_changed", "현재 판이나 수정안이 바뀌었습니다. 다시 대조해 주세요.");
+    if (!Array.isArray(input.choices) || input.choices.length !== preview.conflicts.length || input.choices.some((choice) => choice !== "current" && choice !== "proposed")) throw new HttpError(400, "merge_choices", "겹치는 부분마다 남길 내용을 골라 주세요.");
+    const data = Buffer.from(preview.resolve(input.choices));
+    let updated = artifact;
+    if (sha256(data) !== artifact.sha256) {
+      // Computation and the CAS are synchronous. Re-read the actual disk immediately before replacing it.
+      if (this.check(artifact.id).diskState !== "same") throw new HttpError(409, "disk_changed", "대조하는 동안 원본이 바뀌었습니다.");
+      writeAtomic(artifact.path, data);
+      updated = this.record(artifact, data, { author: "user", baseRevision: artifact.revision, sessionId: null, note: `r${proposal.baseRevision} 수정안을 현재 r${artifact.revision}과 대조해 반영` });
+    }
+    const applied: Proposal = { ...proposal, status: "applied", appliedRevision: updated.revision, closedBy: "user", updatedAt: Date.now() };
+    this.saveProposal(applied);
+    return { proposal: applied, artifact: updated };
+  }
+
   /** Base, proposal and current text, for the preview. */
   async proposalTexts(proposalId: string) {
     const proposal = this.proposal(proposalId);
     const artifact = this.check(proposal.artifactId);
+    const merge = this.mergeInputs(proposal, artifact);
     return {
+      ...(merge ? { merge: { conflicts: merge.conflicts, suggested: merge.suggested, fingerprint: merge.fingerprint, revision: artifact.revision } } : {}),
       proposal,
       artifact,
       base: legacyHangulProposal(artifact, proposal) ? await this.legacyHangulView(artifact, proposal.baseRevision) : await this.view(artifact.id, proposal.baseRevision),

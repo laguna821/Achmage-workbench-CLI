@@ -50,6 +50,12 @@ describe("what the Hangul page does not offer answers in words", () => {
   it("override the shared AI bridge's members in hwp.ts (spread after it)", () => {
     const page = readFileSync(new URL("./hwp.ts", import.meta.url), "utf8");
     expect(page.indexOf("...HANGUL_NOT_OFFERED,")).toBeGreaterThan(page.indexOf("...ai.desktop,"));
-    for (const member of ["printLayout: hangulPrintLayout,", "consumeHeadlessExport: async () => null,", "headlessExportDone: () => {},"]) expect(page).toContain(member);
+    expect(page).toContain("printLayout: hangulPrintLayout,");
+  });
+  it("takes the isolated export request and reports completion through the editor bridge", () => {
+    const page = readFileSync(new URL("./hwp.ts", import.meta.url), "utf8");
+    expect(page).toContain("const headless = headlessExport(init);");
+    expect(page).toContain("consumeHeadlessExport: async () => headless.consume()?.outPath ?? null,");
+    expect(page).toContain("headlessExportDone: headless.done,");
   });
 });

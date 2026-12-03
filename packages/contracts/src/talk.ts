@@ -113,6 +113,8 @@ export type Talk = {
 /** The 줄거리 file as the screens read and write it (revision-checked like the role note). */
 export type TalkThread = { text: string; revision: number; path: string };
 
+/** An eligible person-authored item in this talk, identified by its immutable transcript id. */
+export type TalkUtterance = { id: string; text: string };
 /** 내 말 남기기: what was written and where. */
 export type TalkKeptNote = { path: string; where: "vault" | "expert"; mine: number; summary: boolean };
 

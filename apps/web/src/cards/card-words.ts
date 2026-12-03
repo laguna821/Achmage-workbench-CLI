@@ -41,7 +41,7 @@ export const PASSAGE_TITLE: Record<PassageKind, string> = {
 export const PAUSED_REASON = "멈춘 일감입니다. 「이어 가기」를 누른 뒤에 해 주세요.";
 
 /** The choices that would send something to a member (disabled while the run is paused; D-5). */
-export const SENDS = new Set(["once", "add", "deny", "continue", "answer", "check", "retry", "now", "arrived"]);
+export const SENDS = new Set(["once", "add", "deny", "continue", "answer", "check", "retry", "retry_local", "now", "arrived"]);
 export const sends = (choiceId: string) => SENDS.has(choiceId) || choiceId.startsWith("pick:");
 
 /** Where the card is: the person's names only. */

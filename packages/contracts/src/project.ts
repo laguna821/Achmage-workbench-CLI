@@ -250,3 +250,25 @@ export type ProjectSummary = {
   /** The first line of the note's own words (not a heading), for lists; null when it has none. */
   preview: string | null;
 };
+
+/** A line in an immutable document revision (line numbers start at one). */
+export type ProjectSourcePin = { workId: string; artifactId: string; revision: number; line: number };
+export type ProjectSourceDocument = {
+  workId: string; artifactId: string; title: string; revision: number; revisions: number[]; sha256: string; source: string;
+  decisions: ProjectEntry[];
+};
+export const projectSourceHref = (pin: ProjectSourcePin) =>
+  `workbench://project-source/${encodeURIComponent(pin.workId)}/${encodeURIComponent(pin.artifactId)}/${pin.revision}#L${pin.line}`;
+export function projectSourcePins(markdown: string): ProjectSourcePin[] {
+  const result = new Map<string, ProjectSourcePin>();
+  for (const match of markdown.matchAll(/(?<!\\)\]\((workbench:\/\/project-source\/([\w-]+)\/([\w-]+)\/([1-9]\d*)#L([1-9]\d*))\)/g)) {
+    result.set(match[1]!, { workId: match[2]!, artifactId: match[3]!, revision: Number(match[4]), line: Number(match[5]) });
+  }
+  return [...result.values()];
+}
+
+/** The two alternatives refer to the exact same region of the base text. */
+export type ProposalMergePreview = {
+  revision: number; fingerprint: string; suggested: string;
+  conflicts: { start: number; end: number; base: string; current: string; proposed: string }[];
+};

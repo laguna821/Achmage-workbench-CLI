@@ -81,6 +81,12 @@ describe("the run card's results", () => {
     expect(container.textContent).toBe("");
   });
 
+  it("shows the private DM recovery instruction for held handover-only results", async () => {
+    const api = fakeApi(() => view({ results: [], basis: [], deliveryHeld: true }));
+    render(<RunResultsBlock api={api} state={stateWith()} runId="r1" onOpenDocument={() => undefined} />);
+    expect((await screen.findByRole("status")).textContent).toContain("개인 DM의 안내에 ‘결과 받기’");
+  });
+
   it("a criterion's 「열어 볼 것」 opens the project's document at that path (or says it is not there yet)", () => {
     const artifact = { id: "hx", workId: "w1", path: "/p/결과/보고서.hwpx", name: "보고서.hwpx", format: "hwpx", revision: 1 } as Artifact;
     const opened: string[] = [];

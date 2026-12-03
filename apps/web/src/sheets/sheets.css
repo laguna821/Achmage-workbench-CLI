@@ -35,3 +35,8 @@
 .sheet-template-text { width: 100%; font: 400 var(--text-xs)/18px var(--font-mono, monospace); resize: vertical; }
 .sheet-weekly select.pn-input { width: auto; flex: 0 0 auto; }
 .sheet-weekly .said-first-row { flex-wrap: wrap; }
+
+.sheet-answer { display: grid; gap: var(--space-xs); margin: var(--space-xs) 0 var(--space-sm); }
+.sheet-answer textarea { width: 100%; resize: vertical; }
+.sheet-answer label { display: grid; gap: var(--space-2xs); font: 400 var(--text-xs)/16px var(--font-ui); }
+.sheet-answer select { width: 100%; }

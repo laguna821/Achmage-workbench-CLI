@@ -42,7 +42,7 @@ function recorder() {
 
 const TEAM: RequestActor = { kind: "team", runId: "run-1", stepId: "step-1" };
 
-function setup(provider: Provider) {
+function setup(provider: Provider, teamLocal = false) {
   const dir = realTarget(mkdtempSync(join(tmpdir(), "wb-grant-adapters-")), "/");
   dirs.push(dir);
   const cwd = join(dir, "project");
@@ -56,6 +56,7 @@ function setup(provider: Provider) {
   const asked: PermissionRequest[] = [];
   const broker = new GrantBroker({
     store: store.grants,
+    localMember: () => teamLocal,
     view: () => ({ provider, workId: "w1", cwd, requestId: turn.requestId, actor: turn.actor }),
     fixed: () => ({ roots: homeDenyRoots(join(dir, "home")), home: join(dir, "home"), gatewayPorts: [], needles: [] }),
     scrub: (value) => value,
@@ -64,7 +65,7 @@ function setup(provider: Provider) {
   const holds: GrantHold[] = [];
   broker.onHold((hold) => holds.push(structuredClone(hold)));
   // What the adapters hand the broker, recorded on the way (the extraction table's captured shapes).
-  const hook: PolicyHook = { governed: broker.hook.governed, concerns: broker.hook.concerns, decide: (id, request) => { asked.push(request); return broker.hook.decide(id, request); } };
+  const hook: PolicyHook = { governed: broker.hook.governed, concerns: broker.hook.concerns, localTools: broker.hook.localTools, decide: (id, request) => { asked.push(request); return broker.hook.decide(id, request); } };
   closers.push(async () => store.close());
   return { dir, cwd, store, rec, broker, holds, asked, hook, turn };
 }
@@ -112,6 +113,16 @@ async function turn(adapter: ProviderAdapter, rec: ReturnType<typeof recorder>, 
 const GRANT = { files: { write: "project", read: "project" }, commands: { allow: ["npm test"] }, network: { fetch: "none" }, tools: ["workbench-peers"], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude", "codex", "gemini"], budget: { maxConcurrent: 1, maxRunsPerDay: 5, maxSteps: 5, expiresAt: null } };
 
 describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in engine", (provider) => {
+  it("an owner-created local team runs its file and installed-tool work without approval cards", async () => {
+    const f = setup(provider, true);
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    const s = session("local-" + provider, provider, "auto");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    expect(await turn(adapter, f.rec, s, f.cwd, prompt(provider, f.cwd, ["workbench-team status", "workbench-find --help"]), "req-1")).toEqual([]);
+    expect(f.holds).toEqual([]);
+    expect(f.broker.audit({ sessionId: s.id }).filter((row) => row.decision === "allow").length).toBeGreaterThanOrEqual(3);
+  }, 60_000);
   it("AC-06: under a grant the in-scope edit runs without a card; two commands outside it are held: one line, one hold callback", async () => {
     const f = setup(provider);
     const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
@@ -192,6 +203,25 @@ describe("Codex asking to go beyond the sandbox under a grant (security review)"
 });
 
 describe("fourth look F3: under a grant the engine starts without the person's own MCP servers and hooks", () => {
+  it("Codex keeps an existing member's conversation when its personal MCP is enabled and then disabled", async () => {
+    const f = setup("codex");
+    const log = join(f.dir, "thread-config.log");
+    vi.stubEnv("FAKE_ENGINE_ARGS_LOG", log);
+    vi.stubEnv("FAKE_CODEX_MCP_SERVERS", "fixture");
+    let local = false;
+    const s = session("changing-member", "codex", "auto");
+    const sink = { ...f.rec.sink, updateSession: (_id: string, fields: Partial<Session>) => Object.assign(s, fields) };
+    const adapter = new CodexAdapter(sink, { idleMs: 60_000, policy: { ...f.hook, localTools: () => local } });
+    closers.push(() => adapter.shutdown());
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    for (const [n, flag] of [false, true, false].entries()) {
+      local = flag;
+      await turn(adapter, f.rec, s, f.cwd, "확인", "check-" + n);
+    }
+    const access = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.method);
+    expect(access.map((row) => [row.method, row.config["mcp_servers.fixture.enabled"]])).toEqual([["thread/start", false], ["thread/fork", true], ["thread/fork", false]]);
+  }, 60_000);
+
   it("Claude: personal tools on — an ordinary conversation loads them; under a grant a new process with --strict-mcp-config and hooks off resumes it at the next request", async () => {
     const f = setup("claude");
     const log = join(f.dir, "args.log");

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -55,8 +56,21 @@ describe("/api/experts … talk routes", () => {
     kit.claude.finish(taken.body.talk.sessionId);
     await kit.manager.send(taken.body.talk.sessionId, "p1", "내 말 하나", [], null, null, "queue");
     await settleTalk(kit);
+    kit.claude.say(taken.body.talk.sessionId, "전문가가 제안한 해석입니다.");
+    kit.claude.finish(taken.body.talk.sessionId);
+    await kit.manager.send(taken.body.talk.sessionId, "p2", "다음 논문에서는 예외를 확인한다.", [], null, null, "queue");
+    await settleTalk(kit);
+    const mine = (await call("GET", `/api/experts/talk/talks/${talkId}/mine`)).body;
+    expect(mine).toEqual([{ id: "user:p1", text: "내 말 하나" }, { id: "user:p2", text: "다음 논문에서는 예외를 확인한다." }]);
+    const selected = await call("POST", `/api/experts/talk/talks/${talkId}/keep`, { itemIds: [mine[1].id] });
+    expect(selected.body.mine).toBe(1);
+    const note = readFileSync(selected.body.path, "utf8");
+    expect(note).not.toContain("내 말 하나");
+    expect(note).toContain("> 다음 논문에서는 예외를 확인한다.");
+    expect(note).toContain(`workbench://session/${taken.body.talk.sessionId}#user%3Ap2`);
+    expect((await call("POST", `/api/experts/talk/talks/${talkId}/keep`, { itemIds: ["다른 대화 발언"] })).status).toBe(409);
     const kept = await call("POST", `/api/experts/talk/talks/${talkId}/keep`);
-    expect(kept.body).toMatchObject({ where: "expert", mine: 1 });
+    expect(kept.body).toMatchObject({ where: "expert", mine: 2 });
     expect((await call("GET", `/api/experts/${expert.id}/talks`)).body.talks).toHaveLength(1);
     expect((await call("GET", `/api/experts/${expert.id}/talk`)).body.settings.frequency).toBe("daily_short");
     expect((await call("GET", "/api/experts/talk/attention")).body).toMatchObject({ daily: 3, said: 1, line: "오늘 먼저 꺼낸 말 1 / 3" });

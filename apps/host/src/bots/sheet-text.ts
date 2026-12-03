@@ -1,7 +1,7 @@
 import { inertQuote } from "./text-guard.ts";
 import {
-  NO_RECORD, WEEKLY_INNER_DEFAULT, WEEKLY_QUESTIONS_DEFAULT,
-  type SheetLine, type SheetSource,
+  NO_RECORD, WEEKLY_INNER_DEFAULT, WEEKLY_INNER_LEGACY, WEEKLY_QUESTIONS_DEFAULT,
+  type SheetLine, type SheetSource, type WeeklyFormat,
 } from "@workbench/contracts";
 
 // The words and the writing of the three pages made by rule (0.5.8 unit 55c). Pure: no records are read here.
@@ -33,7 +33,7 @@ export const unInert = (text: string) => text.replace(/\\([\\[\]<#%:/>+!-])/g, "
  * Markdown out — each line quoted with "> ", hidden characters written out (「⟦U+200B⟧」), `\ # [ ] ! \`` escaped, `< > &`
  * as entities, credentials scrubbed. Same contract as the integration branch's `text-guard.ts inertQuote(text, scrub)`
  * — since the merge this function calls it. The person's own typed lines never pass
- * here (they stay verbatim, as the talk unit's `quoteVerbatim` keeps them) — this page has none.
+ * here (they stay verbatim, as the talk unit's `quoteVerbatim` keeps them).
  */
 export function sheetInertQuote(text: string, scrub: (text: string) => string = (value) => value): string {
   // Merged (coordinator): the shared helper does the work — hidden characters first, then the secret scan, then the quoting
@@ -63,6 +63,7 @@ export function isoDay(at: number): string {
 /** The fixed sentence under every page's first line (what the page is and what it is not). */
 export const RULE_MADE = "> 이 글은 Workbench가 기록에서 규칙으로 만들었습니다. AI가 쓴 글이 아니고, 내가 확인했다는 뜻도 아닙니다. 줄마다 어느 기록에서 왔는지 Workbench 화면에서 볼 수 있습니다.";
 export const WEEKLY_RULE_MADE = "> 아래 네 질문의 칸은 Workbench가 이번 주 기록에서 규칙으로 채웠습니다. AI가 쓴 글이 아니고, 내가 확인했다는 뜻도 아닙니다.";
+export const WEEKLY_FACTS = "> Workbench가 업무일지와 프로젝트 기록에서 모았습니다.";
 export const WEEKLY_EMPTY_HEAD = "아래 칸은 비워 두었습니다 — 나만 씁니다.";
 
 /**
@@ -89,6 +90,8 @@ export class PageWriter {
     return this;
   }
 
+  get lineNumber(): number { return this.rows.length; }
+
   build(): { markdown: string; lines: SheetLine[] } {
     const lines: SheetLine[] = [];
     this.rows.forEach((row, index) => {
@@ -110,8 +113,12 @@ const plainHeading = (line: string) => line.replace(/^#+\s*/, "").replace(/\s+/g
  * number, the words are the person's); under 「## 내면 질문」 one to five lines `- …`. Anything else → the default, with a
  * plain line saying why (the page is still made).
  */
-export function parseTemplate(text: string): ParsedTemplate {
-  const fallback = (problem: string): ParsedTemplate => ({ questions: [...WEEKLY_QUESTIONS_DEFAULT], inner: [...WEEKLY_INNER_DEFAULT], problem });
+export function parseTemplate(text: string, format: WeeklyFormat = /^## 네\s*질문\s*$/m.test(text) ? "legacy" : "dikm"): ParsedTemplate {
+  const legacy = format === "legacy";
+  const factsTitle = legacy ? "네 질문" : "이번 주 업무 기록";
+  const reflectionTitle = legacy ? "내면 질문" : "나의 돌아보기";
+  const defaults = legacy ? WEEKLY_INNER_LEGACY : WEEKLY_INNER_DEFAULT;
+  const fallback = (problem: string): ParsedTemplate => ({ questions: [...WEEKLY_QUESTIONS_DEFAULT], inner: [...defaults], problem });
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
   let section: "none" | "four" | "inner" = "none";
   const four = new Map<number, string>();
@@ -121,7 +128,9 @@ export function parseTemplate(text: string): ParsedTemplate {
     const line = raw.trim();
     if (/^##\s/.test(line)) {
       const head = plainHeading(line);
-      section = /네\s*질문/.test(head) ? "four" : /내면\s*질문/.test(head) ? "inner" : "none";
+      const facts = legacy ? /네\s*질문/.test(head) : head === factsTitle;
+      const reflections = legacy ? /내면\s*질문/.test(head) : head === reflectionTitle;
+      section = facts ? "four" : reflections ? "inner" : "none";
       if (section === "inner") sawInner = true;
       continue;
     }
@@ -130,24 +139,25 @@ export function parseTemplate(text: string): ParsedTemplate {
       if (!found) continue;
       const number = Number(found[1]);
       const words = found[2]!.replace(/\s+/g, " ").trim();
-      if (number > 4) return fallback(`양식의 「네 질문」에 ${number}번 줄이 있습니다 — 1번부터 4번까지 네 줄이어야 합니다.`);
-      if (four.has(number)) return fallback(`양식의 「네 질문」에 ${number}번 줄이 두 번 있습니다.`);
-      if (!words) return fallback(`양식의 「네 질문」 ${number}번 줄이 비어 있습니다.`);
-      if (words.length > 200) return fallback(`양식의 「네 질문」 ${number}번 줄이 200자를 넘습니다.`);
+      if (number > 4) return fallback(`양식의 「${factsTitle}」에 ${number}번 줄이 있습니다 — 1번부터 4번까지 네 줄이어야 합니다.`);
+      if (four.has(number)) return fallback(`양식의 「${factsTitle}」에 ${number}번 줄이 두 번 있습니다.`);
+      if (!words) return fallback(`양식의 「${factsTitle}」 ${number}번 줄이 비어 있습니다.`);
+      if (words.length > 200) return fallback(`양식의 「${factsTitle}」 ${number}번 줄이 200자를 넘습니다.`);
       four.set(number, words);
     } else if (section === "inner") {
       const found = /^[-*]\s+(.*)$/.exec(line);
       if (!found) continue;
       const words = found[1]!.replace(/\s+/g, " ").trim();
       if (!words) continue;
-      if (words.length > 200) return fallback("양식의 「내면 질문」 한 줄이 200자를 넘습니다.");
+      if (words.length > 200) return fallback(`양식의 「${reflectionTitle}」 한 줄이 200자를 넘습니다.`);
       inner.push(words);
     }
   }
-  if (four.size === 0) return fallback("양식에서 「## 네 질문」 아래 1. – 4. 줄을 찾지 못했습니다.");
-  for (let number = 1; number <= 4; number += 1) if (!four.has(number)) return fallback(`양식의 「네 질문」에 ${number}번 줄이 없습니다.`);
+  if (four.size === 0) return fallback(`양식에서 「## ${factsTitle}」 아래 1. – 4. 줄을 찾지 못했습니다.`);
+  for (let number = 1; number <= 4; number += 1) if (!four.has(number)) return fallback(`양식의 「${factsTitle}」에 ${number}번 줄이 없습니다.`);
+  if (!legacy && inner.length !== 4) return fallback("「나의 돌아보기」에 네 질문을 한 줄씩 적어 주세요.");
   if (inner.length > 5) return fallback("양식의 「내면 질문」은 다섯 줄까지입니다.");
-  return { questions: [1, 2, 3, 4].map((number) => four.get(number)!), inner: sawInner && inner.length ? inner : [...WEEKLY_INNER_DEFAULT], problem: null };
+  return { questions: [1, 2, 3, 4].map((number) => four.get(number)!), inner: sawInner && inner.length ? inner : [...defaults], problem: null };
 }
 
 /** The plain line a broken template leaves on the page. */

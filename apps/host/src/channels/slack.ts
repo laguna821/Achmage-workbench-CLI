@@ -65,7 +65,7 @@ export const SLACK_SCOPES = ["chat:write", "im:history", "files:read", "files:wr
  * groups:write — conversations.create (is_private); groups:write.invites — conversations.invite; groups:history +
  * the message.groups event — what the person writes in that channel; pins:write — pins.add.
  */
-export const SLACK_OPTIONAL_SCOPES = ["groups:write", "groups:write.invites", "groups:history", "pins:write"] as const;
+export const SLACK_OPTIONAL_SCOPES = ["groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"] as const;
 /** The optional scopes a project channel needs together. */
 export const SLACK_CHANNEL_SCOPES = ["groups:write", "groups:write.invites", "groups:history"] as const;
 
@@ -663,7 +663,7 @@ export class SlackAdapter implements ChannelAdapter {
     // 0.5.8 51c: a reply in a thread names its parent; a shared (forwarded) message is marked.
     const thread = typeof message.thread_ts === "string" && /^\d+\.\d+$/.test(message.thread_ts) && message.thread_ts !== ts ? message.thread_ts : null;
     const forwarded = ((message.attachments as Json[] | undefined) ?? []).some((attachment) => attachment.is_share === true || attachment.is_msg_unfurl === true);
-    return { type: "message", eventId: `m:${channel}:${ts}`, chat: { kind: "slack", botId: this.botId, chatId: channel, chatType: chatTypeOf(channel, channelType) }, from, text, files, at: Math.round(Number(ts) * 1000),
+    return { type: "message", eventId: `m:${channel}:${ts}`, messageId: ts, chat: { kind: "slack", botId: this.botId, chatId: channel, chatType: chatTypeOf(channel, channelType) }, from, text, files, at: Math.round(Number(ts) * 1000),
       ...(thread ? { thread } : {}), ...(forwarded ? { forwarded: true } : {}) };
   }
 
@@ -934,6 +934,7 @@ export class SlackAdapter implements ChannelAdapter {
         const last = index === parts.length - 1;
         stillWanted();
         try {
+          if (out.privateRecipient) { await this.requirePrivate(chat.chatId, out.privateRecipient); stillWanted(); }
           const sent = await this.deliver("chat.postMessage", { channel: chat.chatId, text: out.plain ? plainFallback(part) : part, blocks: this.blocks(part, last ? out.buttons : [], out.plain), unfurl_links: false, unfurl_media: false,
             ...(out.thread ? { thread_ts: out.thread, ...(out.broadcast && index === 0 ? { reply_broadcast: true } : {}) } : {}) });
           messageId = String(sent.ts);
@@ -949,7 +950,7 @@ export class SlackAdapter implements ChannelAdapter {
       for (const [index, file] of (out.files ?? []).entries()) {
         try {
           stillWanted();
-          messageId = await this.upload(chat, file, out.thread);
+          messageId = await this.upload(chat, file, out.thread, out.privateRecipient, stillWanted);
         } catch (error) {
           if (!messageId) throw error;
           const withdrawn = error instanceof ChannelSendError && error.code === "withdrawn";
@@ -970,7 +971,9 @@ export class SlackAdapter implements ChannelAdapter {
    * (no token: the address is for this file only), then share it to the conversation
    * (files.completeUploadExternal). Until the last step nothing shows in the conversation.
    */
-  private async upload(chat: ChatRef, file: NonNullable<Out["files"]>[number], thread?: string): Promise<string> {
+  private async upload(chat: ChatRef, file: NonNullable<Out["files"]>[number], thread: string | undefined, recipient: string | undefined, stillWanted: () => void): Promise<string> {
+    if (recipient) await this.requirePrivate(chat.chatId, recipient);
+    stillWanted();
     const bytes = readFileSync(file.path);
     if (bytes.length > this.limits.uploadBytes) throw new ChannelSendError("no", "too_large", "files.getUploadURLExternal: the file is larger than this PC sends");
     const target = await this.deliver("files.getUploadURLExternal", { filename: file.name, length: bytes.length });
@@ -983,10 +986,22 @@ export class SlackAdapter implements ChannelAdapter {
       // Not shared yet: nothing of it is in the conversation.
       throw new ChannelSendError("no", "upload_failed", "upload: the bytes did not arrive");
     }
+    if (recipient) await this.requirePrivate(chat.chatId, recipient);
+    stillWanted();
     await this.deliver("files.completeUploadExternal", {
       files: [{ id, title: file.name }], channel_id: chat.chatId, ...(thread ? { thread_ts: thread } : {}),
       ...(file.caption ? { initial_comment: escapeSlack(cutAt(file.caption, this.limits.caption - 200)) } : {}),
     });
+    if (file.messageReceipt) {
+      // The upload already succeeded. Slack may expose the shared message's timestamp a little later.
+      const info = await this.api("files.info", { file: id }, AbortSignal.timeout(3000)).catch(() => null);
+      const shared = info?.file as { id?: string; shares?: Record<string, Record<string, { ts?: string; thread_ts?: string }[]>> } | undefined;
+      if (shared?.id === id) {
+        const inPlace = Object.values(shared.shares ?? {}).flatMap(scope => scope?.[chat.chatId] ?? [])
+          .filter(s => typeof s?.ts === "string" && s.thread_ts === thread && /^\d+\.\d+$/.test(s.ts));
+        if (inPlace.length === 1 && inPlace[0]!.ts) return inPlace[0]!.ts;
+      }
+    }
     return `file:${id}`;
   }
 
@@ -1059,6 +1074,24 @@ export class SlackAdapter implements ChannelAdapter {
       this.options.log.note("channel_refused", error);
       return null;
     }
+  }
+
+  async privateChannelFor(channelId: string, userId: string): Promise<boolean> {
+    if (!this.options.botUserId || !userId || userId === this.options.botUserId) return false;
+    try {
+      const info = (await this.api("conversations.info", { channel: channelId }, AbortSignal.timeout(5000))).channel as Json | undefined;
+      if (!info || info.id !== channelId || info.is_private !== true || info.is_member !== true || info.is_shared !== false ||
+        info.is_archived === true || info.is_ext_shared === true || info.is_pending_ext_shared === true || info.is_org_shared === true ||
+        info.is_im === true || info.is_mpim === true || (Array.isArray(info.pending_shared) && info.pending_shared.length)) return false;
+      const page = await this.api("conversations.members", { channel: channelId, limit: 3 }, AbortSignal.timeout(5000));
+      const cursor = (page.response_metadata as Json | undefined)?.next_cursor;
+      return !page.has_more && (cursor === "" || cursor === undefined) && Array.isArray(page.members) && page.members.length === 2 &&
+        page.members.includes(userId) && page.members.includes(this.options.botUserId);
+    } catch { return false; }
+  }
+
+  private async requirePrivate(channelId: string, userId: string) {
+    if (!await this.privateChannelFor(channelId, userId)) throw new ChannelSendError("no", "private_audience", "프로젝트 채널의 개인 수신 범위를 확인할 수 없습니다.");
   }
 
   async invite(channelId: string, userId: string): Promise<boolean> {

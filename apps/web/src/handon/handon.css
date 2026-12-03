@@ -1,0 +1,48 @@
+/* 0.5.8 55b — 쓰는 사람의 보기, 건네기, 막힌 자리. Existing tokens only (styles/tokens.css); the result marks are results.css's. */
+
+.handon-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); padding: var(--space-3xs) 0; color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); }
+.handon-bar-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.handon-user { display: flex; flex-direction: column; gap: var(--space-xs); }
+.handon-request { display: flex; flex-direction: column; gap: var(--space-2xs); padding: var(--space-sm); }
+.handon-request-label { color: var(--text); font: 600 var(--text-sm)/20px var(--font-ui); }
+.handon-request-row { display: flex; gap: var(--space-xs); align-items: center; }
+.handon-request-input { flex: 1 1 auto; min-width: 0; }
+.handon-progress { margin: 0; color: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); }
+.handon-foot { display: flex; flex-wrap: wrap; gap: var(--space-sm); padding-top: var(--space-2xs); border-top: 1px solid var(--line); }
+
+.handon-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2xs); }
+.handon-results li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); font: 400 var(--text-sm)/20px var(--font-ui); }
+.handon-result-name { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.handon-facts { display: inline-flex; flex-wrap: wrap; gap: var(--space-xs); color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.handon-fact { display: inline-flex; align-items: center; gap: 4px; }
+.handon-fact[data-fact-state="yes"] { color: var(--text-soft); }
+
+.handon-sheet { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 64px); display: flex; flex-direction: column; gap: var(--space-xs); }
+.handon-title { margin: 0; font: 600 var(--text-md, 15px)/22px var(--font-ui); color: var(--text); }
+.handon-lead { margin: 0; color: var(--text-soft); font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.handon-scroll { overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-xs); padding-right: var(--space-3xs); }
+.handon-h { margin: var(--space-xs) 0 0; color: var(--text); font: 600 var(--text-sm)/20px var(--font-ui); }
+.handon-parts, .handon-list, .handon-needs, .handon-gaps { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 2px; font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.handon-parts { list-style: none; padding-left: 0; }
+.handon-parts li { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr) max-content; gap: var(--space-sm); }
+.handon-part-name { color: var(--text); font-family: var(--font-mono, monospace); font-size: var(--text-xs); }
+.handon-size { color: var(--muted); font-variant-numeric: tabular-nums; }
+.handon-needs { list-style: none; padding-left: 0; }
+.handon-needs li { display: flex; gap: var(--space-xs); }
+.handon-need-mark { width: 1em; flex: none; text-align: center; color: var(--muted); }
+.handon-needs li[data-ok="no"] .handon-need-mark { color: var(--color-attention-text); }
+.handon-block { padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line-strong); border-radius: var(--radius-well); color: var(--color-attention-text); font: 400 var(--text-sm)/20px var(--font-ui); }
+.handon-block ul { margin: var(--space-3xs) 0; padding-left: 1.2em; }
+.handon-role { border: 1px solid var(--line); border-radius: var(--radius-well); padding: var(--space-xs) var(--space-sm); }
+.handon-role-head { color: var(--text); font: 600 var(--text-sm)/20px var(--font-ui); }
+.handon-md { margin: var(--space-3xs) 0 0; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; color: var(--text-soft); font: 400 var(--text-xs)/18px var(--font-mono, monospace); max-height: 40vh; overflow: auto; }
+.handon-details summary { cursor: pointer; color: var(--text-soft); font: 400 var(--text-sm)/20px var(--font-ui); }
+.handon-file { font: 400 var(--text-sm)/20px var(--font-ui); }
+.handon-keys { display: flex; justify-content: flex-end; gap: var(--space-xs); padding-top: var(--space-2xs); }
+.handon-receive { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3xs); padding-top: var(--space-2xs); }
+
+.handon-gaps { list-style: none; padding-left: 0; gap: var(--space-2xs); }
+.handon-gaps li { display: flex; flex-direction: column; gap: 1px; padding: var(--space-3xs) 0; border-bottom: 1px dashed var(--line); }
+.handon-gap-words { color: var(--text); }
+.handon-candidate { color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }

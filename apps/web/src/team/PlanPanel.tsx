@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AmendPreview, EvidenceRef, ProposalApproval, ProposalQuestion, ProposalRole, Session } from "@workbench/contracts";
+import type { AmendPreview, EvidenceRef, ProposalApproval, ProposalRole, Session } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { readyRowState, ROW_STATES } from "../row-state.ts";
@@ -9,8 +9,11 @@ import { StateWord } from "../components/StateMark.tsx";
 import { SectionLabel } from "../components/ui/SectionLabel.tsx";
 import { codeOf, errorLine, teamApi } from "./team-api.ts";
 import { amendApi } from "../amend/amend-api.ts";
+import { ResultReview } from "../amend/ResultReview.tsx";
 import { AmendPreviewBlock } from "../amend/AmendPreview.tsx";
-import { botsVersion, useProposal } from "./use-team.ts";
+import { PlanQuestions } from "./PlanQuestions.tsx";
+import { TeamControls, LOCAL_TEAM_ACCESS } from "./TeamControls.tsx";
+import { botsVersion, useProposal, useWorkTeam } from "./use-team.ts";
 import { BASIS_ICON, BASIS_WORD, clock, evidenceLabel, grantLines, outsideWarning } from "./team-words.ts";
 import { ProvisionProgress } from "./ProvisionProgress.tsx";
 import { EXPERT_PLAN_TITLE, ExpertPlanSections, expertNeedsGrant } from "../experts/ExpertPlan.tsx";
@@ -79,6 +82,10 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
   const [approval, setApproval] = useState<ProposalApproval | null>(null);
   const revision = view?.proposal.revisions.at(-1) ?? null;
   const number = view?.proposal.revisions.length ?? 0;
+  const [useLocal, setUseLocal] = useState(true);
+  const target = revision && (revision.kind === "team_in_project" || revision.kind === "join_existing") ? revision.targetWorkId ?? view?.proposal.workId ?? null : null;
+  const managing = useWorkTeam(api, api.isRemote ? null : target, version);
+  const existing = managing.data?.team;
   // 0.5.8 51b: the approval goes through the plan's card (「작전지도 승인」, the same card 지금 and the messenger show) when
   // it is listed for THIS revision: with open 정할 것 it is ONE press 「그대로 승인(정할 것 N개는 추천대로)」 (0.5.7: 승인,
   // then 그대로 진행). The card's decision is the same hash-bound approval; without the card the 0.5.7 path stays.
@@ -156,11 +163,12 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
     ).finally(() => setBusy(false));
   };
 
+  const ownerTeam = Boolean(!command.phone && proposal.creatorSessionId && !forExpert && !reentry && !noTeam);
   const approve = (proceed: boolean) => {
     if (!revision) return;
     const hash = revision.hash;
     setBusy(true); setLine(null);
-    void teamApi(api).approve(proposal.id, hash, proceed).then(
+    void teamApi(api).approve(proposal.id, hash, proceed, ownerTeam && useLocal).then(
       (answer) => { setApproval(answer); setAsk(null); if (answer.provisionProblem) setLine(answer.provisionProblem); reload(); },
       (reason) => {
         const code = codeOf(reason);
@@ -189,7 +197,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
     void cardsApi(api).list().then((list) => {
       const fresh = list.cards.find((entry) => (entry.kind === "plan_approval" || entry.kind === "amend_approval") && entry.subject.proposalId === proposalId && entry.basis.documents[0]?.revision === number) ?? null;
       if (!fresh) throw new ApiRequestError(409, { code: "proposal_changed", message: "제안이 바뀌었습니다. 새 판을 읽은 뒤 다시 눌러 주세요." });
-      return cardsApi(api).decide(fresh.id, { choiceId: approveChoice.id, revision: fresh.revision });
+      return cardsApi(api).decide(fresh.id, { choiceId: approveChoice.id, revision: fresh.revision, ...(ownerTeam && useLocal ? { localAccess: true } : {}) });
     }).then(
       (decision) => { recordDecision(decision); setAsk(null); if (!/승인했습니다\. 만드는 중입니다\./.test(decision.line)) setLine(decision.line.replace(/^PC에서 승인했습니다\. /, "")); reload(); reloadCards(); reloadPreview(); },
       (reason) => {
@@ -303,7 +311,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
             {unanswered.length || answered.length ? (
               <div className="team-plan-block">
                 <SectionLabel count={unanswered.length || undefined}>정할 것</SectionLabel>
-                {unanswered.map((question) => <QuestionForm key={`${question.id}:${revision.hash}`} api={api} proposalId={proposal.id} hash={revision.hash} question={question} disabled={approved || command.phone} onDone={reload} onLine={setLine} />)}
+                <PlanQuestions key={proposal.id} api={api} proposalId={proposal.id} hash={revision.hash} questions={unanswered} disabled={approved || command.phone} onDone={reload} />
                 {command.phone && unanswered.length ? <p className="team-quiet-line" data-plan-phone-questions="">정할 것에 따로 답하는 것은 PC에서 합니다. 휴대폰에서 승인하면 추천대로 둡니다.</p> : null}
                 {answered.length ? (
                   <ul className="team-plan-list plain team-answered">
@@ -315,8 +323,15 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
           </>
         )}
         {reentry && amendPreview && !approved ? <AmendPreviewBlock preview={amendPreview} /> : null}
+        {reentry && amendPreview ? <ResultReview preview={amendPreview} api={api} canWrite={!command.phone} update={setPreview} open={onOpenDocument} /> : null}
         {made && approved ? <ProvisionProgress api={api} provisionId={made} version={version} first={approval?.provision ?? null} kind={forExpert ? "expert" : "team"} /> : null}
       </div>
+      {!command.phone && existing && !reentry && !noTeam && !forExpert && (
+        <div className="team-plan-foot" aria-label="현재 팀 관리">
+          <span className="team-plan-note">{existing.proposalId === proposal.id ? "이 작전지도로 꾸린 팀입니다." : "이 프로젝트에는 활동 중인 팀이 있습니다. 기존 팀의 권한을 바꾸거나 해산한 뒤 이 판으로 새 팀을 만들 수 있습니다."}</span>
+          <TeamControls key={existing.id} api={api} team={existing} onChange={() => { managing.reload(); reload(); reloadCards(); }} />
+        </div>
+      )}
       {command.phone && revision && !approved && CLOSED_LINE[proposal.state] === undefined && (!approveChoice || noTeam || reentry || !command.may("choice", "approve")) ? (
         <footer className="team-plan-foot" data-plan-phone="">
           <span className="team-plan-note">{line ?? (!command.may("choice", card?.choices[0]?.id ?? "approve") ? command.why : card ? "휴대폰에서는 이 판을 지금의 「작전지도 승인」 카드에서 정합니다." : "이 판은 PC에서 승인합니다.")}</span>
@@ -337,6 +352,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
         </footer>
       ) : revision && !approved && CLOSED_LINE[proposal.state] === undefined ? (
         <footer className="team-plan-foot">
+          {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} onChange={(event) => setUseLocal(event.target.checked)} /> 팀원 전체 접근 · 내 PC의 파일과 설치 도구 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
           {approveChoice ? (
             <span className="team-plan-note" data-plan-effect="">{line ?? `고르면: ${approveChoice.effect} 고칠 곳은 대화에서 말하면 새 판이 됩니다.`}</span>
           ) : ask !== null ? (
@@ -346,11 +362,11 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
           )}
           {!approveChoice && ask !== null ? <button type="button" className="button" disabled={busy} onClick={() => approve(true)}>그대로 진행</button> : null}
           {approveChoice ? (
-            <button type="button" className="button primary" data-hash={revision.hash} data-plan-card="" disabled={busy} aria-busy={busy || undefined} onClick={approveByCard}>
+            <button type="button" className="button primary" data-hash={revision.hash} data-plan-card="" disabled={busy || Boolean(existing && ownerTeam)} aria-busy={busy || undefined} onClick={approveByCard}>
               {busy ? "보내는 중…" : unanswered.length ? approveChoice.label : forExpert ? `이 판(${number}판)으로 ${revision.expert?.expertId ? "임무 더하기" : "전문가 만들기"}` : `이 판(${number}판)으로 팀 만들기`}
             </button>
           ) : (
-          <button type="button" className="button primary" data-hash={revision.hash} disabled={busy} aria-busy={busy || undefined}
+          <button type="button" className="button primary" data-hash={revision.hash} disabled={busy || Boolean(existing && ownerTeam)} aria-busy={busy || undefined}
             onClick={() => (unanswered.length && ask === null ? setAsk(unanswered.length) : approve(false))}>
             {busy ? "보내는 중…" : forExpert ? `이 판(${number}판)으로 ${revision.expert?.expertId ? "임무 더하기" : "전문가 만들기"}` : `이 판(${number}판)으로 팀 만들기`}
           </button>
@@ -366,51 +382,5 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
         <footer className="team-plan-foot" data-plan-reentry="approved" data-amend-state={amendPreview?.state ?? ""}><span className="team-plan-note">{REENTRY_STATE_LINE[amendPreview?.state ?? "approved"] ?? REENTRY_STATE_LINE.approved}</span></footer>
       ) : null}
     </section>
-  );
-}
-
-/** One open question answered from the plan's side (it becomes a new revision; the creator is told in its conversation). */
-function QuestionForm({ api, proposalId, hash, question, disabled, onDone, onLine }: {
-  api: Api; proposalId: string; hash: string; question: ProposalQuestion; disabled: boolean; onDone: () => void; onLine: (line: string | null) => void;
-}) {
-  const [picked, setPicked] = useState(question.recommended && question.choices?.includes(question.recommended) ? question.recommended : "");
-  const [own, setOwn] = useState<string | null>(question.choices?.length ? null : "");
-  const [busy, setBusy] = useState(false);
-  const answer = (own ?? picked).trim();
-  const send = (given = answer) => {
-    if (!given) return;
-    setBusy(true); onLine(null);
-    void teamApi(api).answerQuestion(proposalId, question.id, given, hash).then(
-      () => onDone(),
-      (reason) => { onLine(codeOf(reason) === "proposal_changed" ? "제안이 바뀌었습니다. 새 판을 읽은 뒤 다시 답해 주세요." : errorLine(reason)); onDone(); },
-    ).finally(() => setBusy(false));
-  };
-  return (
-    <form className="team-question" aria-label={question.text} onSubmit={(event) => { event.preventDefault(); send(); }}>
-      <p className="team-question-text">{question.text}</p>
-      {question.earlierAnswer ? (
-        <p className="team-question-earlier" data-earlier-answer="">
-          <span>전에 이렇게 답하셨습니다: <strong>{question.earlierAnswer}</strong></span>
-          <button type="button" className="button small" disabled={disabled || busy} onClick={() => send(question.earlierAnswer)} title="같은 답을 이 질문의 답으로 보냅니다">이 답 그대로</button>
-        </p>
-      ) : null}
-      {question.choices?.length && own === null ? (
-        <div className="team-choices" role="radiogroup" aria-label={question.text}>
-          {question.choices.map((choice) => (
-            <label key={choice} className={`team-choice${picked === choice ? " picked" : ""}`}>
-              <input type="radio" name={`q-${question.id}`} checked={picked === choice} onChange={() => setPicked(choice)} disabled={disabled || busy} />
-              <span>{choice}</span>
-              {choice === question.recommended ? <span className="team-badge">권장</span> : null}
-            </label>
-          ))}
-        </div>
-      ) : (
-        <textarea className="team-answer-field" rows={2} value={own ?? ""} placeholder={question.recommended ? `권장: ${question.recommended}` : "답을 적어 주세요"} aria-label={`${question.text} 답`} onChange={(event) => setOwn(event.target.value)} disabled={disabled || busy} />
-      )}
-      <div className="team-question-keys">
-        {question.choices?.length ? <button type="button" className="text-button small" onClick={() => setOwn(own === null ? "" : null)}>{own === null ? "직접 쓰기" : "보기에서 고르기"}</button> : <span />}
-        <button type="submit" className="button small" disabled={disabled || busy || !answer} aria-busy={busy || undefined}>{busy ? "보내는 중…" : "이렇게 답하기"}</button>
-      </div>
-    </form>
   );
 }

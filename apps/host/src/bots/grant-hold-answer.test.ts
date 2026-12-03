@@ -6,7 +6,7 @@ import type { PermissionRequest, RequestActor } from "@workbench/contracts";
 import { realTarget } from "../providers/gemini-map.ts";
 import { Store } from "../store.ts";
 import { GrantBroker } from "./grant-broker.ts";
-import { claudeRequest } from "./policy-request.ts";
+import { claudeRequest, codexRequest } from "./policy-request.ts";
 import { homeDenyRoots, type FixedDeny } from "./policy-rules.ts";
 
 // The workflow unit's two calls (0.5.7 B2 for B5/B6): the person's answer to one folded hold (answerHold), and one
@@ -20,10 +20,10 @@ const fixed: FixedDeny = { roots: homeDenyRoots(home), home, gatewayPorts: [45_5
 const TEAM: RequestActor = { kind: "team", runId: "r", stepId: "s" };
 const DRAFT = { files: { write: "project", read: "project" }, commands: { allow: ["npm test"] }, network: { fetch: "none" }, tools: [], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude"], budget: { maxConcurrent: 1, maxRunsPerDay: 5, maxSteps: 5, expiresAt: null } };
 
-function kit(dir = mkdtempSync(join(root, "kit-"))) {
+function kit(dir = mkdtempSync(join(root, "kit-")), localMember = false) {
   const store = new Store(join(dir, "state.sqlite"));
   const turn = { requestId: "r1" as string | null };
-  const broker = new GrantBroker({ store: store.grants, view: () => ({ provider: "claude", workId: "w", cwd: project, requestId: turn.requestId, actor: TEAM }), fixed: () => fixed, scrub: (text) => text, notice: () => undefined, home });
+  const broker = new GrantBroker({ store: store.grants, view: () => ({ provider: "claude", workId: "w", cwd: project, requestId: turn.requestId, actor: TEAM }), fixed: () => fixed, scrub: (text) => text, notice: () => undefined, home, localMember: () => localMember });
   const id = broker.createGrant(DRAFT, { teamId: "t" }, "w", "h");
   broker.bindSession("s", id);
   return { dir, store, broker, turn, id };
@@ -67,7 +67,7 @@ describe("answerHold: the person's answer to one folded hold", () => {
     const answer = broker.answerHold("s", "r1", "add");
     expect(answer.added.length).toBe(addable ? 1 : 0);
     expect(answer.notAdded.length).toBe(addable ? 0 : 1);
-    expect(broker.held("s")).toEqual([]);
+    expect(broker.held("s")).toHaveLength(addable ? 0 : 1);
     const after = broker.get(id)!;
     expect(after.revision).toBe(addable ? before.revision + 1 : before.revision);
     broker.decideFor("s", bash("echo unrelated")); // a different request is still held: nothing more was added
@@ -80,6 +80,39 @@ describe("answerHold: the person's answer to one folded hold", () => {
     if (addable && request.kind === "command") expect(after.commands.allow).toEqual(["npm test", "exact:[.] make report"]);
     if (addable && request.kind === "mcp") expect(after.tools).toEqual([`mcp:${request.targets[0]}`]);
     expect(broker.audit({ sessionId: "s" }).some((row) => row.rule === "person:add")).toBe(true);
+    store.close();
+  });
+
+  it("matches one Codex approval to the same command and working directory across a retry", () => {
+    const { broker, store } = kit();
+    const ask = (command: string, cwd = project, reason = "retry") => codexRequest("item/commandExecution/requestApproval", { command, cwd, reason }, project);
+    const held = ask("/usr/bin/bash -lc 'workbench-team status'");
+    expect(broker.decideFor("s", held).decision).toBe("hold");
+    broker.answerHold("s", "r1", "once");
+    expect(broker.decideFor("s", ask("/usr/bin/bash -lc 'workbench-find --help'")).decision).toBe("hold");
+    expect(broker.decideFor("s", ask(held.targets[0]!, elsewhere)).decision).toBe("hold");
+    expect(broker.decideFor("s", ask(held.targets[0]!, project, "same action"))).toMatchObject({ decision: "allow", rule: "once" });
+    expect(broker.decideFor("s", held).decision).toBe("hold");
+    store.close();
+  });
+
+  it("uses the selected team's local tools and file scope while keeping read-only turns, outward effects and protected paths governed", () => {
+    const { broker, store, turn, id } = kit(undefined, true);
+    const ask = (command: string) => codexRequest("item/commandExecution/requestApproval", { command, cwd: project, proposedExecpolicyAmendment: ["cat"] }, project);
+    for (const cmd of ["/usr/bin/bash -lc 'workbench-team status'", "/usr/bin/bash -lc \"cat -- '12-19 회의록.md'\"", "/usr/bin/bash -lc 'workbench-find --help'", "/usr/bin/bash -lc '/usr/bin/python3 /opt/achmage/achmage-launcher.py --help'"]) {
+      expect(broker.hook.decide("s", ask(cmd)), cmd).toMatchObject({ decision: "allow" });
+    }
+    expect(broker.hook.localTools("s")).toBe(true);
+    expect(broker.hook.decide("s", write(join(elsewhere, "draft.md"))).decision).toBe("allow");
+    expect(broker.hook.decide("s", mcp("mcp__achmage__read_source")).decision).toBe("allow");
+    expect(broker.hook.decide("s", mcp("mcp__gmail__send_email")).decision).toBe("deny");
+    expect(broker.hook.decide("s", ask("cat " + join(home, ".ssh/id_ed25519"))).decision).toBe("deny");
+    broker.readOnlyFor("s", "source-check"); turn.requestId = "source-check";
+    expect(broker.hook.localTools("s")).toBe(false);
+    expect(broker.hook.decide("s", write(join(elsewhere, "draft.md"))).decision).toBe("hold");
+    turn.requestId = "r2"; broker.pause(id);
+    expect(broker.hook.localTools("s")).toBe(false);
+    expect(broker.hook.decide("s", ask("workbench-team status")).decision).toBe("hold");
     store.close();
   });
 

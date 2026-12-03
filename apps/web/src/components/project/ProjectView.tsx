@@ -1,3 +1,5 @@
+import { projectSourcePins, type ProjectSourcePin } from "@workbench/contracts";
+import { ProjectSources } from "./ProjectSources.tsx";
 import { withParticle } from "@workbench/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ItemIcon } from "../ItemIcon.tsx";
@@ -18,6 +20,7 @@ import { Icon, type IconName } from "../Icon.tsx";
 import { docPictureComponents } from "../ImageGen.tsx";
 import { SectionLabel, useSectionCollapsed } from "../ui/SectionLabel.tsx";
 import { ProjectTeam } from "../../team/ProjectTeam.tsx";
+import { TeamViews } from "../../handon/Views.tsx";
 import { WorkLedgerTable } from "../../ledger/Ledger.tsx";
 import { WorkSheetKeys } from "../../sheets/Sheets.tsx";
 import { teamApi } from "../../team/team-api.ts";
@@ -438,10 +441,14 @@ function ProjectNotePage({
     properties.close(key);
   };
 
+  const [openSource, setOpenSource] = useState<ProjectSourcePin | null>(null);
+  useEffect(() => setOpenSource(null), [workId]);
   // A decision's "원문" link (`workbench://session/<id>#<item>`) opens that conversation at that reply.
   const sourceLink = useMemo<Components["a"]>(
     () =>
       function SourceLink({ href, children }) {
+        const pin = href ? projectSourcePins(`[](${href})`)[0] : null;
+        if (pin) return <a href="#pn-source-reader" className="project-source" onClick={() => setOpenSource(pin)}>{children}</a>;
         const match = /^workbench:\/\/session\/([^#]+)(?:#(.+))?$/.exec(href ?? "");
         if (!match) return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
         return (
@@ -508,6 +515,7 @@ function ProjectNotePage({
         { kind: "item" as const, label: "노트 고치기", icon: "edit" as const, hint: "E", onSelect: () => body.current?.start() },
         { kind: "item" as const, label: "원문 전체", icon: "text" as const, onSelect: () => body.current?.source() },
       ]),
+      ...(!note.problem && !api.isRemote ? [{ kind: "item" as const, label: "산출물·대화·일지 목차를 노트에 기록", icon: "list" as const, onSelect: () => run(seenRevision, (baseRevision) => api.request<ProjectWrite>("POST", `/api/projects/${encodeURIComponent(workId)}/record-index`, { baseRevision })) }] : []),
       // 0.5.7 AC-10: the note's 업무일지 section written again from the record (a person deleted or broke it).
       ...(journaled && !note.problem ? [{ kind: "item" as const, label: "일지 다시 쓰기", icon: "refresh" as const, onSelect: () => void teamApi(api).rebuildJournal(workId).then((answer) => onToast({ kind: "info", text: `업무일지를 기록에서 다시 썼습니다(${answer.entries}개).` }), onError) }] : []),
       ...(note.artifactId ? [{ kind: "item" as const, label: "노트를 문서로 열기 (판과 비교)", icon: "page" as const, onSelect: () => onOpenDocument(note.artifactId!, null) }] : []),
@@ -644,7 +652,10 @@ function ProjectNotePage({
             {figure("activity", "마지막 활동", facts.lastActivity ? ago(facts.lastActivity) || "방금" : "없음")}
           </div>
           {/* 0.5.7: the project team tile, the run card, the 허락 범위. */}
-          <ProjectTeam api={api} state={state} workId={workId} onOpenSession={onOpenSession} onOpenDocument={(artifactId) => onOpenDocument(artifactId, null)} onOpenWork={onOpenProject} />
+          {/* 0.5.8 55b: 쓰는 사람의 보기 · 만드는 사람의 보기 (a view, not access control), 건네기, 막힌 자리. */}
+          <TeamViews api={api} state={state} workId={workId} teamReady={Boolean(teamRead.data?.team)} onOpenSession={(session) => onOpenSession(session)} onOpenDocument={(artifactId) => onOpenDocument(artifactId, null)} onToast={(text) => onToast({ kind: "info", text })}>
+            <ProjectTeam api={api} state={state} workId={workId} onOpenSession={onOpenSession} onOpenDocument={(artifactId) => onOpenDocument(artifactId, null)} onOpenWork={onOpenProject} />
+          </TeamViews>
           {/* 0.5.8 51h: the person's ledger — the project's ended runs side by side. */}
           <WorkLedgerTable api={api} state={state} workId={workId} />
           {/* 0.5.8 55c: the project's 넘겨주는 글 and 보여 줄 한 장 (made by rule). */}
@@ -757,6 +768,13 @@ function ProjectNotePage({
               </div>
             ) : <p className="pn-empty" id="pn-record">아직 기록이 없습니다. "새로 만들기"로 이 프로젝트의 첫 대화를 시작하세요.</p>}
           </section>
+
+          <div id="pn-source-reader"><ProjectSources key={workId} api={api} state={state} workId={workId} openPin={openSource} clearPin={() => setOpenSource(null)}
+            hold={async (reason) => wrote(await sendWrite(workId, seenRevision, (baseRevision) => api.addProjectEntry(workId, { section: "decision", text: `원문 재사용 보류(사람) · ${reason}`, baseRevision })))}
+            adopt={async (source, judgment, reason, basis) => {
+              const outcome = await sendWrite(workId, seenRevision, (baseRevision) => api.request<ProjectWrite>("POST", `/api/projects/${encodeURIComponent(workId)}/sources`, { source, judgment, reason, basis, baseRevision }));
+              wrote(outcome);
+            }} /></div>
 
           {links.length ? (
             <section className="pn-group pn-ruled" aria-label="연결">

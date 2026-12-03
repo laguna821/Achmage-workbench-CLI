@@ -8,13 +8,15 @@ import {
 import { HttpError } from "../errors.ts";
 import { amendCard, inflightCard, shortenCard } from "./amend-cards.ts";
 import { changedLines, diffPlan, grantDiff, inFlight, planSteps, sameLines, type PlanDiff } from "./amend-plan.ts";
-import type { AmendStore } from "./amend-store.ts";
+import { priorResults } from "./amend-results.ts";
+import type { AmendStore, ToolsRecheck } from "./amend-store.ts";
 import { planFacts, planKey, type LedgerRunFacts } from "./ledger-count.ts";
 import type { ProvisionService } from "./provision-service.ts";
 import { recheckLines, toolsChanges, toolsItems, toolsKey, type ToolsSnapshot } from "./retool-rules.ts";
 import type { RunService } from "./run-service.ts";
 import type { BotService } from "./service.ts";
 import { shortenApplies, shortenItems, shortenLines } from "./shorten-rules.ts";
+import { approvedTeamPlan } from "./team-plan.ts";
 import type { BotStore } from "./store.ts";
 
 // 0.5.8 unit 55a — 남은 계획 고치기 (B3), 다음에는 더 짧게 (Z5), 도구가 바뀌면 다시 묻기 (Z6). The END of the creator's four
@@ -139,17 +141,7 @@ export class AmendService {
 
   /** The plan revision a team runs now: its amended plan, else its live / latest run's, else the one it was made from. */
   planOf(team: Team): { proposalId: string; revision: ProposalRevision; number: number } | null {
-    const at = (proposalId: string | null | undefined, hash: string | null | undefined) => {
-      if (!proposalId || !hash) return null;
-      const revisions = this.bots.revisions(proposalId);
-      const index = revisions.findIndex((entry) => entry.hash === hash);
-      return index >= 0 ? { proposalId, revision: revisions[index]!, number: index + 1 } : null;
-    };
-    if (team.plan) return at(team.plan.proposalId, team.plan.hash);
-    const run = this.bots.runs.runs(team.workId).find((entry) => entry.teamId === team.id);
-    if (run) { const found = at(run.proposalId, run.revisionHash); if (found) return found; }
-    const record = team.proposalId ? this.bots.record(team.proposalId) : null;
-    return at(team.proposalId, record?.approvedHash);
+    return approvedTeamPlan(this.bots, team);
   }
 
   /** The grant in force (its draft and revision), else the plan's grant the team runs (no grant feature). */
@@ -170,6 +162,37 @@ export class AmendService {
     return index >= 0 ? { revision: revisions[index]!, number: index + 1 } : null;
   }
 
+  private resultsFor(team: Team, revision: ProposalRevision) {
+    const revisions = new Map<string, ProposalRevision>();
+    const runs = this.bots.runs.runs(team.workId).filter((run) => run.teamId === team.id);
+    const ids = new Set([team.proposalId, ...runs.flatMap((run) => [run.proposalId, ...(run.amendments ?? []).map((row) => row.proposalId)])]);
+    for (const id of ids) if (id) for (const entry of this.bots.revisions(id)) revisions.set(entry.hash, entry);
+    return runs.flatMap((run) => priorResults(run, revision, (hash) => revisions.get(hash) ?? null));
+  }
+
+  reviewResult(proposalId: string, id: string, hash: unknown, choice: unknown, reason: unknown, place: CardPlace) {
+    const amendment = this.options.store.get(proposalId);
+    const result = amendment?.results?.find((item) => item.id === id);
+    if (!amendment || !result || !["applied", "kept"].includes(amendment.state) || amendment.hash !== hash) throw new HttpError(409, "review_changed", "검토할 판이 바뀌었습니다. 다시 열어 주세요.");
+    if ((choice !== "keep" && choice !== "revise") || typeof reason !== "string" || !reason.trim() || reason.length > 1000) throw new HttpError(400, "review_reason", "그대로 쓰거나 고칠 이유를 1,000자 안으로 적어 주세요.");
+    if (result.decision) {
+      if (result.decision.choice === choice && result.decision.reason === reason.trim()) return this.preview(proposalId);
+      throw new HttpError(409, "review_decided", "이 판의 결과에는 이미 판단을 남겼습니다.");
+    }
+    const decision = { choice: choice as "keep" | "revise", reason: reason.trim(), place, at: this.now() };
+    this.options.transaction(() => {
+      this.options.store.save({ ...amendment, results: amendment.results!.map((item) => item.id === id ? { ...item, decision } : item) });
+      this.bots.runs.addEntry({ id: randomUUID(), workId: amendment.workId, runId: result.runId, stepId: result.stepId, attempt: result.attempt, action: "review_result",
+        actor: { kind: "person" }, who: "사람", kind: "decided", place, at: decision.at, title: `${result.seq}단계 · 개정 뒤 결과 재검토`, checked: result.path ?? "결과",
+        judgement: null, decision: `${choice === "keep" ? "그대로 사용" : "필요한 부분 수정"} · ${decision.reason}${placeSuffix(place)}`, next: null,
+        evidence: result.artifactId ? [{ kind: "document", artifactId: result.artifactId, revision: result.revision }] : result.path && result.sha256 ? [{ kind: "file", path: result.path, sha256: result.sha256 }] : [] }, `amend:${proposalId}:result:${id}`);
+    });
+    this.options.runs.project(amendment.workId);
+    void this.options.ledger?.writeNote?.(amendment.workId).catch(() => undefined);
+    this.changed(amendment.workId, proposalId, result.runId);
+    return this.preview(proposalId);
+  }
+
   /** What approving would do now (the plan panel and the card show the same). */
   preview(proposalId: string): AmendPreview {
     const record = this.bots.record(proposalId);
@@ -182,6 +205,7 @@ export class AmendService {
     const empty: AmendPreview = { proposalId, entrance: record.entrance as CreatorReentry, hash: current?.revision.hash ?? null, runId: run?.id ?? null, teamId: team?.id ?? null, changes: [], plan: [], grantRevision: grant?.revision ?? null, grant: { widening: [], narrowing: [] }, inFlight: [], membersAdded: [], membersRemoved: [], state: amendment?.state ?? "open", line: "" };
     if (!current) return { ...empty, line: "아직 고친 판이 없습니다." };
     const { revision } = current;
+    empty.results = amendment?.results ?? (team && !amendment ? this.resultsFor(team, revision) : []);
     const gd = grant ? grantDiff(grant.draft, revision.grant) : { widening: [], narrowing: [] };
     if (!run) {
       const base = team ? this.planOf(team) : null;
@@ -275,7 +299,9 @@ export class AmendService {
         const seqs = card.basis.lines.map((line) => Number(/^(\d+)단계/.exec(line)?.[1])).filter((seq) => Number.isFinite(seq));
         const stop = choiceId === "stop" ? seqs : choiceId.startsWith("stop:") ? [Number(choiceId.slice(5))] : [];
         const keep = seqs.filter((seq) => !stop.includes(seq));
-        this.options.store.save({ ...amendment, state: "approved", choice: { keep, stop, place, at: this.now() }, updatedAt: this.now() });
+        const run = amendment.runId ? this.bots.runs.run(amendment.runId) : null;
+        const attempts = (run?.steps ?? []).filter((step) => seqs.includes(step.seq)).map(({ id: stepId, seq, attempt }) => ({ stepId, seq, attempt }));
+        this.options.store.save({ ...amendment, state: "approved", choice: { keep, stop, place, at: this.now(), attempts }, updatedAt: this.now() });
         const applied = await this.applyNow(proposalId);
         return `${where} ${stop.length ? `${stop.join(", ")}단계는 멈추고 새 계획대로` : "하던 단계는 그대로 끝내게 두고"} 고친 계획을 적용했습니다.${applied?.problem ? ` (${applied.problem})` : ""}`;
       }
@@ -325,7 +351,13 @@ export class AmendService {
           state: "intent", grantRevision: seen.grantRevision, widening: seen.widening, choice: null, place: seen.place, lines: [], problem: null, createdAt: before?.createdAt ?? at, updatedAt: at });
         this.options.service.approve(proposalId, approvedHash, seen.proceed);
         const saved = this.options.store.get(proposalId)!;
-        this.options.store.save({ ...saved, state: "approved", updatedAt: at });
+        const approved = this.revisionOf(proposalId, saved.hash);
+        if (approved) {
+          const run = this.liveRun(team, record);
+          const approval = this.journalOf(run, record, approved.number, [], seen.place, null, at, record.workId!)[0]!;
+          this.bots.runs.addEntry({ ...approval.entry, runId: run?.id ?? record.reentry?.runId ?? null, checked: `고친 판 ${approved.number}을 승인했습니다.` }, approval.key);
+        }
+        this.options.store.save({ ...saved, state: "approved", updatedAt: at, results: team && approved ? this.resultsFor(team, approved.revision) : [] });
       });
       this.options.fault?.("approved");
     }
@@ -375,6 +407,7 @@ export class AmendService {
     let applied: PlanAmendment | null = null;
     const done = await this.options.runs.amendRun(run.id, (fresh) => {
       const at = this.now();
+      const finalResults = this.resultsFor(team, revision);
       const diff = this.diff(fresh, revision, { members: [...team.members, ...added] }, record);
       if (diff.ask.some((step) => !covered(step.seq))) return null;
       const stop = new Set([...diff.autoStop.map((step) => step.id), ...diff.ask.filter((step) => amendment!.choice?.stop.includes(step.seq)).map((step) => step.id)]);
@@ -395,7 +428,7 @@ export class AmendService {
         tx: (after) => {
           this.bots.provisions.saveTeam(nextTeam);
           if (team.grantId && this.options.grants && JSON.stringify(grant?.draft) !== JSON.stringify(revision.grant)) this.options.grants.revise(team.grantId, revision.grant, revision.hash);
-          applied = { ...amendment!, state: "applied", runId: after.id, teamId: team.id, lines, problem: null, updatedAt: at };
+          applied = { ...amendment!, results: finalResults, state: "applied", runId: after.id, teamId: team.id, lines, problem: null, updatedAt: at };
           this.options.store.save({ ...applied, finished: false, added: added.map((member) => member.id), left: leaving } as Finished);
           this.bots.setState(proposalId, "active", at);
           for (const { entry, key } of this.journalOf(after, record, current.number, lines, amendment!.place, reframed, at, after.workId, amendment!.choice)) this.bots.runs.addEntry(entry, key);
@@ -427,7 +460,9 @@ export class AmendService {
         if (team.grantId && this.options.grants && JSON.stringify(grant?.draft) !== JSON.stringify(revision.grant)) this.options.grants.revise(team.grantId, revision.grant, revision.hash);
       }
       this.options.store.save(next);
-      for (const { entry, key } of this.journalOf(null, record, number, next.lines, amendment.place, null, at, record.workId ?? amendment.workId)) this.bots.runs.addEntry(entry, key);
+      for (const { entry, key } of this.journalOf(null, record, number, next.lines, amendment.place, null, at, record.workId ?? amendment.workId)) {
+        this.bots.runs.addEntry({ ...entry, runId: record.reentry?.runId ?? null }, key);
+      }
     });
     this.options.runs.project(amendment.workId);
     void this.finish(next);
@@ -435,24 +470,24 @@ export class AmendService {
     return next;
   }
 
-  /** The journal's lines (who decided where, then what changed — plain lines; the ledger reads none of these as a step). */
+  /** Human approvals and choices have separate ledger actions. Workbench's change summaries stay informational. */
   private journalOf(run: WorkflowRun | null, record: Pick<ProjectProposal, "id" | "entrance" | "workId">, number: number, lines: string[], place: CardPlace | null, reframed: { stepId: string; goal: string } | null, at: number, workId = run?.workId ?? record.workId ?? "", choice: PlanAmendment["choice"] = null): { entry: JournalEntry; key: string }[] {
     const label = CREATOR_REENTRY_LABEL[record.entrance as CreatorReentry];
     const base = { workId, runId: run?.id ?? null, stepId: null, actor: { kind: "person" as const }, evidence: [], at };
     const out: { entry: JournalEntry; key: string }[] = [{
       key: `amend:${record.id}:approved`,
-      entry: { ...base, id: randomUUID(), kind: "decided", who: "사람", title: `${label} · 고친 판 ${number}`, checked: run ? `고친 판 ${number}을 일감 「${one(run.title, 60)}」에 적용했습니다. 끝난 단계는 그대로입니다.` : `고친 판 ${number}을 이 팀의 다음 일감부터 쓰기로 했습니다.`, judgement: null, decision: `새 판을 승인함(사람)${placeSuffix(place)}`, next: null },
+      entry: { ...base, id: randomUUID(), kind: "decided", action: "amend_approval", place, at: this.bots.record(record.id)?.approvedAt ?? at, who: "사람", title: `${label} · 고친 판 ${number}`, checked: run ? `고친 판 ${number}을 일감 「${one(run.title, 60)}」에 적용했습니다. 끝난 단계는 그대로입니다.` : `고친 판 ${number}을 이 팀의 다음 일감부터 쓰기로 했습니다.`, judgement: null, decision: `새 판을 승인함(사람)${placeSuffix(place)}`, next: null },
     }];
-    if (choice) out.push({ key: `amend:${record.id}:choice`, entry: { ...base, id: randomUUID(), kind: "decided", who: "사람", title: `${label} · 하던 단계`, checked: `새 판이 바꾸는, 일하던 단계를 ${choice.stop.length ? `${choice.stop.join(", ")}단계는 멈추고 새 계획대로` : ""}${choice.stop.length && choice.keep.length ? ", " : ""}${choice.keep.length ? `${choice.keep.join(", ")}단계는 그대로 끝내게` : ""} 했습니다.`, judgement: null, decision: `${choice.stop.length ? "멈추고 새 계획대로" : "그대로 끝내게 둠"}(사람)${placeSuffix(choice.place)}`, next: null } });
+    if (choice) out.push({ key: `amend:${record.id}:choice`, entry: { ...base, id: randomUUID(), kind: "decided", action: "amend_inflight", place: choice.place, at: choice.at, stepAttempts: choice.attempts, ...(choice.attempts?.length === 1 ? { stepId: choice.attempts[0]!.stepId, attempt: choice.attempts[0]!.attempt } : {}), who: "사람", title: `${label} · 하던 단계`, checked: `새 판이 바꾸는, 일하던 단계를 ${choice.stop.length ? `${choice.stop.join(", ")}단계는 멈추고 새 계획대로` : ""}${choice.stop.length && choice.keep.length ? ", " : ""}${choice.keep.length ? `${choice.keep.join(", ")}단계는 그대로 끝내게` : ""} 했습니다.`, judgement: null, decision: `${choice.stop.length ? "멈추고 새 계획대로" : "그대로 끝내게 둠"}(사람)${placeSuffix(choice.place)}`, next: null } });
     lines.forEach((text, index) => out.push({ key: `amend:${record.id}:line:${index}`, entry: { ...base, id: randomUUID(), actor: null, kind: "provisioned", who: "Workbench", title: `${label} · 바뀐 것`, checked: text, judgement: null, decision: null, next: null } }));
     if (reframed) out.push({ key: `amend:${record.id}:reframed`, entry: { ...base, id: randomUUID(), actor: null, kind: "provisioned", who: "Workbench", title: `${label} · 질문을 바꿈`, checked: `${REFRAME_RESET_LINE} 새 목표: ${reframed.goal}`, judgement: null, decision: null, next: null } });
     return out;
   }
 
   /** A person's decision on one of these cards, in the journal with the place (rule 16 ③). */
-  private decided(workId: string | null, runId: string | null, title: string, checked: string, decision: string, place: CardPlace, key: string) {
+  private decided(workId: string | null, runId: string | null, title: string, checked: string, decision: string, place: CardPlace, key: string, action?: JournalEntry["action"]) {
     if (!workId) return;
-    this.options.runs.addEntries(workId, [{ key, entry: { id: randomUUID(), workId, runId, stepId: null, kind: "decided", actor: { kind: "person" }, who: "사람", title, checked, judgement: null, decision: `${decision}(사람)${placeSuffix(place)}`, next: null, evidence: [], at: this.now() } }]);
+    this.options.runs.addEntries(workId, [{ key, entry: { id: randomUUID(), workId, runId, stepId: null, kind: "decided", action, place, actor: { kind: "person" }, who: "사람", title, checked, judgement: null, decision: `${decision}(사람)${placeSuffix(place)}`, next: null, evidence: [], at: this.now() } }]);
   }
 
   /** After the commit, idempotent: new members under the grant, the 「빠짐」 notice, the note's 작전지도, the tools baseline. */
@@ -481,6 +516,10 @@ export class AmendService {
     for (const amendment of this.options.store.open()) await this.apply(amendment.proposalId).catch(() => undefined);
     // An approval whose intent row is missing cannot exist (one transaction); re-entries approved before this unit are not applied.
     for (const amendment of this.options.store.unfinished()) await this.serial(() => this.finish(amendment)).catch(() => undefined);
+    for (const job of this.options.store.pendingRechecks()) {
+      if (job.state === "sending" && this.bots.current(job.proposalId)) this.finishRecheck(job);
+      else if (job.state === "ready" && !job.problem) await this.toolsAnswer(job.teamId, { key: job.key, choice: "recheck" }, job.place).catch(() => undefined);
+    }
   }
 
   /** The run moved: an amendment waiting for the in-flight choice may now apply (its in-flight steps finished). */
@@ -506,7 +545,7 @@ export class AmendService {
    * while an amend creator of this run still interviews, the line goes on to it (the messenger through `continueWith`, so
    * the answer comes back in that place; the screen through `say`).
    */
-  async startFrom(place: CardPlace, runId: string, line: string, how: "messenger" | "screen" = "screen"): Promise<{ proposalId: string; sessionId: string; line: string; continued: boolean }> {
+  async startFrom(place: CardPlace, runId: string, line: string, how: "messenger" | "screen" = "screen", channel?: import("./service.ts").CreatorChannelTurn): Promise<{ proposalId: string; sessionId: string; line: string; continued: boolean }> {
     const text = line.replace(/\s+/g, " ").trim().slice(0, 1_000);
     if (!text) throw new HttpError(400, "amend_line", "무엇을 고칠지 한 줄로 적어 주세요.");
     const run = this.bots.runs.run(runId);
@@ -516,7 +555,7 @@ export class AmendService {
       if (how === "screen") await this.options.say?.(open.creatorSessionId!, `amend-say-${randomUUID()}`, `(${CARD_PLACE_LABEL[place]}에서 사람이 쓴 말) ${text}`);
       return { proposalId: open.id, sessionId: open.creatorSessionId!, continued: true, line: `${CARD_PLACE_LABEL[place]}에서 쓴 말을 고치는 중인 크리에이터 대화에 이어 보냈습니다. 고친 판이 오면 승인할 카드가 옵니다.` };
     }
-    const started = await this.options.service.startCreator({ entrance: "amend", runId, lines: [`(${CARD_PLACE_LABEL[place]}에서 사람이 쓴 말) ${text}`], activate: false });
+    const started = await this.options.service.startCreator({ entrance: "amend", runId, lines: [`(${CARD_PLACE_LABEL[place]}에서 사람이 쓴 말) ${text}`], activate: false }, channel);
     const work = started.proposal.workId ? this.options.works().get(started.proposal.workId)?.title ?? null : null;
     return { proposalId: started.proposal.id, sessionId: started.session.id, continued: false,
       line: `${CARD_PLACE_LABEL[place]}에서 「남은 계획 고치기」: 크리에이터를 다시 불렀습니다(${work ? `프로젝트 「${work}」` : "프로젝트"}의 「${started.session.purpose ?? "크리에이터"}」 대화). 고친 판이 오면 바뀌는 것과 허락 범위의 차이를 실은 카드가 옵니다. 그 카드를 승인해야 바뀝니다. 더 말할 것이 있으면 다시 「남은 계획 고치기: …」로 보내 주세요.${started.problem ? ` (${started.problem})` : ""}` };
@@ -538,7 +577,13 @@ export class AmendService {
     if (!items.length) return null;
     const at = this.now();
     const offer: ShortenOffer = { id: randomUUID(), runId: run.id, workId: run.workId, teamId: run.teamId, planHash: run.revisionHash ?? "", items, state: "open", createdAt: at, updatedAt: at, proposalId: null };
-    this.options.store.saveOffer(offer);
+    this.options.transaction(() => {
+      this.options.store.saveOffer(offer);
+      this.bots.runs.addEntry({ id: randomUUID(), workId: run.workId, runId: run.id, stepId: null, kind: "lesson", action: "shorten_offer", actor: null,
+        who: "Workbench", title: "다음에는 더 짧게 · 제안", checked: items.map((item) => item.what).join(" / "), judgement: null, decision: null, next: null, evidence: [], at }, `shorten:${offer.id}:offer`);
+    });
+    this.options.runs.project(run.workId);
+    void this.options.ledger?.writeNote?.(run.workId).catch(() => undefined);
     this.changed(run.workId, null, run.id);
     return offer;
   }
@@ -555,7 +600,8 @@ export class AmendService {
     if (answer === "keep") this.options.store.keep(offer.planHash, target.item.key, at);
     const where = `${CARD_PLACE_LABEL[place]}에서`;
     const word = { remove: "빼기", merge: "합치기", tool: "도구 · 스킬로 바꾸기", keep: "그대로" }[answer];
-    this.decided(offer.workId, offer.runId, `다음에는 더 짧게 · ${n}번`, `${target.item.what} — ${target.item.record}`, word, place, `shorten:${offer.id}:${n}`);
+    this.decided(offer.workId, offer.runId, `다음에는 더 짧게 · ${n}번`, `${target.item.what} — ${target.item.record}`, word, place, `shorten:${offer.id}:${n}`, "shorten_answer");
+    void this.options.ledger?.writeNote?.(offer.workId).catch(() => undefined);
     if (items.some((item) => !item.answer)) {
       this.options.store.saveOffer({ ...offer, items, updatedAt: at });
       return `${where} ${n}번은 「${{ remove: "빼기", merge: "합치기", tool: "도구 · 스킬로 바꾸기", keep: "그대로" }[answer]}」로 골랐습니다.`;
@@ -590,7 +636,7 @@ export class AmendService {
   }
 
   /** The sheet, the FIRST time the team's plan / run page is opened after a change (then remembered: shown once). */
-  toolsOpen(teamId: string): ToolsSheet | null {
+  toolsOpen(teamId: string, revisit = false, expectedKey?: string): ToolsSheet | null {
     const team = this.bots.provisions.team(teamId);
     if (!team || team.state === "disbanded") return null;
     const plan = this.planOf(team);
@@ -600,27 +646,75 @@ export class AmendService {
     const changes = toolsChanges(base, this.snapshot(team));
     if (!changes.length) return null;
     const key = toolsKey(plan.revision.hash, changes);
-    if (this.options.store.seen(team.id, key)) return null;
+    if (expectedKey !== undefined && key !== expectedKey) return null;
+    const seen = this.options.store.seen(team.id, key);
+    const pending = this.options.store.recheck(team.id, key);
+    if (seen && (seen.choice || !revisit && !pending)) return null;
     this.options.store.markSeen(team.id, key, null, this.now());
     const journal = this.bots.runs.journal(team.workId);
     const recheck = plan.revision.roles.flatMap((role) => (role.expertId ? [{ role: role.name, lines: recheckLines(this.options.roleNote?.(role.expertId) ?? null) }] : [])).filter((entry) => entry.lines.length);
     const run = this.liveRun(team);
-    return { teamId: team.id, workId: team.workId, runId: run?.id ?? null, planHash: plan.revision.hash, key, title: plan.revision.title, changes, items: toolsItems(plan.revision, journal, recheck) };
+    return { teamId: team.id, workId: team.workId, runId: run?.revisionHash === plan.revision.hash ? run.id : null, planHash: plan.revision.hash, key, title: plan.revision.title, changes, items: toolsItems(plan.revision, journal, recheck),
+      ...(pending ? { pending: { lines: pending.lines, state: pending.state === "sending" ? "check" : "retry" } as const } : {}) };
   }
 
   /** 그대로 둔다 (remembered) / 다시 살핀다 (→ the tools-changed re-entry with the chosen lines). Nothing changes until approved. */
   async toolsAnswer(teamId: string, answer: Partial<ToolsAnswer>, place: CardPlace): Promise<{ line: string; proposalId: string | null }> {
     const team = this.bots.provisions.team(teamId);
     if (!team) throw new HttpError(404, "team_missing", "팀을 찾지 못했습니다.");
-    if (typeof answer.key !== "string" || !this.options.store.seen(team.id, answer.key)) throw new HttpError(409, "tools_changed", CARD_CHANGED);
-    if (answer.choice === "keep") { this.options.store.markSeen(team.id, answer.key, "keep", this.now()); return { line: "그대로 둡니다. 아무것도 바뀌지 않았습니다.", proposalId: null }; }
-    if (answer.choice !== "recheck") throw new HttpError(400, "tools_choice", "그대로 둔다(keep) 또는 다시 살핀다(recheck)를 골라 주세요.");
-    const lines = (Array.isArray(answer.lines) ? answer.lines : []).filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim())).slice(0, 20);
-    if (!lines.length) throw new HttpError(400, "tools_lines", "다시 살필 줄을 하나 이상 골라 주세요.");
-    this.options.store.markSeen(team.id, answer.key, "recheck", this.now());
-    const run = this.liveRun(team);
-    const started = await this.options.service.startCreator({ entrance: "tools-changed", ...(run ? { runId: run.id } : { workId: team.workId }), lines: [`(${CARD_PLACE_LABEL[place]}에서 고름) 도구가 바뀐 뒤 다시 살필 것:`, ...lines], activate: false });
-    return { line: "크리에이터를 다시 불렀습니다. 새 판은 승인해야 바뀝니다.", proposalId: started.proposal.id };
+    const store = this.options.store;
+    const job = store.transaction(() => {
+      const key = answer.key;
+      if (typeof key !== "string" || !store.seen(team.id, key)) throw new HttpError(409, "tools_changed", CARD_CHANGED);
+      const sheet = this.toolsOpen(team.id, true, key);
+      if (!sheet || sheet.key !== key) throw new HttpError(409, "tools_changed", CARD_CHANGED);
+      const pending = store.recheck(team.id, key);
+      if (answer.choice === "keep" && !pending) { store.markSeen(team.id, key, "keep", this.now()); return null; }
+      if (answer.choice !== "recheck") throw new HttpError(pending ? 409 : 400, "tools_choice", pending ? CARD_CHANGED : "그대로 둔다(keep) 또는 다시 살핀다(recheck)를 골라 주세요.");
+      const offered = new Set(sheet.items.map((item) => item.text));
+      const selection = answer.lines ?? pending?.lines;
+      if (!Array.isArray(selection) || !selection.length || selection.length > 20 || selection.some((line) => typeof line !== "string" || !offered.has(line))) throw new HttpError(400, "tools_lines", "지금 보이는 후보에서 다시 살필 줄을 1~20개 골라 주세요.");
+      const chosen = new Set(selection), lines = [...offered].filter((line) => chosen.has(line));
+      if (pending && JSON.stringify(pending.lines) !== JSON.stringify(lines)) throw new HttpError(409, "tools_reserved", `먼저 고른 줄이 저장되어 있습니다. ${pending.lines.join(" / ")}`);
+      return pending ?? store.reserveRecheck({ teamId: team.id, key, proposalId: randomUUID(), runId: sheet.runId, state: "ready", place, lines, packet: null, problem: null });
+    });
+    if (!job) return { line: "그대로 둡니다. 아무것도 바뀌지 않았습니다.", proposalId: null };
+    if (job.state === "sending") {
+      if (this.bots.current(job.proposalId)) return this.finishRecheck(job);
+      return { line: "저장한 줄의 전달 여부는 크리에이터 대화에서 확인해 주세요. 현재 승인판은 그대로입니다.", proposalId: job.proposalId };
+    }
+    const lines = job.lines.map((line, i) => i === 0 ? `(${CARD_PLACE_LABEL[job.place]}에서 고름) ${line}` : line);
+    let current = job;
+    try {
+      const started = await this.options.service.startCreator({ entrance: "tools-changed", ...(job.runId ? { runId: job.runId } : { workId: team.workId }), lines, activate: false }, undefined, {
+        proposalId: job.proposalId, transaction: (write) => store.transaction(write), packet: job.packet,
+        sending: (packet) => {
+          current = { ...job, packet, state: "sending", problem: null };
+          if (!store.moveRecheck("ready", current)) throw new HttpError(409, "tools_reserved", CARD_CHANGED);
+        },
+        refused: (error) => { store.moveRecheck("sending", { ...current, state: "ready", problem: error.message }); },
+      });
+      if (started.sent) return this.finishRecheck(current);
+      throw new Error(started.problem ?? "크리에이터가 요청을 받았는지 확인할 수 없습니다.");
+    } catch (error) {
+      const latest = store.recheck(job.teamId, job.key)!;
+      const why = one(this.options.scrub(error instanceof Error ? error.message : String(error)), 240);
+      if (latest.state === "ready") {
+        store.moveRecheck("ready", { ...latest, problem: why });
+        throw new HttpError(503, "tools_retry", `선택한 줄을 보관했습니다. 같은 도구 목록에서 다시 시도해 주세요. ${why}`);
+      }
+      if (latest.state === "done") return this.finishRecheck(latest);
+      store.moveRecheck("sending", { ...latest, problem: why });
+      return { line: `선택한 줄을 보관했습니다. 크리에이터 대화에서 전달 여부를 확인해 주세요. ${why}`, proposalId: job.proposalId };
+    }
+  }
+
+  private finishRecheck(job: ToolsRecheck) {
+    const store = this.options.store;
+    store.transaction(() => {
+      if (store.moveRecheck("sending", { ...job, state: "done", packet: null, problem: null })) store.markSeen(job.teamId, job.key, "recheck", this.now());
+    });
+    return { line: "크리에이터 대화에 다시 살필 줄을 접수했습니다. 새 판은 승인해야 바뀝니다.", proposalId: job.proposalId };
   }
 
   // ── a run that ended well: its conditions, by rule ──────────────────────────────────────────────

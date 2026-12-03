@@ -17,7 +17,7 @@ export const SLACK_REQUIRED = ["chat:write", "im:history", "files:read", "files:
  * 0.5.8 51c — optional: a private channel per project (groups:write makes it, groups:write.invites invites the person,
  * groups:history reads what they write there) and the pinned 지금 판 (pins:write). Missing ones only keep the DM threads.
  */
-export const SLACK_OPTIONAL = ["groups:write", "groups:write.invites", "groups:history", "pins:write"];
+export const SLACK_OPTIONAL = ["groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"];
 const SCOPES = [...SLACK_REQUIRED, ...SLACK_OPTIONAL];
 /** The events: the DM (0.5.7), the project channels and the Home tab (0.5.8). */
 const EVENTS = ["message.im", "message.groups", "app_home_opened"];
@@ -149,7 +149,7 @@ export function SlackWizard({ api, openExternal, copy, readClipboard, onRegister
       <button type="button" className="button small" onClick={() => copied("yaml")}>YAML로 복사</button>
       <button type="button" className="button small" onClick={() => copied("json")}>JSON으로 복사</button>
     </div>
-    <p className="pm-hint">앱은 DM으로 글과 파일을 주고받을 권한, 프로젝트마다 비공개 채널을 만들어 나만 초대할 권한, 지금 판을 고정하고 홈 탭에 보여 줄 권한을 받습니다. 다른 채널은 읽지 않습니다. 공개 주소 없이, 이 PC가 Slack에 연결해 받습니다.</p>
+    <p className="pm-hint">앱은 DM으로 글과 파일을 주고받고, 프로젝트의 비공개 채널에 나를 초대하고, 지금 판을 고정하고 홈 탭에 보여 줄 권한을 받습니다. 결과 파일을 보낼 때는 그 채널에 나와 봇만 있는지 확인합니다. 이 PC가 Slack에 직접 연결합니다.</p>
   </>, <>{back}{next}</>);
 
   if (step === "install") return shell("워크스페이스에 설치합니다.", <>

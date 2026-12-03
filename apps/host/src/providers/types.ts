@@ -70,6 +70,7 @@ export type ClaudeLaunch = (session: Session & { access: AccessMode }, work: Wor
  * `decide`: the broker's answer for one request (recorded, the conversation told, holds folded); `ask` = the card as before.
  */
 export type PolicyHook = {
+  localTools?(sessionId: string): boolean;
   governed(sessionId: string): boolean;
   concerns(sessionId: string): boolean;
   decide(sessionId: string, request: import("@workbench/contracts").PermissionRequest): import("@workbench/contracts").PolicyDecision;

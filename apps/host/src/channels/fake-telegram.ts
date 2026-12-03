@@ -368,7 +368,9 @@ export class FakeTelegram {
         if (fault === "refuse") return this.fail(res, 400, "Bad Request: PHOTO_INVALID_DIMENSIONS");
         if (fault === "busy") return this.fail(res, 502, "Bad Gateway");
         if (fault === "limit") return this.fail(res, 429, `Too Many Requests: retry after ${this.retryAfter}`, { retry_after: this.retryAfter });
-        return ok({ message_id: this.nextMessage++, chat: { id: params.chat_id } });
+        const messageId = this.nextMessage++;
+        this.calls.at(-1)!.messageId = messageId;
+        return ok({ message_id: messageId, chat: { id: params.chat_id } });
       }
       case "getFile": {
         const entry = this.files.get(String(params.file_id));

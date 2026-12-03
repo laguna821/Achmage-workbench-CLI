@@ -143,13 +143,19 @@ const input = (over: Partial<LedgerInput> = {}): LedgerInput => ({
 });
 
 describe("the count of a recorded fixture run (pinned)", () => {
+  it("uses the same four required-step units for each observed profile and leaves the other person's work unknown", () => {
+    expect(personLedger(input({ profileRole: "creator" })).people).toEqual({ creator: 5, recipient: null });
+    expect(personLedger(input({ profileRole: "recipient" })).people).toEqual({ creator: null, recipient: 5 });
+    expect(personLedger(input()).people).toEqual({ creator: null, recipient: null });
+  });
+
   it("counts, items, waits and the line", () => {
     const ledger = personLedger(input());
     expect(ledger.counts).toEqual({ answered_question: 3, decided_card: 2, edited: 0, took_over: 0, chose: 0, passed: 7, system_first: 0 });
     expect(ledger.steps).toBe(5);
     expect(ledger.waitedMs).toBe((3 + 40 + 2) * MIN);
     expect(ledger.items.filter((item) => item.unit !== "passed").map((item) => [item.unit, item.kind, item.place, item.stepSeq, item.waitedMs === null ? null : item.waitedMs / MIN])).toEqual([
-      ["answered_question", "plan", "pc", null, null],
+      ["answered_question", "plan", null, null, null],
       ["answered_question", "today", null, null, null],
       ["decided_card", "plan_approval", "pc", null, 3],
       ["decided_card", "hold", "telegram", 3, 40],

@@ -144,7 +144,7 @@ type ButtonSpec = { label: string; kind: string; data?: unknown; set?: string; i
  * `to` (0.5.8 51c): a place inside the binding's own chat (Telegram topic / Slack thread, a reply) or a channel the
  * mobile module made for this binding (Slack, `chatId`); absent: the binding's DM, as before.
  */
-type Message = { text: string; buttons?: ButtonSpec[][]; group?: { sessionId: string; itemId?: string }; silent?: boolean; webApp?: Out["webApp"]; files?: OutFile[]; markdown?: boolean; tail?: string; head?: string; tablesInFile?: boolean; to?: MessagePlace;
+type Message = { text: string; buttons?: ButtonSpec[][]; group?: { sessionId: string; itemId?: string }; silent?: boolean; webApp?: Out["webApp"]; files?: OutFile[]; markdown?: boolean; tail?: string; head?: string; tablesInFile?: boolean; to?: MessagePlace; privateRecipient?: string;
   /** Security round (findings 5, 6): the module's own marks over plain text (Telegram code / pre) and Slack's plain_text. */
   marks?: Mark[]; plain?: boolean };
 export type MessagePlace = { chatId?: string; thread?: string; replyTo?: string; broadcast?: boolean };
@@ -207,7 +207,7 @@ export type ChannelExtension = {
   /** 0.5.8 51c: where something of this conversation's work goes in the chat (an expert's topic), or null (the DM). */
   placeFor?(binding: Binding, sessionId: string): MessagePlace | null;
   /** 0.5.8 54b: where the owed ANSWER of this conversation's request goes in the chat (an ask about a run), or null (the main line). */
-  answerPlace?(binding: Binding, sessionId: string): MessagePlace | null;
+  answerPlace?(binding: Binding, sessionId: string, requestId?: string): MessagePlace | null;
 };
 export type ChannelReach = {
   readonly running: boolean;
@@ -1993,7 +1993,10 @@ export class ChannelCore {
     }
     const { rows, tokens } = this.buttons(binding, message, key);
     const to = message.to;
-    const messageId = await this.attempt(adapter, this.chatOf(binding, to), key, { ...(to?.thread ? { thread: to.thread } : {}), ...(to?.replyTo ? { replyTo: to.replyTo } : {}), ...(to?.broadcast ? { broadcast: true } : {}), text: message.text, ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}), ...(rows.length ? { buttons: rows } : {}), ...(message.silent ? { silent: true } : {}), ...(message.webApp ? { webApp: message.webApp } : {}), ...(message.files?.length ? { files: message.files } : {}), ...(message.markdown ? { markdown: true } : {}), ...(message.tail ? { tail: message.tail } : {}), ...(message.head ? { head: message.head } : {}), ...(message.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
+    const projectChannel = binding.kind === "slack" && to?.chatId && to.chatId !== binding.chatId
+      && this.channels.mobile.channelPlace(to.chatId)?.bindingId === binding.id;
+    const privateRecipient = projectChannel ? binding.userId : message.privateRecipient;
+    const messageId = await this.attempt(adapter, this.chatOf(binding, to), key, { ...(to?.thread ? { thread: to.thread } : {}), ...(to?.replyTo ? { replyTo: to.replyTo } : {}), ...(to?.broadcast ? { broadcast: true } : {}), text: message.text, ...(privateRecipient ? { privateRecipient } : {}), ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}), ...(rows.length ? { buttons: rows } : {}), ...(message.silent ? { silent: true } : {}), ...(message.webApp ? { webApp: message.webApp } : {}), ...(message.files?.length ? { files: message.files } : {}), ...(message.markdown ? { markdown: true } : {}), ...(message.tail ? { tail: message.tail } : {}), ...(message.head ? { head: message.head } : {}), ...(message.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
     if (messageId && tokens.length) this.channels.setButtonMessage(tokens, messageId);
     return messageId;
   }
@@ -2079,6 +2082,10 @@ export class ChannelCore {
     } catch (error) {
       if (this.closed) return null;
       const certain = error instanceof ChannelSendError && error.delivered === "no";
+      if (certain && error.code === "private_audience") {
+        this.channels.settle(key, "pending");
+        return null;
+      }
       if (certain && error.code === "withdrawn") {
         // The chat was closed while this waited to leave: held or discarded as if it had been closed before.
         this.channels.settle(key, "pending");
@@ -2284,7 +2291,7 @@ export class ChannelCore {
         const lines = [...going.notes, ...(footer ? (going.notes.length ? ["", footer] : [footer]) : [])];
         const tail = `${final.message.tail ?? ""}${lines.length ? `\n\n${lines.join("\n")}` : ""}`;
         // 0.5.8 54b: an answer a module places (an ask about a run: that run's topic / thread); none: the main line, as before.
-        const to = this.extension?.answerPlace?.(binding, session.id) ?? null;
+        const to = this.extension?.answerPlace?.(binding, session.id, row.requestId) ?? null;
         messageId = await this.attempt(adapter, this.chatOf(binding, to ?? undefined), row.key, { ...(to?.thread ? { thread: to.thread } : {}), ...(to?.replyTo ? { replyTo: to.replyTo } : {}), text: final.message.text, ...(final.message.head ? { head: final.message.head } : {}), ...(tail ? { tail } : {}), ...(rows.length ? { buttons: rows } : {}), ...(going.files.length ? { files: going.files } : {}), ...(final.message.markdown ? { markdown: true } : {}), ...(going.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
       } finally {
         for (const path of going.temp) rmSync(path, { recursive: true, force: true });

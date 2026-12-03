@@ -85,11 +85,12 @@ export class RunStore {
     return (this.db.prepare(`SELECT * FROM workflow_runs WHERE state NOT IN ('done', 'cancelled') OR updated_at >= ? ORDER BY created_at DESC, id`).all(since) as Row[]).map((row) => this.toRun(row));
   }
 
-  addRun(run: WorkflowRun) {
+  /** `key` (0.5.8 55b): the UNIQUE column's value when it is not the revision hash — a request run's `<hash>#<request id>`. */
+  addRun(run: WorkflowRun, key?: string) {
     const { steps, ...record } = run;
     this.transaction(() => {
       this.db.prepare(`INSERT INTO workflow_runs (id, work_id, team_id, revision_hash, state, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(run.id, run.workId, run.teamId, run.revisionHash ?? "", run.state, JSON.stringify(record), run.createdAt, run.updatedAt);
+        .run(run.id, run.workId, run.teamId, key ?? run.revisionHash ?? "", run.state, JSON.stringify(record), run.createdAt, run.updatedAt);
       for (const step of steps) this.db.prepare(`INSERT INTO workflow_steps (id, run_id, seq, state, session_id, data) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(step.id, step.runId, step.seq, step.state, step.sessionId, JSON.stringify(step));
     });

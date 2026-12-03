@@ -42,6 +42,7 @@ export * from "./hands.ts";
 export * from "./ask.ts";
 export * from "./sheets.ts";
 export * from "./phone.ts";
+export * from "./handon.ts";
 
 export const PROTOCOL_VERSION = 1;
 

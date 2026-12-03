@@ -1,3 +1,5 @@
+import { priorResults } from "./amend-results.ts";
+import { LedgerService } from "./ledger-service.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -221,7 +223,9 @@ describe("kill-safe: one recorded transition", () => {
     k.t.store.bots.provisions.saveTeam = save;
     const half = k.t.runs.run(k.started.run.id);
     expect(half).toEqual(before);
-    expect(k.t.store.bots.runs.runJournal(k.started.run.id).length).toBe(journalBefore);
+    const during = k.t.store.bots.runs.runJournal(k.started.run.id).slice(journalBefore);
+    expect(during).toHaveLength(1);
+    expect(during[0]).toMatchObject({ action: "amend_approval", place: "pc", checked: expect.stringContaining("승인했습니다") });
     expect(k.t.store.amend.get(made.id)!.state).toBe("approved");
     const restarted = amendParts(k.t, { clock: k.clock });
     await restarted.amend.resumeAll();
@@ -358,3 +362,66 @@ describe("cards", () => {
 });
 
 export type { WorkflowStep };
+
+describe("HNMR amendment evidence and ledger", () => {
+  it("distinguishes criteria with a recorded output from untraced results and vendor-only wording", async () => {
+    const k = await kit();
+    await moveTo(k, 2);
+    const run = k.t.runs.run(k.started.run.id);
+    const revision = k.t.store.bots.revisions(run.proposalId!).find((r) => r.hash === run.revisionHash)!;
+    const base = { ...revision, doneCriteria: ["숫자 대조", "보낼 문구"], criteriaOpen: [{ n: 1, open: "결과-1.md" }, { n: 2, open: "결과-2.md" }] };
+    const raw = JSON.stringify(run.steps);
+    const vendor = { ...base, title: "업체에 보낼 요청 문구" };
+    expect(priorResults(run, vendor, () => base).every((r) => r.state === "unchanged")).toBe(true);
+    const changed = { ...base, doneCriteria: ["두 개 독립 근거 대조", "보낼 문구"] };
+    const results = priorResults(run, changed, () => base);
+    expect(results.find((r) => r.path === "결과-1.md")).toMatchObject({ state: "affected", sha256: run.steps[0]!.outputs.find((o) => o.path === "결과-1.md")!.sha256 });
+    expect(results.find((r) => r.path === handoverPath(run.steps[0]!))?.state).toBe("unknown");
+    expect(JSON.stringify(run.steps)).toBe(raw);
+  });
+
+  it("pins completed results and records each approval, in-flight choice, review and shorten action at its actual place", async () => {
+    const steps = THREE.map((step, i) => i === 1 ? { ...step, nature: "criteria", why: "서식만 맞춤" } : step);
+    const k = await kit({ steps });
+    const { t, started, amend } = k;
+    const ledger = new LedgerService({ store: t.store.ledger, bots: t.store.bots, cards: t.store.cards, grants: t.store.grants,
+      team: (id) => t.store.bots.provisions.team(id), works: () => t.manager.view.works,
+      notes: { read: (work) => t.projects.note(work), write: (...args) => t.projects.writePlanSpan(...args) },
+      publish: (event) => t.bus.publish(event), subscribe: (listener) => t.bus.subscribe(listener), now: () => t.clock.now });
+    amend.set({ ledger });
+    try {
+      await moveTo(k, 1);
+      const original = JSON.stringify(t.runs.run(started.run.id).steps[0]!.outputs);
+      const made = await amendProposal(t, k.parts, started.run.id, (draft) => ({ ...draft, use: "repeated", steps: draft.steps.map((s) =>
+        s.seq <= 2 ? { ...s, instruction: s.instruction + " · 바뀐 판단 기준 대조" } : s) }));
+      const approved = await amend.approveRoute(made.id, made.revision.hash, null, true, "slack");
+      expect(approved.amendment?.state).toBe("choosing");
+      expect(ledger.runLedger(started.run.id).items.filter((e) => e.kind === "amend_approval")).toHaveLength(1);
+      const choice = amend.cards().find((c) => c.kind === "amend_inflight")!;
+      await amend.decide(choice, "keep", "phone");
+      const preview = amend.preview(made.id), output = preview.results!.find((r) => r.path === "결과-1.md")!;
+      expect(output).toMatchObject({ state: "affected", attempt: 1 });
+      expect(JSON.stringify(t.runs.run(started.run.id).steps[0]!.outputs)).toBe(original);
+      const decision = amend.reviewResult(made.id, output.id, made.revision.hash, "keep", "인용 페이지는 그대로 사용한다", "pc");
+      expect(decision.results!.find((r) => r.id === output.id)?.decision?.reason).toBe("인용 페이지는 그대로 사용한다");
+      amend.reviewResult(made.id, output.id, made.revision.hash, "keep", "인용 페이지는 그대로 사용한다", "pc");
+      expect(() => amend.reviewResult(made.id, output.id, made.revision.hash, "revise", "다른 이유", "pc")).toThrow(/이미 판단/);
+
+      // Persist a finished fixture after this work. The offer and reply use the real services and journal.
+      const run = t.runs.run(started.run.id);
+      t.store.bots.runs.saveRun({ ...run, state: "done", use: "repeated", endedAt: t.clock.now });
+      const offer = amend.shortenFor(t.runs.run(run.id))!;
+      expect(offer.items).toHaveLength(1);
+      const shorten = amend.cards().find((c) => c.kind === "shorten_suggestion")!;
+      await amend.decide(shorten, "keep", "telegram");
+      expect(amend.shortenFor(t.runs.run(run.id))).toBeNull();
+      const events = ledger.runLedger(run.id).items.filter((item) => ["amend_approval", "amend_inflight", "review_result", "shorten_offer", "shorten_answer"].includes(item.kind));
+      expect(events.map((item) => [item.kind, item.place, item.unit])).toEqual([
+        ["amend_approval", "slack", "decided_card"], ["amend_inflight", "phone", "decided_card"], ["review_result", "pc", "decided_card"],
+        ["shorten_offer", null, "system_first"], ["shorten_answer", "telegram", "chose"] ]);
+      expect(new Set(events.map((e) => e.journalId)).size).toBe(5);
+      expect(events[1]).toMatchObject({ attempt: 1, stepSeq: 2 });
+      expect(ledger.runLedger(run.id).items.filter((e) => e.kind === "plan_approval")).toHaveLength(1);
+    } finally { ledger.close(); }
+  });
+});

@@ -1509,7 +1509,7 @@ export class SessionManager {
    * `fixedId` (0.5.7 B3, provisioning only — never from an HTTP body): the id decided and recorded before the work is
    * made, so a repeated or resumed creation makes this one work and never another; the work with that id when it exists.
    */
-  createWork(request: CreateWorkRequest, fixedId?: string): Work {
+  createWork(request: CreateWorkRequest, fixedId?: string, expertHome?: Work["expertHome"]): Work {
     if (fixedId !== undefined) {
       if (!/^[A-Za-z0-9-]{8,80}$/.test(fixedId)) throw new HttpError(400, "work_id", "정해 둔 작업 id가 올바르지 않습니다.");
       const existing = this.works.get(fixedId);
@@ -1540,6 +1540,7 @@ export class SessionManager {
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
+      ...(expertHome ? { expertHome } : {}),
     };
     work.defaultWorkspaceId = this.workspaces.defaultFor(work).id;
     this.saveWork(work);
@@ -1597,12 +1598,13 @@ export class SessionManager {
   }
 
   /** An expert's own place (`Work.expertHome`, 0.5.7): made with the expert in its folder's desk (bots/experts.ts). */
-  ensureExpertHome(expertId: string, title: string, cwd: string): Work {
+  ensureExpertHome(expertId: string, title: string, cwd: string, fixedId?: string): Work {
     const found = [...this.works.values()].find((work) => work.expertHome?.expertId === expertId);
+    if (fixedId && ((found && (found.id !== fixedId || found.cwd !== cwd)) || (!found && this.works.has(fixedId)))) {
+      throw new HttpError(409, "expert_home_taken", "전문가에게 예약한 작업공간이 다른 작업에 연결되어 있습니다.");
+    }
     if (found) return found;
-    const work = this.createWork({ title, titleSource: "user", cwd });
-    this.saveWork({ ...work, expertHome: { expertId } });
-    return this.requireWork(work.id);
+    return this.createWork({ title, titleSource: "user", cwd }, fixedId, { expertId });
   }
 
   /**
@@ -3656,8 +3658,8 @@ export class SessionManager {
   }
 
   private saveWork(work: Work) {
-    this.works.set(work.id, work);
     this.store.saveWork(work);
+    this.works.set(work.id, work);
     this.bus.publish({ type: "work.upserted", work });
   }
 

@@ -46,7 +46,7 @@ export function runBlock(ledger: PersonLedger): string {
     `- **답한 질문 ${ledger.counts.answered_question}**${of("answered_question").length ? `: ${list("answered_question")}` : ""}`,
     `- **정한 카드 ${ledger.counts.decided_card}**${of("decided_card").length ? `: ${list("decided_card")}` : ""}`,
     ...(ledger.counts.edited || ledger.counts.took_over ? [`- **고친 것 ${ledger.counts.edited} · 넘겨받은 것 ${ledger.counts.took_over}**`] : []),
-    `- **나를 기다린 시간** ${ledger.waitedMs > 0 ? `${durationLine(ledger.waitedMs)} (${waits.map((item) => `${flat(LEDGER_KIND_LABEL[item.kind as keyof typeof LEDGER_KIND_LABEL] ?? item.kind)} ${durationLine(item.waitedMs!)}`).join(" · ")})` : "없음"}`,
+    `- **나를 기다린 시간** ${ledger.waitedMs > 0 ? `${durationLine(ledger.waitedMs)} (${waits.map((item) => `${flat(LEDGER_KIND_LABEL[item.kind as keyof typeof LEDGER_KIND_LABEL] ?? item.kind)} ${durationLine(item.waitedMs!)}`).join(" · ")})${ledger.waitIncomplete ? " 이상 (일부 모름)" : ""}` : (ledger.waitIncomplete ? "모름" : "없음")}`,
     `- **묻지 않고 지나간 것 ${ledger.counts.passed}**${of("passed").length ? `: ${grouped(of("passed"))}` : ""}`,
     ...(of("chose").length ? [`- **내가 골라서 한 것 ${ledger.counts.chose}**: ${grouped(of("chose"))}`] : []),
     `- **시스템이 먼저 꺼낸 말 ${ledger.counts.system_first}**${of("system_first").length ? `: ${grouped(of("system_first"))}` : ""}`,

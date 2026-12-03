@@ -11,7 +11,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   if (!body.length) return {};
   try {
     const parsed = JSON.parse(body.toString("utf8")) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
+    return parsed as Record<string, unknown>;
   } catch { throw new HttpError(400, "invalid_json", "JSON 형식이 아닙니다."); }
 }
 
@@ -30,7 +31,12 @@ export async function handleSheets(sheets: SheetService, req: IncomingMessage, r
   if (parts.length === 2 && method === "GET") return (sendJson(res, 200, sheets.view()), true);
   if (parts.length === 3 && parts[2] === "settings" && method === "PUT") return (sendJson(res, 200, sheets.setSettings(await readJson(req))), true);
   if (parts.length === 3 && parts[2] === "template" && method === "GET") return (sendJson(res, 200, sheets.template()), true);
-  if (parts.length === 3 && parts[2] === "template" && method === "PUT") return (sendJson(res, 200, sheets.writeTemplate((await readJson(req)).text)), true);
+  if (parts.length === 3 && parts[2] === "template" && method === "PUT") {
+    const body = await readJson(req);
+    const template = "text" in body ? sheets.writeTemplate(body.text, body.format) : sheets.selectTemplate(body.format);
+    return (sendJson(res, 200, template), true);
+  }
+  if (parts.length === 4 && parts[2] === "archive" && method === "GET") return (sendJson(res, 200, sheets.archived(parts[3]!)), true);
   if (parts.length === 3 && parts[2] === "live" && method === "GET") return (sendJson(res, 200, sheets.live()), true);
   // scripts/sheets-check.ts only (WORKBENCH_SHEETS_RIG=1; 404 otherwise): make the week ending at `until` now.
   if (parts.length === 4 && parts[2] === "rig" && parts[3] === "make" && method === "POST") {
@@ -42,6 +48,6 @@ export async function handleSheets(sheets: SheetService, req: IncomingMessage, r
     return (sendJson(res, 200, page), true);
   }
   if (parts.length === 4 && parts[3] === "open" && method === "POST") return (sendJson(res, 200, sheets.open(parts[2]!)), true);
-  if (parts.length === 4 && parts[3] === "keep" && method === "POST") return (sendJson(res, 200, sheets.keep(parts[2]!)), true);
+  if (parts.length === 4 && parts[3] === "keep" && method === "POST") return (sendJson(res, 200, sheets.keep(parts[2]!, (await readJson(req)).answers)), true);
   return false;
 }

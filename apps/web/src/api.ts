@@ -678,8 +678,10 @@ export class Api {
   editPdf = (artifactId: string, edit: { rotate?: { pages: number[]; degrees: number }[]; delete?: number[] }) =>
     this.request<Artifact>("POST", `/api/artifacts/${artifactId}/pdf-edit`, edit);
   proposal = (proposalId: string) =>
-    this.request<{ proposal: Proposal; artifact: Artifact; base: string; proposed: string; current: string }>("GET", `/api/proposals/${proposalId}`);
+    this.request<{ proposal: Proposal; artifact: Artifact; base: string; proposed: string; current: string; merge?: import("@workbench/contracts").ProposalMergePreview }>("GET", `/api/proposals/${proposalId}`);
   applyProposal = (proposalId: string) => this.request<{ proposal: Proposal; artifact: Artifact }>("POST", `/api/proposals/${proposalId}/apply`);
+  mergeProposal = (id: string, input: { revision: number; fingerprint: string; choices: ("current" | "proposed")[] }) =>
+    this.request<{ proposal: Proposal; artifact: Artifact }>("POST", `/api/proposals/${encodeURIComponent(id)}/merge`, input);
   discardProposal = (proposalId: string) => this.request<Proposal>("POST", `/api/proposals/${proposalId}/discard`);
   /** Images pasted into Markdown documents: the R2 settings (never the secret), "연결 확인", an upload. */
   imageUpload = () => this.request<ImageUploadView>("GET", "/api/image-upload");

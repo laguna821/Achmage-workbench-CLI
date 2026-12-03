@@ -9,6 +9,8 @@ import type { Expert, MemoryCandidate, MemoryChange } from "@workbench/contracts
 /** What the gateway last saw of an expert's two files. */
 export type ExpertFiles = { roleRevision: number; roleHash: string; memoryHash: string };
 export type ExpertRow = { expert: Expert; files: ExpertFiles };
+/** Recipient resources reserved together before a fixed-ID creation touches the filesystem. */
+export type ExpertCreation = { expert: Expert; role: string };
 
 type Row = Record<string, unknown>;
 
@@ -20,6 +22,9 @@ export class ExpertStore {
     db.exec(`
       CREATE TABLE IF NOT EXISTS experts (
         id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, profile_id TEXT NOT NULL, json TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS expert_creations (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, profile_id TEXT NOT NULL UNIQUE, json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS expert_memory_candidates (
         id TEXT PRIMARY KEY, expert_id TEXT NOT NULL, state TEXT NOT NULL, json TEXT NOT NULL, at INTEGER NOT NULL
@@ -45,7 +50,31 @@ export class ExpertStore {
   }
 
   slugTaken(slug: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 AS found FROM experts WHERE slug = ?").get(slug));
+    return Boolean(this.db.prepare("SELECT 1 FROM experts WHERE slug = ? UNION ALL SELECT 1 FROM expert_creations WHERE slug = ?").get(slug, slug));
+  }
+
+  creation(id: string): ExpertCreation | null {
+    const row = this.db.prepare("SELECT json FROM expert_creations WHERE id = ?").get(id);
+    return row ? JSON.parse(String(row.json)) as ExpertCreation : null;
+  }
+
+  pendingName(name: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM expert_creations WHERE name = ?").get(name));
+  }
+
+  reservedProfileOwner(profileId: string): string | null {
+    const row = this.db.prepare("SELECT name FROM expert_creations WHERE profile_id = ?").get(profileId);
+    return row ? String(row.name) : null;
+  }
+
+  reserveCreation(plan: ExpertCreation) {
+    const { id, name, slug, profileId } = plan.expert;
+    this.db.prepare("INSERT INTO expert_creations (id, name, slug, profile_id, json) VALUES (?, ?, ?, ?, ?)")
+      .run(id, name, slug, profileId, JSON.stringify(plan));
+  }
+
+  finishCreation(id: string) {
+    this.db.prepare("DELETE FROM expert_creations WHERE id = ?").run(id);
   }
 
   byProfile(profileId: string): Expert | null {

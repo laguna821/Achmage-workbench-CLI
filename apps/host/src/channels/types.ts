@@ -1,4 +1,5 @@
 import type { ChannelKind } from "@workbench/contracts";
+import type { OutFile } from "./files.ts";
 import type { TableStyle } from "./format.ts";
 
 // What a messenger platform has to do, and nothing more. Pairing, who may speak, which
@@ -27,6 +28,8 @@ export type Inbound =
       thread?: string;
       /** 0.5.8 51c: the message this one answers (Telegram's reply chain; Slack: absent). */
       replyTo?: string;
+      /** Provider message identifier, used to answer a new line in its original thread or reply chain. */
+      messageId?: string;
       /** 0.5.8 51c: the message was forwarded from elsewhere (it says nothing of the person's own decision). */
       forwarded?: boolean;
     }
@@ -52,7 +55,9 @@ export type Inbound =
 export type Button = { label: string; token: string };
 /** `webApp`: a keyboard button that opens a Mini App (Telegram: only such a button lets it send data back). */
 export type Out = {
-  text: string; buttons?: Button[][]; files?: { path: string; name: string; mime: string; caption?: string }[]; silent?: boolean; webApp?: { label: string; url: string };
+  text: string; buttons?: Button[][]; files?: OutFile[]; silent?: boolean; webApp?: { label: string; url: string };
+  /** A result going to a Slack project channel. Check the current audience immediately before sharing. */
+  privateRecipient?: string;
   /** The text is an engine's markdown: the core makes it readable text + `marks` before an adapter sees it. */
   markdown?: boolean;
   /**
@@ -189,6 +194,7 @@ export interface ChannelAdapter {
   createChannel?(name: string): Promise<string | null>;
   /** 0.5.8 51c, Slack: invite the paired person to a channel the bot made (`conversations.invite`). */
   invite?(channelId: string, userId: string): Promise<boolean>;
+  privateChannelFor?(channelId: string, userId: string): Promise<boolean>;
   /** 0.5.8 51c, Slack: the bot token's scopes as Slack last reported them (`x-oauth-scopes`), or null before it was read. */
   scopes?(): string[] | null;
   /** 0.5.8 51c, Slack: read the bot token's scopes again (auth.test); the list, or null when it could not be read. */

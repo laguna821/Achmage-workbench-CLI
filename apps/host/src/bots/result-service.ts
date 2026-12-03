@@ -7,7 +7,7 @@ import { placeOf } from "./card-http.ts";
 import { journalText } from "./journal-text.ts";
 import type { LedgerExtraItem } from "./ledger-count.ts";
 import { runResults } from "./result-facts.ts";
-import type { ResultStore } from "./result-store.ts";
+import { resultKey, type ResultStore } from "./result-store.ts";
 import type { RunStore } from "./run-store.ts";
 
 // The result where it will be used (0.5.8 unit 53c, C2): the four facts of every result of a run, the person's opening of
@@ -48,12 +48,19 @@ export class ResultService {
 
   results(runId: string): RunResults {
     const run = this.run(runId);
-    return runResults(run, {
+    const view = runResults(run, {
       opened: (artifactId, revision) => this.options.store.opened(artifactId, revision),
       openings: (artifactId) => this.options.store.openings(artifactId),
       handed: (id, path, revision) => this.options.store.handed(id, path, revision),
       documentAt: (workId, path) => this.documentAt(workId, path),
     });
+    if (this.options.store.audienceHeld(runId)) view.deliveryHeld = true;
+    const files = new Map(this.options.store.files(runId).map(file => [file.key, file.pdf]));
+    for (const result of view.results) {
+      const pdf = result.sha256 && files.get(resultKey(runId, { ...result, sha256: result.sha256 }));
+      if (pdf) result.mobilePdf = pdf;
+    }
+    return view;
   }
 
   /**

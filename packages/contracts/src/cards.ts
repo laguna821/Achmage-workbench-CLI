@@ -139,7 +139,10 @@ export type CardSubject = {
   caseId?: string | null;
   case?: string | null;
   proposalId?: string | null;
+  /** Approved or offered bytes used to build the displayed proposal card. */
+  proposalHash?: string;
   proposal?: string | null;
+  localAccessChoice?: boolean;
   grantId?: string | null;
 };
 
@@ -219,7 +222,7 @@ export type CardsList = {
 };
 
 /** `POST /api/bots/cards/:id/decide` body (the place is NOT in it: the gateway writes it from the route). */
-export type CardDecideInput = { choiceId: string; revision: string; text?: string };
+export type CardDecideInput = { choiceId: string; revision: string; text?: string; localAccess?: boolean };
 
 /** What deciding answered. `again`: the same revision was decided before — this is that one result. */
 export type CardDecision = { cardId: string; revision: string; choiceId: string; place: CardPlace; at: number; again: boolean; line: string };

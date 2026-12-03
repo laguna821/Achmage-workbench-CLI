@@ -39,6 +39,11 @@ export class HandsStore {
       sha256: String(row.sha256 ?? "") || null, messageId: String(row.message_id), chatId: String(row.chat_id), thread: row.thread === null || row.thread === undefined ? null : String(row.thread), at: Number(row.at) };
   }
 
+  forStep(bindingId: string, stepId: string): HandNoticeRow | null {
+    const row = this.db.prepare("SELECT * FROM mobile_hand_notices WHERE binding_id=? AND step_id=? ORDER BY at DESC, rowid DESC LIMIT 1").get(bindingId, stepId);
+    return row ? this.row(row) : null;
+  }
+
   has(bindingId: string, stepId: string, sha256: string | null): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM mobile_hand_notices WHERE binding_id = ? AND step_id = ? AND sha256 = ?").get(bindingId, stepId, sha256 ?? ""));
   }

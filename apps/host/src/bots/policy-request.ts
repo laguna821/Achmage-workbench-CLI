@@ -179,7 +179,12 @@ export function codexRequest(method: string, params: unknown, workCwd: string, s
     // without the sandbox). None of these is "run this command as the grant allows": `other`, never allowed by a grant.
     const reason = typeof fields.reason === "string" && fields.reason.trim() ? fields.reason.trim() : null;
     if (reason || fields.proposedExecpolicyAmendment || (Array.isArray(fields.proposedNetworkPolicyAmendments) && fields.proposedNetworkPolicyAmendments.length) || fields.additionalPermissions || seen.askedBefore?.(codexApprovalKey(fields))) {
-      return other("샌드박스 밖 실행·권한 넓히기", [command, reason].filter(Boolean).join(" — ") || null, method);
+      const request = other("샌드박스 밖 실행·권한 넓히기", [command, reason].filter(Boolean).join(" — ") || null, method);
+      // An offer to remember a prefix is separate from accepting this exact command once.
+      if (command && !fields.additionalPermissions && (!fields.proposedNetworkPolicyAmendments || (Array.isArray(fields.proposedNetworkPolicyAmendments) && fields.proposedNetworkPolicyAmendments.length === 0))) {
+        return { ...request, targets: [command], cwd: real(cwd, workCwd) };
+      }
+      return request;
     }
     return command ? { kind: "command", targets: [command], title: "이 명령을 실행할까요?", detail: command, cwd: real(cwd, workCwd), tool: method } : other("명령", null, method);
   }

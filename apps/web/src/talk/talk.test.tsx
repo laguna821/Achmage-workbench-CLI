@@ -159,6 +159,20 @@ describe("the talk header", () => {
     expect(api.calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/api/experts/talk/talks/t1/keep", "/api/experts/talk/talks/t1/project"]);
   });
 
+  it("selects original person-authored transcript ids and keeps just those utterances", async () => {
+    const api = fakeApi(routes((call) => call.path.endsWith("/mine")
+      ? [{ id: "user:a", text: "첫 논문에 관해 물었다." }, { id: "user:b", text: "반례를 다음 강의에서 검토한다." }]
+      : call.path.endsWith("/keep") ? { path: "/work/선택.md", where: "expert", mine: 1, summary: false } : undefined));
+    render(<TalkHeader api={api} state={stateWith()} session={talkSession} onOpenSession={vi.fn()} onOpenPath={vi.fn()} onOpenArtifact={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "남길 말 고르기" }));
+    const choice = await screen.findByRole("checkbox", { name: "반례를 다음 강의에서 검토한다." });
+    expect((screen.getByRole("button", { name: "고른 말 남기기" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(choice);
+    fireEvent.click(screen.getByRole("button", { name: "고른 말 남기기" }));
+    await screen.findByText(/선택.md/);
+    expect(api.calls.find((call) => call.path.endsWith("/keep"))?.body).toEqual({ itemIds: ["user:b"] });
+  });
+
   it("줄거리: the AI's lines are marked apart; an edit is saved with the revision read; a change meanwhile says so and keeps the person's words", async () => {
     let revision = 4;
     const puts: unknown[] = [];

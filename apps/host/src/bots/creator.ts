@@ -106,11 +106,11 @@ export const REENTRY_PARTS: Record<CreatorReentry, string> = {
  * 0.5.8 53c — the result where it will be used (E5 · C2 · A2), its own versioned part after the 0.5.8 part. Each rule
  * ends with what it is there to prevent (rule 9).
  */
-export const CREATOR_RESULT_VERSION = 1;
+export const CREATOR_RESULT_VERSION = 2;
 export const CREATOR_RESULT_PART = [
   `[받는 쪽의 꼴 · 결과를 쓰일 자리에서 · 크리에이터 안내 더하기 · ${CREATOR_RESULT_VERSION}판]`,
-  "R1. 받는 사람이 요구하는 꼴(HWPX · HWP · DOCX)이 있으면 그 결과를 내는 단계에 resultForm 을 적고, 바로 뒤에 규칙 단계 하나를 둡니다: { \"nature\": \"rule\", \"tool\": { \"kind\": \"converter\", \"name\": \"hwpx\" }, \"why\": \"…\" }. 그 단계는 Workbench가 엔진 턴 없이 끝에서 바꿉니다. 팀은 Markdown으로 일합니다. (막으려는 것: 꼴 맞추기를 엔진 턴과 사람의 확인에 태우는 것)",
-  "R2. PDF · PPTX · XLSX는 Workbench가 Markdown에서 만들지 못합니다. 그 꼴이 꼭 필요하면 팀원이 만드는 단계로 쓰거나 사람이 바꾼다고 적으세요. (막으려는 것: 할 수 없는 변환을 계획에 넣는 것)",
+  "R1. 받는 사람이 요구하는 꼴(HWPX · HWP · DOCX · PDF)이 있으면 그 결과를 내는 단계에 resultForm 을 적고, 바로 뒤에 규칙 단계 하나를 둡니다: { \"nature\": \"rule\", \"tool\": { \"kind\": \"converter\", \"name\": \"hwpx\" }, \"why\": \"…\" }. 그 단계는 Workbench가 엔진 턴 없이 끝에서 바꿉니다. 팀은 Markdown으로 일합니다. (막으려는 것: 꼴 맞추기를 엔진 턴과 사람의 확인에 태우는 것)",
+  "R2. PPTX · XLSX는 Workbench가 Markdown에서 만들지 못합니다. 그 꼴이 꼭 필요하면 팀원이 만드는 단계로 쓰거나 사람이 바꾼다고 적으세요. (막으려는 것: 할 수 없는 변환을 계획에 넣는 것)",
   "R3. 완료 기준은 \"무엇을 열어 보면 아는가\"로 씁니다. 그 파일이 정해져 있으면 criteriaOpen: [{ \"n\": 기준 번호, \"open\": \"프로젝트 안의 경로\" }]. (막으려는 것: AI의 보고를 결과로 믿는 것)",
   "R4. 역할에 스킬을 붙이면 skillWhy 에 그 스킬을 고른 까닭을 한 줄로 적습니다. (막으려는 것: 고른 이유 없이 스킬이 붙는 것)",
   "R5. 쓰임이 되풀이 · 남에게 넘김이면 인계 문서의 근거(기록에서 확인 / 해석 / 아직 모름)는 Workbench가 단계 요청에 넣습니다. 단계 지시에 다시 쓰지 마세요. (막으려는 것: 같은 지시를 두 번 쓰는 것)",

@@ -9,6 +9,7 @@ import { LAPSE_MS } from "./talk-rules.ts";
 import { frontMatter, matchNote, noteFields, oldEnough, quoteLines, termsOf, whySentence, wordsOf } from "./revive-rules.ts";
 import { ReviveService } from "./revive-service.ts";
 import { readVault } from "./revive-vault.ts";
+import { pairOn } from "./offer-kit.ts";
 import { AskStore } from "./ask-store.ts";
 import { cleanTalkKits, expertWithDesk, settleTalk, talkKit, userItems, type TalkKit } from "./talk-kit.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -199,6 +200,7 @@ describe("되살리기 through the talk unit's invitation rules (HC-08)", () => 
     kit.setVault(mirror.root);
     const wire = attachAsk({ bots: kit.bots, store: kit.store, manager: kit.manager, experts: kit.experts, grants: kit.grants, bus: kit.bus, scrub: (text) => text, dataDir: kit.dataDir,
       talk: kit.wire.talk, cases: kit.cases, vault: { root: () => mirror.root, hidden: (path, folder) => mirror.isHidden(path) || (folder && mirror.isHidden(`${path}/_.md`)) }, channel: null, tickMs: 3_600_000, now: () => kit.clock.now });
+    if (kit.wire.messenger) kit.wire.messenger.neverRevived = (id) => wire.revive.never(id);
     wires.push(wire);
     return wire;
   }
@@ -230,6 +232,36 @@ describe("되살리기 through the talk unit's invitation rules (HC-08)", () => 
     expect(kit.wire.talk.topics()).toEqual([]);
     expect(kit.wire.talk.view(expert.id).topics.find((entry) => entry.id === topic!.id)!.state).toBe("lapsed");
     expect(kit.wire.talk.talks(expert.id).filter((entry) => entry.topicId === topic!.id)).toEqual([]);
+    expect(treeHash(root)).toBe(before);
+  });
+
+  it.each(["telegram", "slack"] as const)("%s can decline every future invitation about this exact old note in its original chat", async (kind) => {
+    const kit = await talkKit({ slack: true });
+    const adapter = kit[kind]!;
+    const userId = kind === "telegram" ? "555" : "U0PERSON";
+    await pairOn(kit, adapter, userId);
+    const root = join(kit.dir, "fixture-vault");
+    fixtureVault(root, kit.clock.now);
+    const before = treeHash(root);
+    const { expert } = expertWithDesk(kit);
+    const wire = wired(kit, root);
+    const coffee = await kit.wire.talk.startCoffee(expert.id, { subject: "실험 이야기" });
+    await settleTalk(kit);
+    thread(kit, expert, coffee, "수율 용매\n");
+    kit.wire.talk.setFrequency(expert.id, "weekly");
+    const [topic] = wire.revive.tick();
+    await settleTalk(kit);
+    const key = adapter.buttonOf("이 노트 다시 제안하지 않기", userId);
+    kit.core.commandLevel = () => "off";
+    await adapter.deliver(adapter.press(key.token, { userId, messageId: key.messageId }));
+    expect(wire.revive.nevers()).toEqual([]);
+    kit.core.commandLevel = () => "read_stop";
+    await adapter.deliver(adapter.press(key.token, { userId, messageId: key.messageId }));
+    await settleTalk(kit);
+    expect(wire.revive.nevers().map((entry) => entry.path)).toEqual([topic!.note!.path]);
+    expect(adapter.edits.some((entry) => entry.out.text.includes("이 노트는 다시 제안하지 않습니다."))).toBe(true);
+    expect(kit.wire.talk.topicOf(topic!.id)?.state).toBe("set_aside");
+    expect(wire.revive.look(expert.id, true)?.note?.path).not.toBe(topic!.note!.path);
     expect(treeHash(root)).toBe(before);
   });
 

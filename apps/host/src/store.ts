@@ -24,6 +24,7 @@ import { OutwardStore } from "./bots/outward-store.ts";
 import { LedgerStore } from "./bots/ledger-store.ts";
 import { AmendStore } from "./bots/amend-store.ts";
 import { ResultStore } from "./bots/result-store.ts";
+import { HandonStore } from "./bots/bundle-store.ts";
 import { SheetStore } from "./bots/sheet-store.ts";
 
 // Local state only: works, folders, sessions, transcript items and request ids.
@@ -172,6 +173,8 @@ export class Store {
     this.ask = new AskStore(this.db);
     this.ledger = new LedgerStore(this.db);
     this.results = new ResultStore(this.db);
+    // 0.5.8 55b: 건네기 — what was received, the view each team / expert opens in, E3 candidate lines (new tables only).
+    this.handon = new HandonStore(this.db);
     // 0.5.8 55c: the pages made by rule (new tables only).
     this.sheets = new SheetStore(this.db, { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) });
     // 0.5.8 55a: amended plans, 「더 짧게」, tools-changed (bots/amend-store.ts; new tables only).
@@ -213,6 +216,8 @@ export class Store {
   readonly ledger: LedgerStore;
   /** What a person did with a result: revisions opened, 「이 결과로 넘긴다」 (0.5.8 53c, bots/result-store.ts). */
   readonly results: ResultStore;
+  /** 건네기 · 쓰는 사람의 보기 · 막힌 자리 (0.5.8 55b, bots/bundle-store.ts). */
+  readonly handon: HandonStore;
   /** 넘겨주는 글 · 보여 줄 한 장 · 주간 돌아보기 (0.5.8 55c, bots/sheet-store.ts). */
   readonly sheets: SheetStore;
   /** 0.5.8 55a: amended plans applied to runs, 「더 짧게」 suggestions, tools-changed baselines (bots/amend-store.ts). */

@@ -6,6 +6,8 @@ import {
   type Artifact, type ProposalStep, type ResultForm, type StepConverted, type StepOutput, type WorkflowRun, type WorkflowStep,
 } from "@workbench/contracts";
 import { GENERAL_DEFAULT_TEMPLATE, exportPath, type ExportedDocument, type ExportOptions } from "../hangul-convert.ts";
+import type { IeumOffice } from "../ieumoffice.ts";
+import { resultPdf } from "./result-pdf.ts";
 import { checkFile } from "./run-files.ts";
 
 // 받는 쪽의 꼴 (0.5.8 53c, plan § 5 E5, HC-18): a plan step `{ nature: "rule", tool: { kind: "converter", name: "hwpx" } }`
@@ -128,8 +130,13 @@ function outputPath(step: WorkflowStep, sourcePath: string, sourceAbs: string, f
 }
 
 /** `HangulConvert.exportBytes` as a `FormMaker` (HWPX / HWP: the 기본 template; DOCX: the IeumOffice command line). */
-export function exportMaker(exportBytes: (text: string, sourcePath: string, root: string, options: ExportOptions) => Promise<ExportedDocument>): FormMaker {
+export function exportMaker(exportBytes: (text: string, sourcePath: string, root: string, options: ExportOptions) => Promise<ExportedDocument>, office: () => Pick<IeumOffice, "run"> | null = () => null): FormMaker {
   return (form, markdown, sourceAbs, root) => {
+    if (form === "pdf") {
+      return resultPdf(office(), Buffer.from(markdown), sourceAbs).then(({ bytes, pages }) => ({
+        bytes, warnings: [], template: "전체 PDF", converter: { converter: "ieumoffice", version: "md → pdf", preset: `전체 ${pages}쪽` },
+      }));
+    }
     if (form !== "hwpx" && form !== "hwp" && form !== "docx") return Promise.reject(new Error(CANNOT_MAKE_LINE));
     return exportBytes(markdown, sourceAbs, root, { format: form, template: GENERAL_DEFAULT_TEMPLATE });
   };

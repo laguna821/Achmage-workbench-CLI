@@ -21,14 +21,14 @@ export const RESULT_FORM_LABEL: Record<ResultForm, string> = { hwpx: "HWPX(한�
 
 /**
  * What makes each form from Markdown on the gateway today (ux/reports/result-058-report.md § 1): the bundled kordoc core
- * (HWPX), that HWPX saved by the one rhwp engine (HWP), the bundled IeumOffice command line (DOCX). null: nothing bundled
+ * (HWPX), that HWPX saved by the one rhwp engine (HWP), the bundled IeumOffice command line (DOCX and full PDF). null: nothing bundled
  * makes it from Markdown without an engine turn.
  */
 export const RESULT_CONVERTERS: Record<ResultForm, { tool: string; label: string } | null> = {
   hwpx: { tool: "kordoc", label: "kordoc(한글 문서 만들기)" },
   hwp: { tool: "kordoc + rhwp", label: "kordoc로 HWPX를 만든 뒤 rhwp로 HWP 저장" },
   docx: { tool: "ieumoffice", label: "이음오피스 변환(md → docx)" },
-  pdf: null, pptx: null, xlsx: null,
+  pdf: { tool: "ieumoffice", label: "이음오피스 전체 PDF 내보내기" }, pptx: null, xlsx: null,
 };
 
 /** Readiness and the plan, for a form nothing bundled makes. */
@@ -122,7 +122,14 @@ export type HandOverCard = {
   marked: HandOverMark | null;
 };
 
+/** Local conversion of this exact result revision for the requester’s messenger. Delivery is recorded separately. */
+export type ResultPdfState =
+  | { state: "pending" }
+  | { state: "ready" | "original"; pages: number; sha256: string }
+  | { state: "failed"; reason: string };
+
 export type RunResult = {
+  mobilePdf?: ResultPdfState;
   stepId: string;
   seq: number;
   role: string;
@@ -148,6 +155,7 @@ export type CriterionView = { id: string; n: number; text: string; state: "open"
 /** `GET /api/bots/runs/:id/results`. */
 export type RunResults = {
   runId: string;
+  deliveryHeld?: boolean;
   use: PlanUse | null;
   results: RunResult[];
   criteria: CriterionView[];

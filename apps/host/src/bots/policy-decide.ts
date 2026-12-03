@@ -35,6 +35,8 @@ export type PolicyContext = {
   fixed: FixedDeny;
   /** MCP servers the gateway itself handed this conversation's engine (by its own registration); others are not Workbench's. */
   gatewayServers?: string[];
+  /** Owner selected local work for this team's member and this turn. */
+  localTeam?: boolean;
   /** For the deny list: the best place a word reaches, also through a broken link (default `denyResolve`). */
   denyResolve?: (path: string, cwd: string) => string | null;
   /** For coverage: a word or path as a real path, links followed (null: only the shell knows it, or a broken link). */
@@ -83,6 +85,12 @@ function hostListed(target: string, listed: string[]): boolean {
 
 const isPerson = (actor: RequestActor | null | undefined) => isPersonActor(actor);
 
+/** Only the single command of a Codex approval, never extra rights or a lasting policy amendment. */
+export function executionOf(request: PermissionRequest): PermissionRequest {
+  return request.kind === "other" && request.tool === "item/commandExecution/requestApproval" && request.cwd && request.targets.length === 1
+    ? { ...request, kind: "command" } : request;
+}
+
 /** The one decision (see the file head). Pure: everything it reads is in its arguments. */
 export function decide(context: PolicyContext, actor: RequestActor | null | undefined, request: PermissionRequest): PolicyDecision {
   const { grant } = context;
@@ -91,11 +99,12 @@ export function decide(context: PolicyContext, actor: RequestActor | null | unde
   const denyWord = context.denyResolve ?? context.resolve ?? denyResolve;
 
   // 1. the fixed deny list
-  const fixed = denied(context, request, denyWord);
+  const specific = executionOf(request);
+  const fixed = denied(context, specific, denyWord);
   if (fixed) return { decision: "deny", rule: fixed.rule, message: `${DENY_LINE} (${fixed.reason})` };
 
   // 2. outside effects: never allowed in 0.5.7
-  const effect = request.effect ?? effectOf(request);
+  const effect = specific.effect ?? effectOf(specific);
   if (effect) {
     const word = grant.effects[effect] ?? "deny";
     if (word === "ask" && !context.unattended) return { decision: "ask" };
@@ -106,12 +115,12 @@ export function decide(context: PolicyContext, actor: RequestActor | null | unde
   const inForce = grant.state === "active" && (grant.budget.expiresAt === null || grant.budget.expiresAt > context.now);
   const usage = context.usage;
   const blocked = !inForce ? `grant:${grant.state === "active" ? "expired" : grant.state}`
-    : !grant.engines.includes(context.provider) ? "engine"
+    : !context.localTeam && !grant.engines.includes(context.provider) ? "engine"
     : usage && (usage.runsToday > grant.budget.maxRunsPerDay || usage.concurrent > grant.budget.maxConcurrent || (usage.steps ?? 0) > grant.budget.maxSteps) ? "budget"
     : null;
   if (!blocked) {
     if (context.once?.(request)) return { decision: "allow", grantId: grant.id, grantRevision: grant.revision, rule: "once" };
-    const rule = insideGrant(context, request, resolveWord);
+    const rule = insideGrant(context, context.localTeam ? specific : request, resolveWord);
     if (rule) return { decision: "allow", grantId: grant.id, grantRevision: grant.revision, rule };
   }
 
@@ -287,15 +296,15 @@ export function placeOutside(parsed: Extract<ParsedLine, { ok: true }>, cwd: str
 function insideGrant(context: PolicyContext, request: PermissionRequest, resolveWord: (path: string, cwd: string) => string | null): string | null {
   const grant = context.grant!;
   const project = context.project;
-  const writable = (path: string) => grant.files.write === "project" ? inside(project, path) : grant.files.write.some((entry) => placeEntryHolds(entry, path, project, resolveWord));
+  const writable = (path: string) => context.localTeam === true || (grant.files.write === "project" ? inside(project, path) : grant.files.write.some((entry) => placeEntryHolds(entry, path, project, resolveWord)));
   const readable = (path: string) => grant.files.read === "anywhere" || inside(project, path) || writable(path) || (context.readable ?? []).some((root) => inside(root, path))
     || (grant.files.readPaths ?? []).some((entry) => placeEntryHolds(entry, path, project, resolveWord));
   if (request.unresolved) return null;
   switch (request.kind) {
     case "read":
-      return request.targets.length && request.targets.every(readable) ? `files.read:${grant.files.read}` : null;
+      return request.targets.length && request.targets.every(readable) ? (context.localTeam ? "team:local-read" : `files.read:${grant.files.read}`) : null;
     case "edit":
-      return request.targets.length && request.targets.every(writable) ? `files.write:${grant.files.write === "project" ? "project" : "paths"}` : null;
+      return request.targets.length && request.targets.every(writable) ? (context.localTeam ? "team:local-write" : `files.write:${grant.files.write === "project" ? "project" : "paths"}`) : null;
     case "fetch":
       if (grant.network.fetch === "none") return null;
       // "read": public hosts on their scheme's own port only (a target names a port only when it is not the default).
@@ -310,7 +319,7 @@ function insideGrant(context: PolicyContext, request: PermissionRequest, resolve
       const registered = (context.gatewayServers ?? []).includes(server);
       if (GATEWAY_TOOLS.has(server) && registered) return `tools:${server}`;
       const entry = grant.tools.find((tool) => tool === `mcp:${target}` || (tool.startsWith("workbench-") && tool === server && registered));
-      return entry ? `tools:${entry}` : null;
+      return entry ? `tools:${entry}` : context.localTeam && !server.startsWith("workbench-") ? "team:local-tool" : null;
     }
     case "command":
       return commandInside(context, request, resolveWord, writable, readable);
@@ -337,7 +346,8 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
   const toolText = quotes === "literal" ? gatewayToolText(line, parsed) : null;
   // A wrapped tool line (`bash -lc '<script>'`, the way Codex shows commands): its outer form is fixed by the pattern
   // (one single-quoted word with no `'` or `\`), and the script is what the literal rule reads.
-  if (!(toolText !== null ? plainLine(toolText, "literal") : plainLine(line, quotes === "literal" ? "plain" : quotes))) return null;
+  const literal = toolText !== null ? plainLine(toolText, "literal") : plainLine(line, quotes === "literal" ? "plain" : quotes);
+  if (!literal && !(context.localTeam && (context.platform ?? process.platform) !== "win32" && parsed.opaque.length === 0)) return null;
   const toolLine = toolText !== null;
   // The line names no place outside the write scope, from a folder inside it, following each `cd` (third review T1).
   // One narrow exception: a line that is only a Workbench tool the grant lists (`workbench-peers …`) may also run from and
@@ -352,7 +362,8 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
   // Exact entries ("범위에 추가"): that line only, from that folder (T3).
   const exact = grant.commands.allow.map((entry) => EXACT_COMMAND.exec(entry)).find((match) => match && match[2] === line.trim() && resolveWord(match[1] || ".", context.project) === cwd);
   const prefixes = grant.commands.allow.filter((entry) => !entry.startsWith("exact:"));
-  const rule = (exact ? `commands:${exact[0]}` : null) ?? toolCommand(grant.tools, parsed) ?? (() => { const entry = commandCovered(line, parsed, prefixes); return entry ? `commands:${entry}` : null; })();
+  const local = context.localTeam && parsed.opaque.length === 0 && !programs.some((chain) => chain.programs.includes("workbench-credential"));
+  const rule = (exact ? `commands:${exact[0]}` : null) ?? toolCommand(grant.tools, parsed) ?? (() => { const entry = commandCovered(line, parsed, prefixes); return entry ? `commands:${entry}` : null; })() ?? (local ? "team:local-command" : null);
   if (!rule) return null;
   // Every file the line writes (redirections, rm/mv/cp…, sed -i, tee, dd of=) inside the write scope.
   // (On the gateway's tool line the text reader `shellWrites`, which does not know quotes, would take a `>` or `;` of the

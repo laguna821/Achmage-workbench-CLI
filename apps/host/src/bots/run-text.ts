@@ -86,6 +86,8 @@ export type StepRequestInput = {
   use?: import("@workbench/contracts").PlanUse | null;
   /** 0.5.8 53a (B4): the person's sentence for this attempt — the person's instruction, not material. */
   personNote?: string | null;
+  /** 0.5.8 55b (E1): the person's request line that started this run — the person's instruction, not material. */
+  request?: string | null;
 };
 
 /** The request of a step (Korean, versioned): goal, instruction, what to hand over, where to read, how to finish / ask / wait. */
@@ -96,6 +98,7 @@ export function stepRequest(input: StepRequestInput): string {
   lines.push(`[프로젝트 팀 단계 요청 v${STEP_REQUEST_VERSION}] 프로젝트 「${keep(input.projectTitle, 120)}」 · 일감 「${keep(input.runTitle, 120)}」`);
   lines.push(`${step.seq}단계(${input.stepsTotal}단계 중, ${KIND_LABEL[step.kind]}) · 맡은 역할: ${keep(step.role ?? "팀원", 40)} · 시도 ${step.attempt}`);
   lines.push(`목표: ${keep(input.goal, 600)}`);
+  if (input.request) lines.push(`사람이 맡긴 일(이번 일감에 사람이 쓴 말): ${keep(input.request, 500)} — 승인한 계획의 이 단계를 이 일에 맞춰 하세요.`);
   lines.push(`이번 단계에서 할 일: ${keep(step.instruction, 600)}`);
   if (input.personNote) lines.push(`사람의 지시(이번 시도에 사람이 붙인 말): ${keep(input.personNote, 500)} — 앞 시도의 결과는 프로젝트에 남아 있습니다. 이 말을 따라 이 단계를 다시 하세요.`);
   lines.push(`넘길 것: ${step.handsOver.length ? step.handsOver.map((entry) => keep(entry, 200)).join(", ") : "따로 정한 것 없음"}`);

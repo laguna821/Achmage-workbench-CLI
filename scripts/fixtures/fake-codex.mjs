@@ -786,7 +786,9 @@ async function handle(message) {
       const wanted = !params.searchTerm || terminal.preview.includes(params.searchTerm);
       return reply({ data: wanted ? [{ ...terminal, turns: [] }] : [], nextCursor: null, backwardsCursor: null });
     }
+    case "thread/unsubscribe": return reply({ status: "unsubscribed" });
     case "thread/fork": {
+      if (process.env.FAKE_ENGINE_ARGS_LOG) appendFileSync(process.env.FAKE_ENGINE_ARGS_LOG, `${JSON.stringify({ engine: "codex", pid: process.pid, method, config: params.config ?? null })}\n`);
       // Like Codex: a new thread with the turns through lastTurnId (inclusive), the source untouched.
       const source = threads.get(params.threadId);
       if (!source) return fail("no such thread");

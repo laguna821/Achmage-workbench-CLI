@@ -63,3 +63,7 @@
 .talk-thread-foot { display: flex; gap: var(--space-xs); }
 .talk-thread-conflict { padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line-strong); border-radius: var(--radius-well); }
 .talk-thread-conflict > p { margin: 0 0 var(--space-2xs); color: var(--text); }
+
+.talk-pick { display: grid; gap: var(--space-xs); margin: var(--space-xs) 0; border: 1px solid var(--line); }
+.talk-pick label { white-space: pre-wrap; overflow-wrap: anywhere; }
+.talk-pick button { justify-self: start; }

@@ -19,6 +19,7 @@ export type SlackMessage = { ts: string; channel: string; user?: string; bot_id?
 /** 0.5.8 51c: the scopes of the manifest Workbench hands out from 0.5.8 (0.5.7's five + the optional four). */
 export const SCOPES_057 = ["chat:write", "im:history", "files:read", "files:write", "users:read"];
 export const SCOPES_058 = [...SCOPES_057, "groups:write", "groups:write.invites", "groups:history", "pins:write"];
+export const SCOPES_059 = [...SCOPES_057, "groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"];
 
 /** Made-up tokens in the shapes Slack uses; they were never issued. */
 export const FAKE_BOT_TOKEN = "xoxb-7000000001-7000000002-" + "Fk".repeat(6) + "LoopbackOnly01";
@@ -58,7 +59,9 @@ export class FakeSlack {
   /** 0.5.8 51c: the Home tab as views.publish left it, per user. */
   readonly homes = new Map<string, Json>();
   /** 0.5.8 51c: private channels the bot made (conversations.create), with who is in them. */
-  readonly channels: { id: string; name: string; members: string[] }[] = [];
+  readonly channels: { id: string; name: string; members: string[]; private?: boolean; shared?: boolean }[] = [];
+  /** One change between staging upload bytes and sharing them to their channel. */
+  afterUpload?: () => void;
   /** 0.5.8 51c: pinned message ts per conversation. */
   readonly pins = new Map<string, string[]>();
   /** 0.5.8 51c: messages whose edit window the workspace closed (chat.update answers edit_window_closed). */
@@ -384,6 +387,7 @@ export class FakeSlack {
       // The bytes as they are (Slack also takes a multipart form; this stand-in only the raw body).
       if (fault?.kind === "cut-before" || fault?.kind === "cut-after") return void req.socket.destroy();
       entry.bytes = raw;
+      const action = this.afterUpload; this.afterUpload = undefined; action?.();
       res.writeHead(200, { "content-type": "text/plain" });
       return void res.end(`OK - ${raw.length}`);
     }
@@ -492,6 +496,15 @@ export class FakeSlack {
         for (const user of users) if (!made.members.includes(user)) made.members.push(user);
         return ok({ channel: { id: made.id } });
       }
+      case "conversations.info":
+      case "conversations.members": {
+        if (!this.scopes.includes("groups:read")) return refuse("missing_scope");
+        const made = this.channels.find(entry => entry.id === params.channel);
+        if (!made) return refuse("channel_not_found");
+        if (method === "conversations.info") return ok({ channel: { id: made.id, is_private: made.private !== false, is_shared: made.shared === true, is_member: made.members.includes(this.botUserId) } });
+        const limit = Number(params.limit ?? 100);
+        return ok({ members: made.members.slice(0, limit), response_metadata: { next_cursor: made.members.length > limit ? "more" : "" } });
+      }
       case "pins.add": {
         if (!this.scopes.includes("pins:write")) return refuse("missing_scope");
         const list = this.pins.get(String(params.channel)) ?? [];
@@ -511,6 +524,8 @@ export class FakeSlack {
         return ok({ messages: page, has_more: more, ...(more ? { response_metadata: { next_cursor: String(from + limit) } } : {}) });
       }
       case "files.info": {
+        const shared = this.messages.find(m => m.bot_id === this.botId && m.files?.some(f => f.id === params.file));
+        if (shared) return ok({ file: { id: params.file, shares: { private: { [shared.channel]: [{ ts: shared.ts, thread_ts: shared.thread_ts }] } } } });
         const entry = this.files.get(String(params.file));
         return entry ? ok({ file: { id: entry.id, name: entry.name, mimetype: entry.mimetype, size: entry.size, ...(entry.external ? { mode: "external", is_external: true } : {}), url_private_download: entry.url ?? `${this.url}/files-pri/${entry.id}/${encodeURIComponent(entry.name)}` } }) : refuse("file_not_found");
       }
@@ -528,7 +543,8 @@ export class FakeSlack {
         for (const item of list) {
           const entry = this.uploads.get(item.id)!;
           this.shared.push({ id: item.id, name: entry.name, title: item.title ?? entry.name, channel: String(params.channel_id), comment: params.initial_comment === undefined ? null : String(params.initial_comment), bytes: entry.bytes!.length });
-          this.messages.push({ ts: this.ts(), channel: String(params.channel_id), bot_id: this.botId, text: String(params.initial_comment ?? ""), files: [{ id: item.id, name: entry.name }] });
+          this.messages.push({ ts: this.ts(), channel: String(params.channel_id), bot_id: this.botId, text: String(params.initial_comment ?? ""), files: [{ id: item.id, name: entry.name }],
+            ...(params.thread_ts ? { thread_ts: String(params.thread_ts) } : {}) });
         }
         return ok({ files: list.map((item) => ({ id: item.id, title: item.title })) });
       }

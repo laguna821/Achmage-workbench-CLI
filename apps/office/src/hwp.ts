@@ -1,7 +1,7 @@
 import { connectOfficeUi } from "./ui-adapters/connect.ts";
 import { mountOfficeAi } from "./office-ai.ts";
 import { createOfficePreferences, legacyOfficePanel } from "./preferences.ts";
-import { Events, Gateway, GatewayError, handshake, listen, pageRest, post } from "./bridge.ts";
+import { Events, Gateway, GatewayError, handshake, headlessExport, listen, pageRest, post } from "./bridge.ts";
 import { recovery } from "./recovery.ts";
 import { installMcp } from "./mcp.ts";
 import type { HwpFormat, HwpStructure, MeasuredTab, MemoSnapshot, SavePreview } from "../../../packages/contracts/src/hwp.ts";
@@ -19,6 +19,7 @@ import { onTurnActivity } from "./turn-activity.ts";
 // Ieum's HWP screen owns editing, tables, memos, selection and serialization. This bridge owns
 // the Workbench revision, writer grant and recovery copy. No Electron main process is involved.
 const init = await handshake();
+const headless = headlessExport(init);
 const gateway = new Gateway(init.token), events = new Events();
 const ai = mountOfficeAi(init, gateway, events);
 // The editor's own AI dock is the document's 문서 AI: the tab opens and closes it and hears its state.
@@ -208,9 +209,8 @@ const hwpApi = {
   },
   // 고급 인쇄 (N-up, booklet, labels…) is not connected: the preview's plain Print and PDF stay.
   printLayout: hangulPrintLayout,
-  // Upstream's command-line PDF export (--headless-export) runs in its own hidden window; Workbench's page never is one.
-  consumeHeadlessExport: async () => null,
-  headlessExportDone: () => {},
+  consumeHeadlessExport: async () => headless.consume()?.outPath ?? null,
+  headlessExportDone: headless.done,
   onCloseSaveRequest: events.on("closeSaveRequest"),
   sendCloseSaveResult: (ok: boolean) => closeAnswer?.(ok),
   setMemoModalOpen: (open: boolean) => { state.memoOpen = open; },

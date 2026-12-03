@@ -32,6 +32,7 @@ export class ProvisionStore {
       );
       CREATE INDEX IF NOT EXISTS teams_work ON teams(work_id, state);
     `);
+    if (!(db.prepare("PRAGMA table_info(teams)").all() as Row[]).some((column) => column.name === "local_access")) db.exec("ALTER TABLE teams ADD COLUMN local_access INTEGER NOT NULL DEFAULT 0");
     // 0.5.8 55a: the plan in force after an approved re-entry (JSON; absent: the proposal the team was made from).
     if (!(db.prepare("PRAGMA table_info(teams)").all() as Row[]).some((column) => column.name === "plan")) db.exec("ALTER TABLE teams ADD COLUMN plan TEXT");
   }
@@ -64,6 +65,7 @@ export class ProvisionStore {
       id: String(row.id), workId: String(row.work_id), revision: Number(row.revision), state: row.state as Team["state"],
       members: JSON.parse(String(row.members)) as TeamMember[], grantId: text(row.grant_id), proposalId: text(row.proposal_id),
       createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), disbandedAt: number(row.disbanded_at),
+      ...(row.local_access === 1 ? { localAccess: true } : {}),
       ...(row.plan ? { plan: JSON.parse(String(row.plan)) as Team["plan"] } : {}),
     };
   }
@@ -137,6 +139,12 @@ export class ProvisionStore {
     return (rows as Row[]).map((row) => this.toTeam(row));
   }
 
+  setLocalAccess(id: string, enabled: boolean, revision: number, at: number): boolean {
+    const updated = this.db.prepare("UPDATE teams SET local_access=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND state='active'")
+      .run(enabled ? 1 : 0, at, id, revision);
+    return Number(updated.changes) === 1;
+  }
+
   /** The project's team that is not disbanded (one per project in 0.5.7), with the operation that made it. */
   liveTeam(workId: string): (Team & { provisionId: string | null }) | null {
     const row = this.db.prepare(`SELECT * FROM teams WHERE work_id = ? AND state != 'disbanded' ORDER BY created_at LIMIT 1`).get(workId) as Row | undefined;
@@ -149,8 +157,8 @@ export class ProvisionStore {
   }
 
   addTeam(team: Team, provisionId: string) {
-    this.db.prepare(`INSERT INTO teams (id, work_id, provision_id, proposal_id, revision, state, members, grant_id, created_at, updated_at, disbanded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(team.id, team.workId, provisionId, team.proposalId, team.revision, team.state, JSON.stringify(team.members), team.grantId, team.createdAt, team.updatedAt, team.disbandedAt);
+    this.db.prepare(`INSERT INTO teams (id, work_id, provision_id, proposal_id, revision, state, members, grant_id, created_at, updated_at, disbanded_at, local_access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(team.id, team.workId, provisionId, team.proposalId, team.revision, team.state, JSON.stringify(team.members), team.grantId, team.createdAt, team.updatedAt, team.disbandedAt, team.localAccess ? 1 : 0);
   }
 
   saveTeam(team: Team) {

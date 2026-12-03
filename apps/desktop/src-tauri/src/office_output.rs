@@ -10,6 +10,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const MAX_BYTES: usize = 64_000_000;
 const MAX_PAGES: usize = 2_000;
+// Hangul reports paper in CSS pixels rounded to tenths, while its print SVG can round each
+// side down to a whole printer point (96/72 CSS pixels). Keep the document's paper size.
+const PRINT_SIZE_TOLERANCE_PX: f32 = 96.0 / 72.0 + 0.05;
 static OUTPUT_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_PRINT: AtomicU64 = AtomicU64::new(1);
 static FONTS: OnceLock<std::sync::Arc<usvg::fontdb::Database>> = OnceLock::new();
@@ -73,11 +76,20 @@ fn trees(job: &SvgJob) -> Result<Vec<usvg::Tree>, String> {
         if expanded_bytes > MAX_BYTES * 4 { return Err("반복 그림을 포함한 출력 데이터가 너무 큽니다.".into()); }
         validate_svg(&svg)?;
         let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| format!("출력 페이지를 읽지 못했습니다: {e}"))?;
-        if (tree.size().width() - page.width).abs() > 1.0 || (tree.size().height() - page.height).abs() > 1.0 {
+        if (tree.size().width() - page.width).abs() > PRINT_SIZE_TOLERANCE_PX || (tree.size().height() - page.height).abs() > PRINT_SIZE_TOLERANCE_PX {
             return Err("SVG와 용지의 크기가 일치하지 않습니다.".into());
         }
         Ok(tree)
     }).collect()
+}
+
+fn render_pdf_page<T>(mut draw: impl FnMut(svg2pdf::ConversionOptions) -> Result<T, svg2pdf::ConversionError>) -> Result<T, svg2pdf::ConversionError> {
+    let options = svg2pdf::ConversionOptions { pdfa: true, ..Default::default() };
+    match draw(options) {
+        // Keep the shaped glyphs and their positions when the installed face cannot be subset.
+        Err(svg2pdf::ConversionError::SubsetError(_)) => draw(svg2pdf::ConversionOptions { embed_text: false, ..options }),
+        other => other,
+    }
 }
 
 pub fn pdf_bytes(job: &SvgJob) -> Result<Vec<u8>, String> {
@@ -89,7 +101,7 @@ pub fn pdf_bytes(job: &SvgJob) -> Result<Vec<u8>, String> {
     pdf.catalog(catalog).pages(root);
     pdf.pages(root).kids(page_ids.iter().copied()).count(page_ids.len() as i32);
     for (index, tree) in trees.iter().enumerate() {
-        let (chunk, svg_id) = svg2pdf::to_chunk(tree, svg2pdf::ConversionOptions { pdfa: true, ..Default::default() })
+        let (chunk, svg_id) = render_pdf_page(|options| svg2pdf::to_chunk(tree, options))
             .map_err(|e| format!("PDF를 만들지 못했습니다: {e}"))?;
         let mut refs = HashMap::new();
         let chunk = chunk.renumber(|old| *refs.entry(old).or_insert_with(|| alloc.bump()));
@@ -191,6 +203,40 @@ mod tests {
         assert!(text.contains("/Subtype /Form")); assert!(!text.contains("/Subtype /Image"));
         let html = print_html(&job).unwrap(); assert!(html.contains("size:210mm 297mm")); assert!(html.contains("size:297mm 210mm"));
         if let Some(path) = std::env::var_os("WORKBENCH_PDF_TEST_OUTPUT") { std::fs::write(path, bytes).unwrap(); }
+    }
+    #[test]
+    fn hangul_whole_point_drawings_fit_the_reported_paper_in_both_orientations() {
+        // Dimensions from the bundled HWPX renderer's getPageInfo and print SVG on A4.
+        let mut portrait = page(793.3333, 1121.3333, "<circle r=\"5\"/>");
+        portrait.width = 793.7;
+        portrait.height = 1122.5;
+        let mut landscape = page(1121.3333, 793.3333, "<circle r=\"5\"/>");
+        landscape.width = 1122.5;
+        landscape.height = 793.7;
+        let mut job = SvgJob { pages: vec![portrait, landscape], images: vec![] };
+        let pdf = pdf_bytes(&job).unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("/Count 2"));
+        let html = print_html(&job).unwrap();
+        assert!(html.contains("size:210mm 297mm") && html.contains("size:297mm 210mm"));
+
+        job.pages[1].width += 2.0;
+        assert!(pdf_bytes(&job).is_err());
+    }
+    #[test]
+    fn only_a_font_subset_failure_retries_with_vector_glyphs() {
+        use svg2pdf::ConversionError::{MissingGlyphs, SubsetError};
+        let mut modes = Vec::new();
+        render_pdf_page(|options| {
+            assert!(options.pdfa);
+            modes.push(options.embed_text);
+            if options.embed_text { Err(SubsetError(usvg::fontdb::ID::dummy())) } else { Ok(()) }
+        }).unwrap();
+        assert_eq!(modes, [true, false]);
+
+        let selectable = render_pdf_page(|options| Ok(options.embed_text)).unwrap();
+        assert!(selectable);
+        let failed = render_pdf_page::<()>(|options| { assert!(options.embed_text); Err(MissingGlyphs) });
+        assert!(matches!(failed, Err(MissingGlyphs)));
     }
     #[test]
     fn external_or_executable_content_cannot_reach_output() {

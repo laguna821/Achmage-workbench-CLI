@@ -22,6 +22,9 @@ export type AmendCardInput = {
 /** The lines of 바뀌는 것 and of the grant as the card (and the plan panel) show them. */
 export function amendLines(preview: AmendPreview): string[] {
   const lines = ["바뀌는 것:", ...preview.changes.map((change) => `- ${change.line}`), ...preview.plan.map((entry) => `- ${entry}`)];
+  for (const result of preview.results ?? []) {
+    if (result.state !== "unchanged") lines.push(`${result.state === "affected" ? "다시 볼 곳" : "아직 모름"} · ${result.path ?? result.seq + "단계"} · ${result.reasons.join(" / ")}`);
+  }
   if (preview.grant.widening.length) lines.push(`${AMEND_WIDENS_LINE}:`, ...preview.grant.widening.map((entry) => `+ ${entry}`));
   if (preview.grant.narrowing.length) lines.push(`${AMEND_NARROWS_LINE}:`, ...preview.grant.narrowing.map((entry) => `- ${entry}`));
   if (!preview.grant.widening.length && !preview.grant.narrowing.length) lines.push("허락 범위: 그대로");
@@ -45,7 +48,7 @@ export function amendCard(input: AmendCardInput): PersonCard {
   ].filter(Boolean).join(" ");
   return finish("amend_approval", {
     id: `amend:${input.proposalId}`, createdAt: input.at, folder: input.folder,
-    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposal: revision.title, runId: preview.runId, run: input.runTitle },
+    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposalHash: revision.hash, proposal: revision.title, runId: preview.runId, run: input.runTitle },
     headline: `${label}: 고친 작전지도 「${one(revision.title, 60)}」(판 ${input.number})이 승인을 기다립니다.${wide ? ` ${AMEND_WIDENS_LINE}(${wide}줄).` : ""}${input.again ? " 허락 범위가 그사이 바뀌어 다시 묻습니다." : ""}`,
     done: `크리에이터가 고친 판 ${input.number}을 썼습니다. ${preview.runId ? `끝난 단계 ${finished}개와 그 결과는 그대로입니다.` : "돌고 있는 일감은 없습니다."}`,
     stopped: preview.runId ? `아직 아무것도 바뀌지 않았습니다. 일감은 ${input.paused ? "멈춘 채로 있습니다" : "지금 계획대로 계속 갑니다"}.` : "아직 아무것도 바뀌지 않았습니다.",

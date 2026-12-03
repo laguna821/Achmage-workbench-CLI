@@ -1,3 +1,5 @@
+import { StaleProposal } from "./StaleProposal.tsx";
+import type { ProposalMergePreview } from "@workbench/contracts";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ensureEditorAiShown, hasEditorAi } from "../../editor-ai.ts";
 import { failure, type Notify } from "../../top-notice.ts";
@@ -376,6 +378,8 @@ export default function DocumentView({
     beforeLabel: string;
     afterLabel: string;
     proposal?: Proposal;
+    merge?: ProposalMergePreview;
+    current?: string;
     /** Designs are compared as pictures, page by page. */
     design?: { before: ThumbSource; after: ThumbSource };
     /** Word/PowerPoint/Excel proposals: rendered pages, or the text difference. */
@@ -574,6 +578,7 @@ export default function DocumentView({
   useKeepAwake(drawOpen);
   const drawExtensions = useMemo(() => (markdownDoc ? [drawExtension(artifactId)] : undefined), [artifactId, markdownDoc]);
   const pictures = useMemo(() => (artifact ? docPictureComponents(DRAWN, work.id, artifact.path) : DRAWN), [work.id, artifact?.path]);
+  const sourceAction = (sessionId: string, itemId: string) => docContext?.state.sessions[sessionId] ? () => docContext.actions.openSession(sessionId, itemId) : null;
   const previewComponents = useMemo(() => obsidianComponents({ ...pictures, ...docImages.components }), [pictures, docImages.components]);
 
   // Load the latest revision; recover a draft the app kept if the window closed before saving.
@@ -838,6 +843,7 @@ export default function DocumentView({
         title: `${engine}의 수정안`,
         before: texts.base,
         after: texts.proposed,
+        merge: texts.merge, current: texts.current,
         beforeLabel: revisionWord(proposal.baseRevision),
         afterLabel: "수정안",
         proposal,
@@ -1119,8 +1125,17 @@ export default function DocumentView({
             </span>
           </div>
           {compare.proposal?.problem ? <div className="proposal-warning">디자인 파일이 올바르지 않아 적용할 수 없습니다: {compare.proposal.problem}</div> : null}
+          {compare.proposal && stale(compare.proposal) && !compare.merge && compare.current !== undefined &&
+            <details><summary>현재 판에 먼저 반영된 변경 · {revisionWord(artifact.revision)}</summary>
+              <DiffView before={compare.before} after={compare.current} beforeLabel={revisionWord(compare.proposal.baseRevision)} afterLabel={revisionWord(artifact.revision)} /></details>}
           {(state.proposals[compare.proposal?.id ?? ""] ?? compare.proposal)?.removedStructure?.length && compare.proposal?.status === "pending" ? <div className="proposal-warning">{removedLine((state.proposals[compare.proposal.id] ?? compare.proposal).removedStructure!)}</div> : null}
-          {compare.office && compare.proposal ? (
+          {compare.merge && compare.proposal && stale(compare.proposal) && compare.current !== undefined ? (
+            <StaleProposal key={compare.proposal.id + compare.merge.fingerprint} base={compare.before} current={compare.current} proposed={compare.after} preview={compare.merge} save={async (choices) => {
+              if (await save() === null) throw new Error("편집기의 변경을 먼저 확인해 주세요.");
+              const result = await api.mergeProposal(compare.proposal!.id, { revision: compare.merge!.revision, fingerprint: compare.merge!.fingerprint, choices });
+              setCompare(null); onToast(`대조한 변경을 r${result.artifact.revision}에 반영했습니다.`);
+            }} />
+          ) : compare.office && compare.proposal ? (
             <OfficeCompare proposalId={compare.proposal.id} before={compare.before} after={compare.after} beforeLabel={compare.beforeLabel} afterLabel={compare.afterLabel} />
           ) : compare.design ? (
             <DesignCompare
@@ -1238,7 +1253,7 @@ export default function DocumentView({
       return (
         <div className="doc-preview">
           <div className="markdown">
-            <NotePreview components={previewComponents} text={text} />
+            <NotePreview components={previewComponents} text={text} sourceAction={sourceAction} />
           </div>
         </div>
       );
@@ -1249,7 +1264,7 @@ export default function DocumentView({
           {editor}
           <div className="doc-preview">
             <div className="markdown">
-              <NotePreview components={previewComponents} text={text} />
+              <NotePreview components={previewComponents} text={text} sourceAction={sourceAction} />
             </div>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { markdownWords, noteFileLink, projectRecordSpan } from "./project-records.ts";
 import { ownTool } from "./own-tools.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,6 +20,7 @@ import {
   type ChangeLine,
   type FolderNoteTemplate,
   type DocumentAccess,
+  projectSourceHref, projectSourcePins, type ProjectSourceDocument, type ProjectSourcePin,
   type ProjectEntryRequest,
   type ProjectEvent,
   type ProjectFacts,
@@ -367,6 +369,62 @@ export class Projects {
     };
   }
 
+  recordIndex(workId: string, baseRevision: number | null, access?: DocumentAccess) {
+    const work = this.work(workId), path = this.notePath(work);
+    const documents = this.manager.documents.list().filter((artifact) => artifact.workId === workId && artifact.path !== path);
+    const sessions = [...this.manager.view.sessions.values()].filter((session) => session.workId === workId);
+    return this.write(workId, "산출물·대화·일지 목차를 노트에 기록", (text) => ({
+      span: projectRecordSpan(text, path, documents, sessions), scope: { kind: "body" },
+    }), { baseRevision, access });
+  }
+
+  sourceDocument(workId: string, artifactId: string, revision?: number): ProjectSourceDocument {
+    const work = this.work(workId);
+    const id = artifactId || this.note(work, true).artifactId;
+    const artifact = this.manager.documents.list().find((entry) => entry.id === id && entry.workId === workId && entry.format === "markdown");
+    if (!artifact) throw new HttpError(404, "source_missing", "이 프로젝트의 Markdown 원문을 찾지 못했습니다.");
+    // A current original edited in another app is first tracked as a distinct revision. No writes go to its path.
+    if (revision === undefined) this.manager.documents.track(work.id, work.cwd, artifact.path, "external", null, "원문에서 확인한 판");
+    const revisions = this.manager.documents.revisions(artifact.id);
+    const pinned = revision === undefined ? revisions.at(-1) : revisions.find((entry) => entry.revision === revision);
+    const text = pinned && this.revisionText(artifact.id, pinned.revision);
+    if (!pinned || typeof text !== "string") throw new HttpError(404, "source_revision", "선택한 원문 판을 찾지 못했습니다.");
+    return { workId, artifactId: artifact.id, title: artifact.name, revision: pinned.revision, revisions: revisions.map((entry) => entry.revision),
+      sha256: pinned.sha256, source: text, decisions: readNote(text).decisions };
+  }
+
+  adoptSource(workId: string, pin: ProjectSourcePin, judgment: ProjectSourcePin | null, reason: string, baseRevision: number | null, access?: DocumentAccess, basis: unknown = "record"): ProjectWrite {
+    if (!pin || typeof pin.workId !== "string" || pin.workId === workId || !reason.trim() || reason.length > 1000) throw new HttpError(400, "source_choice", "다른 프로젝트의 원문과 이번에 쓰는 이유를 골라 주세요.");
+    if (basis !== "record" && basis !== "interpretation" && basis !== "unknown") throw new HttpError(400, "source_basis", "근거를 읽은 방식을 골라 주세요.");
+    const basisLabel = { record: "기록에서 확인", interpretation: "해석", unknown: "아직 모름" }[basis];
+    const read = (source: ProjectSourcePin) => {
+      if (source.workId !== pin.workId || typeof source.artifactId !== "string" || !source.artifactId || !Number.isSafeInteger(source.revision) || source.revision < 1 || !Number.isSafeInteger(source.line) || source.line < 1) throw new HttpError(400, "source_line", "고른 원문의 판과 줄을 확인해 주세요.");
+      const document = this.sourceDocument(source.workId, source.artifactId, source.revision);
+      const words = document.source.split(/\r?\n/)[source.line - 1]?.trim();
+      if (!words) throw new HttpError(400, "source_line", "원문에 선택한 줄이 없습니다.");
+      return { document, words };
+    };
+    const { document, words } = read(pin);
+    const judgmentRecord = judgment ? read(judgment) : null;
+    if (judgment && !judgmentRecord?.document.decisions.some((decision) => decision.line + 1 === judgment.line)) throw new HttpError(400, "source_judgment", "당시 결정에 기록된 줄을 골라 주세요.");
+    const href = projectSourceHref(pin);
+    const artifact = this.manager.documents.get(document.artifactId);
+    const target = this.notePath(this.work(workId));
+    if (existsSync(target)) {
+      const destination = statSync(target), original = existsSync(artifact.path) && statSync(artifact.path);
+      if (original && original.dev === destination.dev && original.ino === destination.ino) throw new HttpError(409, "same_source", "두 프로젝트가 같은 원문 파일을 가리킵니다.");
+    }
+    const filepath = noteFileLink(target, artifact.path);
+    const title = markdownWords(this.work(pin.workId).title);
+    const original = `[${title} · ${markdownWords(document.title)} r${pin.revision} · ${pin.line}행](${href})`;
+    const old = judgment && judgmentRecord ? `[당시 결정 r${judgment.revision}](${projectSourceHref(judgment)}) · ${markdownWords(judgmentRecord.words.replace(/^- /, ""))}` : "당시 판단 · 아직 모름";
+    const line = `출처 · ${original} · ${markdownWords(words)} ([원문 파일](<${filepath}>)) · ${old} · 근거를 읽은 방식(사람) · ${basisLabel} · 이번 판단(사람) · ${markdownWords(reason)}`;
+    return this.write(workId, "다른 프로젝트의 원문과 판을 채택", (text) => {
+      if (readNote(text).decisions.some((entry) => entry.text === line)) return null;
+      return { span: entryEdit(text, "decision", line), scope: { kind: "body", section: "decision" } };
+    }, { baseRevision, access });
+  }
+
   // ── properties: kinds and the template ──────────────────────────────────────────────────
 
   /** The properties template (the user's, else the default). */
@@ -511,7 +569,7 @@ export class Projects {
         workId: work.id,
         stage: work.archivedAt ? (archiveStage ?? read?.stage ?? null) : (read?.stage ?? null),
         tags: read?.tags ?? work.tags ?? [],
-        related: read?.properties.find(([key]) => key === "관련")?.[1] ?? [],
+        related: [...new Set([...(read?.properties.find(([key]) => key === "관련")?.[1] ?? []), ...projectSourcePins(read?.body ?? "").map((pin) => `workbench://project/${pin.workId}`)])],
         decisions: read?.decisions.length ?? 0,
         questions: read?.questions.filter((entry) => !entry.done).length ?? 0,
         noteExists: Boolean(read),

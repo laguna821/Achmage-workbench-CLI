@@ -23,16 +23,20 @@ export function attachMobile(options: {
   offered?: (proposalId: string) => boolean;
   /** Rule 14: 52a's attention number (`talkWire.attention`), wired at the merge; absent: everything is said. */
   saidFirst?: SaidFirstGate;
+  teams?: () => { workId: string; title: string }[];
+  questions?: import("./cardmsg.ts").MobileQuestions;
   log?: ChannelLog;
   /** 0.5.8 53a (M4): the run service's hand functions (take over, hand in, again, a corrected hand-over). */
   hands?: HandsRuns;
   /** 0.5.8 54c: the phone screen's address (「화면에서 열기」 on each card), when known. */
   screenUrl?: () => string | null;
+  /** 0.5.8 55b (HC-25): a line in a project's place → a request to its approved team. */
+  request?: (workId: string, line: string, place: import("@workbench/contracts").CardPlace) => import("@workbench/contracts").RequestStarted;
 }): MobileCards | null {
   const channel = options.channel;
   if (!channel) return null;
   const mobile = new MobileCards({
-    cards: options.cards, store: channel.mobile.store, bindings: channel.mobile.bindings,
+    resultDelivery: channel.resultDelivery, cards: options.cards, store: channel.mobile.store, bindings: channel.mobile.bindings,
     level: (kind: ChannelKind): MessengerCommand => channel.commandLevel(kind),
     runs: options.runs, works: options.works, dataDir: options.dataDir,
     ...(options.screenUrl ? { screenUrl: options.screenUrl } : {}),
@@ -41,9 +45,12 @@ export function attachMobile(options: {
     ...(options.expertName ? { expertName: options.expertName } : {}),
     ...(options.interrupt ? { interrupt: options.interrupt } : {}),
     retire: (bindingId, messageId, at) => channel.mobile.retire(bindingId, messageId, at),
+    ...(options.teams ? { teams: options.teams } : {}),
+    ...(options.questions ? { questions: options.questions } : {}),
     ...(options.offered ? { offered: options.offered } : {}),
     ...(options.saidFirst ? { saidFirst: options.saidFirst } : {}),
     ...(options.hands ? { hands: options.hands, handStore: channel.mobile.hands } : {}),
+    ...(options.request ? { request: options.request } : {}),
     subscribe: (listener: (event: WorkbenchEvent) => void) => options.bus.subscribe(listener),
     note: (what, error) => { options.log?.note(what, error); },
   });

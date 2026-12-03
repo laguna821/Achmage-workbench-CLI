@@ -23,7 +23,7 @@ export type DocActions = {
   discardProposal: (proposal: Proposal) => void;
   /** Ask again on the latest revision (a proposal made on an older one). */
   retryProposal: (proposal: Proposal) => void;
-  openSession: (sessionId: string) => void;
+  openSession: (sessionId: string, itemId?: string) => void;
   /** "다시 보내기": a request the other session did not answer, as a new one. */
   resendHandoff: (handoff: Handoff) => Promise<void>;
   /** 이름 바꾸기 for a document (its head's name and ⋯, the list row's menu): opens the dialog. */

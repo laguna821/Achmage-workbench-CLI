@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AccessMode, AgentProfile, EvidenceRef, Expert, ExpertInput, ExpertView, MemoryCandidate, MemoryChange, Provider, RequestActor, RunSettings, Session,
@@ -10,7 +10,7 @@ import type { EventBus } from "../bus.ts";
 import { HttpError } from "../errors.ts";
 import type { GuardRoot } from "../pkm-guard.ts";
 import type { SessionManager } from "../sessions.ts";
-import type { ExpertFiles, ExpertStore } from "./expert-store.ts";
+import type { ExpertCreation, ExpertFiles, ExpertStore } from "./expert-store.ts";
 import { CANDIDATE_CHARS, factLine, memoryBlock, memoryLines, oneLine, parseMemory, replaceLine, withLine } from "./expert-memory.ts";
 import { EXPERT_FILES_GUARDED, EXPERT_RETIRED, memoryHead, starterRole } from "./expert-text.ts";
 
@@ -74,7 +74,7 @@ export class ExpertService {
   attach(pkm?: { sessionRoots: ((session: Session) => GuardRoot[]) | null } | null) {
     this.manager.expertSettings = (session, access) => this.runSettings(session.expert!.expertId, session, access);
     this.manager.expertGate = (session) => this.gate(session);
-    this.manager.profileOwner = (profileId) => this.store.byProfile(profileId)?.name ?? null;
+    this.manager.profileOwner = (profileId) => this.store.byProfile(profileId)?.name ?? this.store.reservedProfileOwner(profileId);
     if (pkm) pkm.sessionRoots = (session) => this.sessionRoots(session);
   }
 
@@ -137,7 +137,7 @@ export class ExpertService {
   private checkName(name: unknown): string {
     const text = textOf(name).trim();
     if (!text || text.length > 80) throw new HttpError(400, "expert_name", "전문가 이름은 1~80자로 적어 주세요.");
-    if (this.store.list().some((row) => row.expert.name === text && row.expert.state !== "retired")) throw new HttpError(409, "expert_name_taken", "같은 이름의 전문가가 이미 있습니다.");
+    if (this.store.pendingName(text) || this.store.list().some((row) => row.expert.name === text && row.expert.state !== "retired")) throw new HttpError(409, "expert_name_taken", "같은 이름의 전문가가 이미 있습니다.");
     return text;
   }
 
@@ -147,13 +147,7 @@ export class ExpertService {
     return [...new Set(skills.map((skill: string) => skill.trim()))];
   }
 
-  /**
-   * A new expert: its role profile, its folder with the role note and an empty memory, and its place.
-   * `fixedId` (0.5.7 C4, provisioning from an approved plan): the id decided and recorded before; an expert with it
-   * already there is answered as it is (a restart in the middle never makes a second one).
-   */
-  create(input: ExpertInput, fixedId?: string): ExpertView {
-    if (fixedId && this.store.get(fixedId)) return this.view(fixedId);
+  private prepareCreation(input: ExpertInput) {
     if (!input || typeof input !== "object") throw new HttpError(400, "expert_input", "전문가 정보를 확인해 주세요.");
     const name = this.checkName(input.name);
     const skills = this.checkSkills(input.skills);
@@ -162,25 +156,100 @@ export class ExpertService {
     const role = `${given || starterRole(name).trim()}\n`;
     // The profile first: its checks (engine, model, effort) refuse a wrong input before anything is made.
     const profile = this.manager.profiles.save({ name, provider: input.provider ?? null, model: input.model ?? null, effort: input.effort ?? null, access: null, instructions: role.trim().slice(0, PROFILE_CHARS) });
-    const slug = slugOf(name, (candidate) => this.store.slugTaken(candidate) || existsSync(join(this.root, candidate)));
-    const dir = join(this.root, slug);
-    try {
-      mkdirSync(join(dir, DESK_DIR), { recursive: true });
-      mkdirSync(join(dir, MEMORY_DIR), { recursive: true });
-      writeAtomic(join(dir, ROLE_FILE), role);
-      writeAtomic(join(dir, MEMORY_FILE), memoryHead(name));
-    } catch (error) {
-      this.manager.profiles.remove(profile.id, profile.revision);
+    const slug = slugOf(name, (candidate) => this.store.slugTaken(candidate) || Boolean(lstatSync(join(this.root, candidate), { throwIfNoEntry: false })));
+    return { name, skills, role, profile, slug };
+  }
+
+  private newRecord(id: string, homeWorkId: string, plan: { name: string; slug: string; profile: AgentProfile; skills: string[] }): Expert {
+    const { name, slug, profile, skills } = plan, now = this.now();
+    return { id, revision: 1, slug, name, state: "active", profileId: profile.id, homeWorkId, deskSessionId: null, skills,
+      memory: { revision: 1, lineLimit: 200 }, projects: [], createdAt: now, updatedAt: now, retiredAt: null };
+  }
+
+  private initialFiles(dir: string, name: string, role: string, resume = false) {
+    for (const child of [DESK_DIR, MEMORY_DIR]) {
+      const path = join(dir, child), existing = resume && lstatSync(path, { throwIfNoEntry: false });
+      if (!existing) mkdirSync(path, { recursive: true });
+      else if (!existing.isDirectory()) throw this.folderConflict();
+    }
+    for (const [file, text] of [[ROLE_FILE, role], [MEMORY_FILE, memoryHead(name)]] as const) {
+      const path = join(dir, file), existing = resume && lstatSync(path, { throwIfNoEntry: false });
+      if (!existing) writeAtomic(path, text);
+      else if (!existing.isFile()) throw this.folderConflict();
+    }
+  }
+
+  private folderConflict() {
+    return new HttpError(409, "expert_folder_taken", "전문가에게 예약한 경로에 다른 폴더나 파일이 있습니다. 해당 경로를 확인해 주세요.");
+  }
+
+  /** Publish complete notes once. The locally issued profile ID identifies this reservation's directory after a restart. */
+  private installReservedFolder({ expert, role }: ExpertCreation) {
+    const dir = this.dir(expert), staging = join(this.root, `.pending-${expert.profileId}`);
+    const marker = `.workbench-expert-${expert.profileId}`;
+    const entry = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+    const existing = entry(dir);
+    if (existing) {
+      if (existing.isDirectory() && entry(join(dir, marker))?.isFile()) return;
+      throw this.folderConflict();
+    }
+    mkdirSync(this.root, { recursive: true });
+    const partial = entry(staging);
+    if (!partial) mkdirSync(staging);
+    else if (!partial.isDirectory()) throw this.folderConflict();
+    if (!entry(join(staging, marker))?.isFile()) {
+      if (readdirSync(staging).length) throw this.folderConflict();
+      writeFileSync(join(staging, marker), "", { flag: "wx" });
+    }
+    this.initialFiles(staging, expert.name, role, true);
+    if (entry(dir)) throw this.folderConflict();
+    renameSync(staging, dir);
+  }
+
+  private putNew(expert: Expert, role: string) {
+    this.store.put(expert, { roleRevision: 1, roleHash: sha(role), memoryHash: sha(memoryHead(expert.name)) });
+  }
+
+  /** Both the received original and an approved provisioning plan supply a stable ID for resuming creation. */
+  create(input: ExpertInput, fixedId?: string): ExpertView {
+    if (fixedId) {
+      const plan = this.store.atomically(() => {
+        if (this.store.get(fixedId)) return null;
+        const pending = this.store.creation(fixedId);
+        if (pending) return pending;
+        const parts = this.prepareCreation(input);
+        const reserved = { expert: this.newRecord(fixedId, randomUUID(), parts), role: parts.role };
+        this.store.reserveCreation(reserved);
+        return reserved;
+      });
+      if (plan) {
+        this.store.atomically(() => {
+          if (!this.store.get(fixedId)) this.installReservedFolder(plan);
+        });
+        const expert = plan.expert;
+        this.manager.ensureExpertHome(fixedId, expert.name, join(this.dir(expert), DESK_DIR), expert.homeWorkId);
+        this.store.atomically(() => {
+          if (this.store.get(fixedId)) return;
+          this.putNew(expert, plan.role);
+          this.store.finishCreation(fixedId);
+        });
+        this.publish(fixedId);
+      }
+      return this.view(fixedId);
+    }
+    const parts = this.prepareCreation(input), dir = join(this.root, parts.slug);
+    try { this.initialFiles(dir, parts.name, parts.role); }
+    catch (error) {
+      this.manager.profiles.remove(parts.profile.id, parts.profile.revision);
       rmSync(dir, { recursive: true, force: true });
       throw new HttpError(500, "expert_folder", `전문가의 폴더를 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const id = fixedId ?? randomUUID(), now = this.now();
-    const work = this.manager.ensureExpertHome(id, name, join(dir, DESK_DIR));
-    const expert: Expert = { id, revision: 1, slug, name, state: "active", profileId: profile.id, homeWorkId: work.id, deskSessionId: null, skills,
-      memory: { revision: 1, lineLimit: 200 }, projects: [], createdAt: now, updatedAt: now, retiredAt: null };
-    this.store.put(expert, { roleRevision: 1, roleHash: sha(role), memoryHash: sha(memoryHead(name)) });
-    this.publish(id);
-    return this.view(id);
+    const id = randomUUID();
+    const home = this.manager.ensureExpertHome(id, parts.name, join(dir, DESK_DIR));
+    const expert = this.newRecord(id, home.id, parts);
+    this.putNew(expert, parts.role);
+    this.publish(expert.id);
+    return this.view(expert.id);
   }
 
   /** 전문가로 올리기: an expert from a role profile. The role's text becomes the first role note; the role stays as it was. */

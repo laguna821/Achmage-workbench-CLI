@@ -1,5 +1,6 @@
+import { createElement } from "react";
 import type { Components } from "react-markdown";
-import { ObsidianMarkdown } from "./obsidian.tsx";
+import { ObsidianMarkdown, obsidianUrlTransform } from "./obsidian.tsx";
 import "./front-matter.css";
 
 // 0.5.8 51g item 6: a note's YAML front matter (`---` … `---` at the very top) was handed to the Markdown renderer as text:
@@ -26,8 +27,26 @@ export function splitFrontMatter(text: string): { front: string | null; body: st
 }
 
 /** The document viewer's rendering of a Markdown note: its properties as written (if any), then the text. */
-export function NotePreview({ text, components }: { text: string; components: Components }) {
+export function NotePreview({ text, components, sourceAction }: {
+  text: string; components: Components; sourceAction?: (sessionId: string, itemId: string) => (() => void) | null;
+}) {
   const { front, body } = splitFrontMatter(text);
+  const source = /^workbench:\/\/session\/([^/#?\s]+)#([^#\s]+)$/;
+  const Link = components.a;
+  const links: Components["a"] = (props) => {
+    const { href, children } = props;
+    const match = source.exec(href ?? "");
+    if (!match) {
+      if (typeof Link === "string") {
+        const { node: _markdownNode, ...attributes } = props;
+        return createElement(Link, attributes);
+      }
+      return Link ? <Link {...props} /> : <a href={href}>{children}</a>;
+    }
+    let open: (() => void) | null = null;
+    try { open = sourceAction?.(decodeURIComponent(match[1]!), decodeURIComponent(match[2]!)) ?? null; } catch { /* invalid saved source */ }
+    return open ? <button type="button" className="link" onClick={open}>{children}</button> : <span>{children} (원문을 찾을 수 없음)</span>;
+  };
   return (
     <>
       {front !== null && front.trim() ? (
@@ -35,7 +54,7 @@ export function NotePreview({ text, components }: { text: string; components: Co
           <pre>{front.replace(/\r\n/g, "\n").replace(/\n+$/, "")}</pre>
         </section>
       ) : null}
-      <ObsidianMarkdown components={components}>{body}</ObsidianMarkdown>
+      <ObsidianMarkdown components={{ ...components, a: links }} urlTransform={(url) => source.test(url) ? url : obsidianUrlTransform(url)}>{body}</ObsidianMarkdown>
     </>
   );
 }

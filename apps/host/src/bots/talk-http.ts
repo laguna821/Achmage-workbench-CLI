@@ -74,9 +74,10 @@ export async function handleTalk(talk: TalkService, attention: AttentionNumber, 
     }
     if (area === "talks" && id) {
       if (!action && method === "GET") return (sendJson(res, 200, talk.talk(id)), true);
+      if (action === "mine" && method === "GET") return (sendJson(res, 200, talk.utterances(talk.talk(id))), true);
       if (action === "thread" && method === "GET") return (sendJson(res, 200, talk.thread(id)), true);
       if (action === "thread" && method === "PUT") { const body = await readJson(req, 256_000); return (sendJson(res, 200, talk.writeThread(id, body.text, body.expectedRevision)), true); }
-      if (action === "keep" && method === "POST") return (sendJson(res, 200, talk.keep(id)), true);
+      if (action === "keep" && method === "POST") return (sendJson(res, 200, talk.keep(id, (await readJson(req, 128_000)).itemIds)), true);
       if (action === "project" && method === "POST") { const body = await readJson(req); return (sendJson(res, 200, await talk.project(id, { provider: body.provider })), true); }
     }
     return false;

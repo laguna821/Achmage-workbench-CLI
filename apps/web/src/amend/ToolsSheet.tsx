@@ -13,7 +13,7 @@ import "./amend.css";
 const KIND_WORD = { step: "단계", check: "확인", limit: "한도", recheck: "역할 노트" } as const;
 
 export function ToolsSheetView({ sheet, onAnswer, onClose, busy, line }: { sheet: Sheet; onAnswer: (choice: "keep" | "recheck", lines: string[]) => void; onClose: () => void; busy: boolean; line: string | null }) {
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState<string[]>(sheet.pending?.lines ?? []);
   const toggle = (text: string) => setPicked((now) => (now.includes(text) ? now.filter((entry) => entry !== text) : [...now, text]));
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onKeyDown={(event) => event.key === "Escape" && onClose()}>
@@ -27,7 +27,7 @@ export function ToolsSheetView({ sheet, onAnswer, onClose, busy, line }: { sheet
             <tbody>
               {sheet.items.map((item) => (
                 <tr key={item.key} data-tools-item={item.kind}>
-                  <td><input type="checkbox" aria-label={`다시 살피기: ${item.text}`} checked={picked.includes(item.text)} onChange={() => toggle(item.text)} /></td>
+                  <td><input type="checkbox" aria-label={`다시 살피기: ${item.text}`} checked={picked.includes(item.text)} disabled={busy || Boolean(sheet.pending)} onChange={() => toggle(item.text)} /></td>
                   <td><span className="team-badge">{KIND_WORD[item.kind]}</span> {item.seq ? `${item.seq}단계 ` : ""}{item.role ? `「${item.role}」 ` : ""}{item.text}</td>
                   <td>{item.why}</td>
                   <td className="tools-caught">{item.lastCaught}</td>
@@ -36,10 +36,10 @@ export function ToolsSheetView({ sheet, onAnswer, onClose, busy, line }: { sheet
             </tbody>
           </table>
         </div>
-        {line ? <p className="team-line" role="status">{line}</p> : null}
+        {line || sheet.pending ? <p className="team-line" role="status">{line ?? (sheet.pending?.state === "check" ? "크리에이터 대화에서 전달 여부를 확인해 주세요." : "보관한 선택을 다시 보낼 수 있습니다.")}</p> : null}
         <div className="nav-dialog-foot">
-          <button type="button" className="button" disabled={busy} onClick={() => onAnswer("keep", [])} autoFocus>그대로 둔다</button>
-          <button type="button" className="button primary" disabled={busy || !picked.length} onClick={() => onAnswer("recheck", picked)}>{picked.length ? `다시 살핀다(${picked.length}줄)` : "다시 살핀다"}</button>
+          {sheet.pending || busy && line ? <button type="button" className="button" onClick={onClose}>닫기</button> : <button type="button" className="button" disabled={busy} onClick={() => onAnswer("keep", [])} autoFocus>그대로 둔다</button>}
+          {sheet.pending?.state !== "check" && <button type="button" className="button primary" disabled={busy || !picked.length} onClick={() => onAnswer("recheck", picked)}>{sheet.pending ? `보관한 ${picked.length}줄 다시 보내기` : picked.length ? `다시 살핀다(${picked.length}줄)` : "다시 살핀다"}</button>}
         </div>
       </div>
     </div>
@@ -51,21 +51,33 @@ export function ToolsSheetOnOpen({ api, workId, enabled = true }: { api: Api; wo
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
-  const asked = useRef<string | null>(null);
+  const [answered, setAnswered] = useState(false);
+  const opening = useRef<{ api: Api; workId: string; response: Promise<{ sheet: Sheet | null }>; displayed: boolean } | null>(null);
   useEffect(() => {
-    if (!enabled || asked.current === workId) return;
-    asked.current = workId;
+    if (!enabled) return;
+    let request = opening.current;
+    if (!request || request.api !== api || request.workId !== workId) {
+      request = { api, workId, response: amendApi(api).toolsOpen(workId), displayed: false };
+      opening.current = request;
+      setSheet(null); setLine(null); setAnswered(false);
+    }
+    if (request.displayed) return;
+    const current = request;
     let live = true;
-    void amendApi(api).toolsOpen(workId).then((answer) => { if (live && answer?.sheet) setSheet(answer.sheet); }, () => undefined);
+    void current.response.then((answer) => {
+      if (!live) return;
+      current.displayed = true;
+      if (answer?.sheet) setSheet(answer.sheet);
+    }, () => { if (live && opening.current === current) opening.current = null; });
     return () => { live = false; };
   }, [api, workId, enabled]);
-  if (!sheet) return null;
+  if (!enabled || !sheet) return null;
   const answer = (choice: "keep" | "recheck", lines: string[]) => {
     setBusy(true); setLine(null);
     void amendApi(api).toolsAnswer(workId, { key: sheet.key, choice, lines }).then(
-      (done) => { if (choice === "keep") setSheet(null); else setLine(done.line); },
+      (done) => { if (choice === "keep") setSheet(null); else { setLine(done.line); setAnswered(true); } },
       (reason) => setLine(errorLine(reason)),
     ).finally(() => setBusy(false));
   };
-  return <ToolsSheetView sheet={sheet} busy={busy} line={line} onAnswer={answer} onClose={() => setSheet(null)} />;
+  return <ToolsSheetView key={sheet.key} sheet={sheet} busy={busy || answered} line={line} onAnswer={answer} onClose={() => setSheet(null)} />;
 }

@@ -88,7 +88,9 @@ export async function cleanMobileKits() { for (const kit of kits.splice(0).rever
  * `providers`: also the stand-ins for the non-run card kinds.
  */
 export async function mobileKit(options: { providers?: boolean; /** 51g: the stand-in plan's revision fields. */ plan?: Partial<ProposalRevision>; /** 51g: 「질문을 바꾼다」 as the gateway hands it. */ reframe?: (runId: string, stepId: string, place: import("@workbench/contracts").CardPlace) => Promise<string>; levels?: Partial<Record<ChannelKind, MessengerCommand>>; topics?: boolean; slackScopes?: string[] | null; budget?: boolean; dir?: string; saidFirst?: { admit(kind: "suggestion" | "waiting_decision", at: number, ref?: string): boolean }; /** 0.5.8 53a (M4): the run service's hands joined. */ hands?: boolean;
-  /** 0.5.8 54c: more run-service options (a document registry, kept files) and the screen link of card messages. */ run?: Partial<import("../bots/run-service.ts").RunOptions>; screenUrl?: () => string | null } = {}) {
+  /** 0.5.8 54c: more run-service options (a document registry, kept files) and the screen link of card messages. */ run?: Partial<import("../bots/run-service.ts").RunOptions>; screenUrl?: () => string | null;
+  teams?: () => { workId: string; title: string }[];
+  /** 0.5.8 55b (HC-25): a line in a project's place. */ request?: (workId: string, line: string, place: import("@workbench/contracts").CardPlace) => import("@workbench/contracts").RequestStarted } = {}) {
   const clock = { now: new Date(2026, 11, 2, 10, 0).getTime() };
   const t: RunRig = runRig(options.dir ?? newDir(), { clock, ...(options.run ? { run: options.run } : {}) });
   const calls: Calls = [];
@@ -132,6 +134,15 @@ export async function mobileKit(options: { providers?: boolean; /** 51g: the sta
     dataDir: t.dir, now: () => clock.now, boardGapMs: 0, tickMs: 0, retire: (bindingId, messageId, at) => t.store.channels.retireMessage(bindingId, messageId, at),
     interrupt: async (sessionId) => { interrupted.push(sessionId); return true; }, expertDesk: (expertId) => (expertId === "e1" ? "desk-e1" : null), expertOfSession: (sessionId) => (sessionId === "desk-e1" ? "e1" : null), expertName: () => "학술 비서", ...(options.saidFirst ? { saidFirst: options.saidFirst } : {}),
     ...(options.hands ? { hands: t.runs, handStore: t.store.channels.hands } : {}),
+    questions: {
+      current: (id) => {
+        const plan = t.store.bots.current(id)?.revision;
+        return plan ? { hash: plan.hash, questions: plan.openQuestions.filter((q) => !q.answer) } : null;
+      },
+      answer: (id, questionId, text, hash, place) => { amend.service.answer(id, { questionId, answer: text, hash }, place); },
+    },
+    ...(options.teams ? { teams: options.teams } : {}),
+    ...(options.request ? { request: options.request } : {}),
     ...(options.screenUrl ? { screenUrl: options.screenUrl } : {}),
   });
   core.use(mobile);

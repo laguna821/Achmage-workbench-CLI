@@ -48,6 +48,10 @@ export async function handleAmend(amend: AmendService, cards: CardService, req: 
     const line = typeof body.line === "string" ? body.line : "";
     return (sendJson(res, 200, { line: await cards.amendFrom(placeOf(req), parts[1]!, line) }), true);
   }
+  if (parts[1] === "proposals" && parts[3] === "results" && parts.length === 5 && method === "POST") {
+    const body = await readJson(req);
+    return (sendJson(res, 200, amend.reviewResult(parts[2]!, parts[4]!, body.hash, body.choice, body.reason, placeOf(req))), true);
+  }
   if (parts[1] === "proposals" && parts.length === 3 && method === "GET") return (sendJson(res, 200, amend.preview(parts[2]!)), true);
   if (parts[1] === "works" && parts[3] === "tools") {
     const workId = parts[2]!;

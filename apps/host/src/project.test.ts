@@ -877,3 +877,67 @@ describe("tags added from the sidebar", () => {
   });
 });
 
+
+describe("reviewed cross-project sources", () => {
+  it("can reuse a kept coffee-chat note opened from the expert's home while preserving the vault original", () => {
+    const { projects, manager, work, dir } = setup();
+    const homeDir = join(dir, "expert"), inbox = join(dir, "vault", "Inbox");
+    mkdirSync(homeDir); mkdirSync(inbox, { recursive: true });
+    const expert = manager.ensureExpertHome("mft", "MFT 시니어", homeDir);
+    const path = join(inbox, "반례 커피챗.md"), original = '---\n"빈값:": []\n---\n## 내 말\n> 다음 논문은 반례를 먼저 읽는다.\n';
+    writeFileSync(path, original);
+    const opened = manager.openFile(expert.id, path);
+    const chosen = projects.sourceDocument(expert.id, opened.id);
+    const out = projects.adoptSource(work.id, { workId: expert.id, artifactId: opened.id, revision: chosen.revision, line: 5 }, null, "반례를 강의에 쓴다.", null, undefined, "interpretation");
+    expect(out.page.note.source).toContain("반례를 먼저 읽는다.");
+    expect(out.page.note.source).toContain("근거를 읽은 방식(사람) · 해석");
+    expect(projects.sourceDocument(expert.id, opened.id, chosen.revision).source).toBe(original);
+    expect(readFileSync(path, "utf8")).toBe(original);
+  });
+
+  it.each([true, false])("pins the selected source and its original judgement, preserves separate files (Git target %s)", (git) => {
+    const { projects, manager, work, dir } = setup(git);
+    const sourceDir = join(dir, "MFT 논문");
+    mkdirSync(sourceDir);
+    const sourceWork = manager.createWork({ title: "MFT 논문", cwd: sourceDir });
+    const before = `---\r\nworkbench_id: ${sourceWork.id}\r\n"DIKM_단계:": []\r\n설명: {a: null}\r\n---\r\n# 개념\r\n상황 맥락의 규범\r\n\r\n## 결정\r\n- 강의에서는 반례까지 제시한다\r\n`;
+    const sourcePath = join(sourceDir, "논문 메모.md");
+    writeFileSync(sourcePath, before);
+    const picked = projects.sourceDocument(sourceWork.id, "");
+    const targetText = `---\r\nworkbench_id: ${work.id}\r\n"필드:": [a, 'b'] # 사람이 쓴 주석\r\n빈칸:\r\n---\r\n그대로 둘 본문\r\n`;
+    const target = projects.setSource(work.id, targetText, null).page.note;
+    expect(target.path.endsWith(".workbench/project.md")).toBe(git);
+    const pin = { workId: sourceWork.id, artifactId: picked.artifactId, revision: picked.revision, line: 7 };
+    const judgment = { ...pin, line: picked.decisions[0]!.line + 1 };
+    expect(readFileSync(target.path, "utf8")).toBe(targetText);
+    expect(projects.summaries().find((s) => s.workId === work.id)?.related).toEqual([]);
+    const changed = before.replace("상황 맥락의 규범", "새 정의");
+    writeFileSync(sourcePath, changed);
+    expect(projects.sourceDocument(sourceWork.id, picked.artifactId).revision).toBe(2);
+    expect(projects.sourceDocument(sourceWork.id, picked.artifactId, picked.revision).source).toBe(before);
+    const adopted = projects.adoptSource(work.id, pin, judgment, "강의 도입 사례로 쓴다.", target.revision);
+    expect(adopted.page.note.source).toContain(targetText);
+    expect(adopted.page.note.source).toContain("상황 맥락의 규범");
+    expect(adopted.page.note.source).toContain("강의에서는 반례까지 제시한다");
+    expect(adopted.page.note.source).toContain("이번 판단(사람) · 강의 도입 사례로 쓴다.");
+    expect(projects.adoptSource(work.id, pin, judgment, "강의 도입 사례로 쓴다.", adopted.page.note.revision).token).toBe("");
+    expect(projects.summaries().find((s) => s.workId === work.id)?.related).toContain(`workbench://project/${sourceWork.id}`);
+    expect(readFileSync(sourcePath, "utf8")).toBe(changed);
+    expect(() => projects.adoptSource(work.id, pin, { ...judgment, line: 7 }, "이유", adopted.page.note.revision)).toThrow(/당시 결정/);
+    expect(() => projects.adoptSource(work.id, pin, judgment, "다른 이유", target.revision)).toThrow(/노트가 바뀌/);
+
+    const output = join(work.cwd, "강의 결과.md");
+    writeFileSync(output, "자료");
+    manager.openFile(work.id, output);
+    manager.createSession(work.id, { provider: "codex", purpose: "강의 토론" });
+    const index = projects.recordIndex(work.id, adopted.page.note.revision);
+    expect(index.page.note.source).toContain("강의 토론");
+    expect(index.page.note.source).toContain("강의 결과.md");
+    expect(index.page.note.source).toContain(targetText);
+    expect(projects.recordIndex(work.id, index.page.note.revision).token).toBe("");
+    writeFileSync(target.path, index.page.note.source!.replace("기록에서 확인 · Workbench", "사람이 덧붙인 원문 · Workbench"));
+    const edited = projects.page(work.id).note;
+    expect(() => projects.recordIndex(work.id, edited.revision)).toThrow(/직접 고친/);
+    expect(readFileSync(target.path, "utf8")).toBe(edited.source);
+  });
+});

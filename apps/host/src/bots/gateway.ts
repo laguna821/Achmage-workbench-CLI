@@ -48,7 +48,9 @@ export type GatewayBots = { service: BotService; tool: BotTool; provisions: Prov
   /** 0.5.8 53c: the four facts beside a result, the opened fact, 「이 결과로 넘긴다」 (bots/result-service.ts). */
   results: ResultService;
   /** 0.5.8 55a: amended plans applied to running teams, 「더 짧게」, tools-changed (bots/amend-service.ts). */
-  amend: AmendService };
+  amend: AmendService;
+  /** 0.5.8 55b: the facts readiness is checked against (a bundle's preview checks this machine with them). */
+  facts: (folder: string | null) => ReadinessFacts };
 
 const inside = (path: string, root: string) => path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`);
 
@@ -87,7 +89,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
     createSession: (workId, request, activate) => manager.createSession(workId, request, activate),
     markCreator: (sessionId, proposalId) => manager.markCreator(sessionId, proposalId),
     // A request the person started at this PC (the screen's 팀 꾸리기); the conversation shows the short line.
-    send: (sessionId, requestId, text, engineText) => manager.send(sessionId, requestId, text, [], null, null, "auto", { engineText }),
+    send: (sessionId, requestId, text, engineText, origin) => manager.send(sessionId, requestId, text, [], null, null, "auto", { engineText, ...(origin ? { origin, activate: false } : {}) }),
     note: (work) => options.projects.note(work),
     documents: (workId) => manager.documents.list().filter((artifact) => artifact.workId === workId).map((artifact) => ({ name: artifact.name })),
     items: (sessionId) => manager.items(sessionId).items,
@@ -181,7 +183,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
   // 0.5.8 53c (E5, HC-18): a converter step of the plan is done by the gateway with the converters 내보내기 already runs.
   runs.hooks.ruleStep ??= resultRuleStep({
     root: (workId) => manager.view.works.get(workId)?.cwd ?? "",
-    make: exportMaker((text, source, root, exportOptions) => manager.hangulConvert.exportBytes(text, source, root, exportOptions)),
+    make: exportMaker((text, source, root, exportOptions) => manager.hangulConvert.exportBytes(text, source, root, exportOptions), () => manager.documents.ieum),
     documents: manager.documents,
   });
   // 0.5.8 53a: a member's turn is stopped when the person takes its step over or asks for it again (after the record moved).
@@ -219,13 +221,13 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
       view: (id) => service.view(id),
       // As POST /api/bots/proposals/:id/approve does it: refused first when the project has another team, approved bound to
       // the hash, then the provisioning started (its problem is said, the approval stands).
-      approve: async (id, hash, proceed) => {
+      approve: async (id, hash, proceed, localAccess = false) => {
         // 51f: a re-entry (남은 계획 고치기 …) is approved and kept, never provisioned — as the approve route does it (the
         // running team would otherwise refuse it as "another team" in precheck).
         if (service.reentryOf(id)) { service.approve(id, hash, proceed); return REENTRY_APPROVED; }
         provisions.precheck(id, hash);
         service.approve(id, hash, proceed);
-        try { await provisions.start(id); return "만드는 중입니다."; } catch (error) { return `만들기를 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`; }
+        try { await provisions.start(id, localAccess); return "만드는 중입니다."; } catch (error) { return `만들기를 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`; }
       },
       // 51g: 「이대로 받기」 as POST /api/bots/proposals/:id/accept does it (a no-team answer; bound to the hash).
       accept: (id, hash, proceed) => {
@@ -278,7 +280,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
     },
   });
   cards.amend = amend;
-  const bots: GatewayBots = { service, tool, provisions, runs, team, cases: null, offers: null, cards, ledger, results, outward, amend,
+  const bots: GatewayBots = { service, tool, provisions, runs, team, cases: null, offers: null, cards, ledger, results, outward, amend, facts,
     http: async (req, res, url) => (await handleAmend(amend, cards, req, res, url)) || (await handleLedger(ledger, req, res, url)) || (await handleResults(results, req, res, url)) || handleBots(service, req, res, url, provisions, runs, bots.cases, bots.offers, cards) };
   return bots;
 }

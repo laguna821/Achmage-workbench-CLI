@@ -58,6 +58,32 @@ describe("the one list and the one decide function", () => {
     expect((await cards.list()).cards).toEqual([]);
   });
 
+  it("a saved legacy hold stays paused when access changes; the owner can resume and retry exactly its original step", async () => {
+    const t = kit();
+    const { run, team, member } = await startedRun(t);
+    const worker = member("자료 점검");
+    const holds: string[] = [];
+    t.runs.hooks.clearHold = (id) => { holds.push(id); };
+    await t.runs.held(worker, `${worker}|old`, { kind: "other", targets: [], title: "샌드박스 밖 실행", detail: "workbench-find --help" }, { decision: "hold", grantId: "g1", rule: "outside:other", message: "허락 범위 밖" });
+    await t.end(worker, t.sent[0]!.commandId);
+    await t.runs.pause(run.id);
+    const before = t.sent.length;
+    t.provisions.setLocalAccess(team.id, true, team.revision);
+    expect(t.runs.run(run.id).paused).toBeTruthy();
+    const cards = cardsOf(t);
+    expect((await cards.list()).passages.some((entry) => entry.kind === "paused")).toBe(true);
+    expect(await refusal(() => t.runs.answer(run.id, step(t, run.id, 1).id, { choice: "현재 팀 권한으로 다시 시도" }))).toMatchObject({ status: 409 });
+    expect(t.sent).toHaveLength(before);
+    await t.runs.resumeRun(run.id);
+    const fresh = (await cards.list()).cards.find((entry) => entry.kind === "hold")!;
+    expect(fresh.choices.map((entry) => entry.id)).toEqual(["deny", "retry_local"]);
+    await cards.decideFrom("pc", fresh.id, { choiceId: "retry_local", revision: fresh.revision });
+    await t.settle();
+    expect(t.sent).toHaveLength(before + 1);
+    expect(holds).toEqual([`${worker}|old`]);
+    expect(step(t, run.id, 2).state).toBe("pending");
+  });
+
   it("the 0.5.7 answer route goes through the same function and keeps its journal words (no place named)", async () => {
     const t = kit();
     const { run, member } = await startedRun(t);

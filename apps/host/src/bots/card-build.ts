@@ -63,7 +63,7 @@ export function choicesOf(kind: StopKind, effects: Record<string, string>, extra
 }
 
 /** A subject's names through the scrubber (ids are the gateway's own and stay). */
-const scrubSubject = (subject: CardSubject, scrub: Scrub): CardSubject => Object.fromEntries(Object.entries(subject).map(([key, value]) => [key, typeof value === "string" && !/Id$/.test(key) ? scrub(value) : value])) as CardSubject;
+const scrubSubject = (subject: CardSubject, scrub: Scrub): CardSubject => Object.fromEntries(Object.entries(subject).map(([key, value]) => [key, typeof value === "string" && !/(Id|Hash)$/.test(key) ? scrub(value) : value])) as CardSubject;
 
 /** The project folder's own name on a card. */
 export const PROJECT_FOLDER = "프로젝트 폴더";
@@ -124,6 +124,8 @@ export type RunCardContext = {
   member: (memberId: string) => string | null;
   /** Every request of a held turn (the broker's hold), verbatim; absent: the one the step kept. */
   heldRequests?: (holdId: string) => PermissionRequest[] | null;
+  additionProblem?: (grantId: string, sessionId: string, request: PermissionRequest) => string | null;
+  localAccess?: boolean;
   /** A document of the project by path (name and revision) for the basis. */
   document?: (path: string) => { name: string; revision: number } | null;
   /** The project's folder (Work.cwd): places inside it are shown relative to it. */
@@ -217,6 +219,11 @@ function personCard(ctx: RunCardContext, step: WorkflowStep): PersonCard | CardP
     ] : (ownDetail(first) ? [`덧붙인 말: ${first.detail}`] : []);
     const own = ownWords(hold.message, all);
     if (own) lines.push(`게이트웨이의 말: ${own}`);
+    const addProblem = all.map((req) => (req.kind === "other" ? "이 요청은 실행 권한 확인이 필요해 작전지도의 허락 목록에 저장할 수 없습니다." :
+      step.sessionId && hold.grantId ? ctx.additionProblem?.(hold.grantId, step.sessionId, req) : null)).find(Boolean);
+    const unidentified = all.some((req) => req.kind === "other" && !(req.tool === "item/commandExecution/requestApproval" && req.cwd && req.targets.length === 1));
+    if (addProblem) lines.push(addProblem);
+    if (unidentified) lines.push("이전 요청의 실행 대상을 특정할 수 없습니다. PC의 프로젝트 팀에서 접근 방식을 바꾸고 같은 단계를 다시 시도할 수 있습니다.");
     const these = several ? `이 요청 ${all.length}건` : "이 요청";
     return finish("hold", {
       id: `hold:${step.id}:${card}`, subject, createdAt, folder: ctx.folder ?? null,
@@ -229,10 +236,10 @@ function personCard(ctx: RunCardContext, step: WorkflowStep): PersonCard | CardP
         places: [...new Set(placeOf(first))],
         rule: RULE_WORD(hold.rule, first.kind), documents: runDocuments(ctx), counts: [], lines },
       choices: choicesOf("hold", {
-        once: `${these}을 이번 한 번만 허용하고 같은 단계를 이어 갑니다. 허락 범위는 바뀌지 않습니다.`,
-        add: `${several ? "요청마다 그 줄 · 그 경로 · 그 주소" : ADDS[first.kind] ?? ADDS.other}만 허락 범위에 넣고 이어 갑니다. 다음부터는 묻지 않습니다. 언제나 거절하는 것 · 바깥으로 보내는 일 · 셸 문법은 넣지 않고 이유를 알려 줍니다.`,
+        ...(!unidentified && { once: `${these}을 이번 한 번만 허용하고 같은 단계를 이어 갑니다. 허락 범위는 바뀌지 않습니다.` }),
+        ...(!addProblem && { add: `${several ? "요청마다 그 줄 · 그 경로 · 그 주소" : ADDS[first.kind] ?? ADDS.other}만 허락 범위에 넣고 이어 갑니다. 다음부터는 묻지 않습니다.` }),
         deny: `실행하지 않고 팀원에게 거절을 알립니다. 팀원은 다른 길로 같은 단계를 이어 갑니다.`,
-      }),
+      }, ctx.localAccess ? [{ id: "retry_local", label: "현재 팀 권한으로 다시 시도", effect: "지금 막힌 단계에서 필요한 작업을 다시 요청하고 선택한 팀 권한으로 판정합니다.", widens: false, outward: false }] : []),
     }, ctx.scrub);
   }
   if (waiting.budget) {
@@ -368,7 +375,7 @@ export function runCards(ctx: RunCardContext): { cards: PersonCard[]; passages: 
 export type PlanCardInput = {
   proposalId: string; workId: string | null; work: string | null; number: number; revision: ProposalRevision;
   /** The plan as Markdown (작전지도), in full. */
-  plan: string; readiness: ReadinessItem[]; at: number; scrub: Scrub;
+  plan: string; readiness: ReadinessItem[]; at: number; scrub: Scrub; localAccessChoice?: boolean;
 };
 
 export function planCard(input: PlanCardInput): PersonCard {
@@ -381,7 +388,7 @@ export function planCard(input: PlanCardInput): PersonCard {
   const made = expert ? `전문가 「${one(revision.expert?.name ?? revision.title, 60)}」와 상시 임무 ${revision.expert?.missions.length ?? 0}개` : `팀원 ${revision.roles.length}명, 단계 ${revision.steps.length}개, 허락 범위`;
   return finish("plan_approval", {
     id: `plan:${input.proposalId}`, createdAt: input.at,
-    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposal: revision.title },
+    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposalHash: revision.hash, proposal: revision.title, ...(!expert && input.localAccessChoice ? { localAccessChoice: true } : {}) },
     headline: `작전지도 「${one(revision.title, 80)}」(판 ${input.number})이 승인을 기다립니다.`,
     done: `크리에이터가 작전지도 ${input.number}판을 썼습니다. 정할 것 ${revision.openQuestions.length}개 중 ${answered}개에 답이 있습니다. 실행 준비 ${input.readiness.length}개 중 ${input.readiness.length - notReady.length}개 됨.`,
     stopped: "아직 아무것도 만들지 않았고, 어떤 일도 시작하지 않았습니다.",
@@ -417,7 +424,7 @@ function noTeamCard(input: PlanCardInput): PersonCard {
   const rung = revision.way ? PLAN_RUNG_LABEL[revision.way.rung] : "팀 없이";
   return finish("plan_approval", {
     id: `plan:${input.proposalId}`, createdAt: input.at,
-    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposal: revision.title },
+    subject: { workId: input.workId, work: input.work, proposalId: input.proposalId, proposalHash: revision.hash, proposal: revision.title },
     headline: `크리에이터의 답 「${one(revision.title, 80)}」(판 ${input.number})은 팀 없이 끝납니다(${rung}). 받을지 기다립니다.`,
     done: `크리에이터가 ${input.number}판에 팀 없이 끝나는 답을 썼습니다: ${one(instead || "(한 줄 없음)", 200)}. 정할 것 ${revision.openQuestions.length}개 중 ${answered}개에 답이 있습니다.`,
     stopped: "아직 프로젝트 노트에 적지 않았습니다. 팀 · 허락 범위는 이 답에서 만들어지지 않습니다.",

@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanMobileKits, mobileKit, type MobileKit } from "../channels/cardmsg-kit.ts";
+import { cleanMobileKits, mobileKit, press, type MobileKit } from "../channels/cardmsg-kit.ts";
 import { joinExtensions } from "../channels/extensions.ts";
 import { AttentionStore } from "./attention-store.ts";
 import { AttentionNumber } from "./attention.ts";
@@ -39,6 +39,7 @@ function withSheets(k: MobileKit) {
   });
   const messenger = new SheetMessenger({ sheets, store, mobile: k.t.store.channels.mobile, channels: k.t.store.channels, runs: () => k.t.runs.runs(), level: (kind) => k.levels[kind], dataDir: join(k.t.dir, "data") });
   k.core.use(joinExtensions(messenger, k.mobile));
+  sheets.onWeekly = (page) => messenger.weeklyChanged(page);
   return { sheets, messenger };
 }
 
@@ -96,6 +97,49 @@ describe("넘겨주는 글 from the messenger", () => {
     await k.slack.deliver({ ...k.slack.message("넘겨주는 글", { userId: "U0HONG" }), thread: row.ref!, chat });
     await k.settle();
     expect(k.slack.uploads.length).toBe(count);
+  });
+
+  it.each(["telegram", "slack"] as const)("%s saves the offered week once from the paired message; the other chat’s old button cannot create a copy", async (kind) => {
+    const k = await mobileKit();
+    const { sheets, messenger } = withSheets(k);
+    await k.pair(k.telegram); await k.pair(k.slack);
+    const page = (await sheets.rigMake())!;
+    await messenger.idle(); await k.settle();
+    const adapter = k[kind];
+    const other = kind === "telegram" ? k.slack : k.telegram;
+    k.levels[kind] = "read_stop";
+    await press(k, adapter, "남기기");
+    expect(sheets.live().map((entry) => entry.id)).toContain(page.id);
+    k.levels[kind] = "all";
+    await press(k, adapter, "남기기"); await messenger.idle();
+    const kept = sheets.archived(page.id);
+    expect(kept.sheet.reflection?.answers).toEqual([]);
+    expect(readFileSync(kept.kept!.path, "utf8")).toContain("## 나의 돌아보기");
+    expect(adapter.texts(kind === "slack" ? "U0HONG" : "555").some((text) => text.includes("Workbench의 주간 돌아보기 폴더에"))).toBe(true);
+    await press(k, other, "남기기"); await messenger.idle();
+    expect(readdirSync(sheets.keepPlace().dir)).toHaveLength(1);
+    expect(k.t.store.channels.auditList().filter((entry) => entry.action === "weekly.keep")).toHaveLength(1);
+  });
+
+  it.each(["telegram", "slack"] as const)("%s keeps a partial human answer in the invitation’s own thread without sending it to an engine", async (kind) => {
+    const k = await mobileKit();
+    const { sheets, messenger } = withSheets(k);
+    const adapter = k[kind];
+    const binding = await k.pair(adapter);
+    const page = (await sheets.rigMake())!;
+    await messenger.idle();
+    const notice = adapter.buttonOf("남기기", binding.chatId);
+    const response = (text: string) => ({ ...adapter.message(text, { userId: binding.userId }), ...(kind === "slack" ? { thread: notice.messageId } : { replyTo: notice.messageId }) });
+    const sends = k.t.sent.length;
+    await adapter.deliver({ ...response("주간지 남기기\nM. 전달된 글"), forwarded: true });
+    k.levels[kind] = "read_stop";
+    await adapter.deliver(response("주간지 남기기\nM. 아직"));
+    expect(sheets.live()).toHaveLength(1);
+    k.levels[kind] = "all";
+    await adapter.deliver(response("주간지 남기기\nM. 강의에서 다른 예를 써 봤다.\n질문이 두 개 나왔다."));
+    await messenger.idle(); await k.settle();
+    expect(sheets.archived(page.id).sheet.reflection?.answers).toEqual([{ prompt: 3, text: "강의에서 다른 예를 써 봤다.\n질문이 두 개 나왔다." }]);
+    expect(k.t.sent.length).toBe(sends);
   });
 
   it("a weekly page the number admitted: one message with the file in each paired chat; when it lapses the message says so", async () => {

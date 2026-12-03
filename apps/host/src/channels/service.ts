@@ -11,6 +11,8 @@ import type { Store } from "../store.ts";
 import { ChannelCore, type ChannelExtension } from "./core.ts";
 import { joinAll } from "./extensions.ts";
 import { ChannelLog, fileLog } from "./log.ts";
+import { ResultDelivery } from "./result-delivery.ts";
+import { resultPdf, resultPreview } from "../bots/result-pdf.ts";
 import { Redactor } from "./redact.ts";
 import { ChannelSecrets } from "./secrets.ts";
 import type { Binding } from "./store.ts";
@@ -79,6 +81,7 @@ const WAKE_SLACK = 30_000;
 
 export class ChannelService {
   readonly core: ChannelCore;
+  readonly resultDelivery: ResultDelivery;
   private readonly options: ChannelServiceOptions;
   private readonly secrets: ChannelSecrets;
   readonly log: ChannelLog;
@@ -104,6 +107,16 @@ export class ChannelService {
     const redactor = options.credentials ? new VaultRedactor(options.credentials.scrubber) : new Redactor();
     this.secrets = new ChannelSecrets(options.dataDir, options.vault ?? new OfficeVault(options.dataDir), redactor);
     this.log = new ChannelLog(redactor, options.log ?? fileLog(options.dataDir));
+    this.resultDelivery = new ResultDelivery({
+      dataDir: options.dataDir, store: options.store.results, documents: options.manager.documents, root: id => options.manager.workCwd(id),
+      projectChannel: (bindingId, chatId) => {
+        const place = options.store.channels.mobile.channelPlace(chatId);
+        return place?.bindingId === bindingId && place.key.startsWith("project:");
+      },
+      makePdf: (bytes, path, cacheDir) => resultPdf(options.manager.documents.ieum, bytes, path, cacheDir), previewPdf: resultPreview,
+      stored: () => this.log.stored(), clean: error => this.log.clean(error),
+      changed: run => options.bus.publish({ type: "bots.changed", workId: run.workId, runId: run.id, teamId: run.teamId, proposalId: run.proposalId }),
+    });
     this.telegramApi = (options.telegramUrl ?? TELEGRAM_API).replace(/\/+$/, "");
     this.slackApi = (options.slackUrl ?? SLACK_API).replace(/\/+$/, "");
     this.core = new ChannelCore({

@@ -227,7 +227,7 @@ describe("the plan's approval through its card: one press with open 정할 것",
     expect(screen.getByText(/고르면: 정할 것 1개는 추천대로 두고/)).toBeTruthy();
     fireEvent.click(key);
     await waitFor(() => expect(api.calls.some((call) => call.path === "/api/bots/cards/plan%3Ap1/decide")).toBe(true));
-    expect(api.calls.find((call) => call.path.endsWith("/decide"))!.body).toEqual({ choiceId: "approve", revision: REV });
+    expect(api.calls.find((call) => call.path.endsWith("/decide"))!.body).toEqual({ choiceId: "approve", revision: REV, localAccess: true });
     expect(api.calls.some((call) => call.path.endsWith("/approve"))).toBe(false);
     expect(screen.queryByRole("button", { name: "그대로 진행" })).toBeNull();
   });

@@ -85,6 +85,10 @@ export function NowCards({ api, state, onOpenSession, onOpenWork, before }: { ap
     // 51g: a plan card may also be sent to the messenger (a quiet action, not a choice of the card).
     // 53b: a draft handed over to the person — the keys of their own channel (mail app, copy, the files).
     // 54c: on a paired phone, what the phone itself can do (its mail app, its share sheet when it can share files).
+    if (card.kind === "hold" && !api.isRemote && subject.workId && state.works[subject.workId] && onOpenWork) {
+      const project = state.works[subject.workId]!;
+      return <>{open}<button type="button" className="text-button small" onClick={() => onOpenWork(project)}>팀 권한·해산</button></>;
+    }
     if (card.kind === "outward") return <>{open}{api.isRemote ? <PhoneOutwardSend api={api} state={state} card={card} /> : <OutwardSend card={card} />}</>;
     if (card.kind !== "plan_approval" || api.isRemote) return open;
     return <>{open}<PlanSend api={api} card={card} version={botsVersion(state.pkm)} /></>;

@@ -9,7 +9,7 @@ import { facts } from "./test-kit.ts";
 // (its creator engine is a stand-in that records what it was sent), and how each amend card kind is brought about —
 // shared by the amend tests and HC-22's generator (channels/cardmsg-hc22-table.ts: messenger and phone places).
 
-export type CreatorSent = { sessionId: string; requestId: string; text: string; engineText: string };
+export type CreatorSent = { sessionId: string; requestId: string; text: string; engineText: string; origin?: import("@workbench/contracts").RequestOrigin };
 
 export function amendParts(t: RunRig, options: { scrub?: (text: string) => string; subscribe?: boolean; grants?: AmendGrants | null; clock?: { now: number } } = {}) {
   const creatorSent: CreatorSent[] = [];
@@ -20,7 +20,7 @@ export function amendParts(t: RunRig, options: { scrub?: (text: string) => strin
     sessions: () => t.manager.view.sessions, works: () => t.manager.view.works,
     createSession: (workId, request, activate) => t.manager.createSession(workId, request, activate),
     markCreator: (sessionId, proposalId) => t.manager.markCreator(sessionId, proposalId),
-    send: async (sessionId, requestId, text, engineText) => { creatorSent.push({ sessionId, requestId, text, engineText }); },
+    send: async (sessionId, requestId, text, engineText, origin) => { creatorSent.push({ sessionId, requestId, text, engineText, ...(origin ? { origin } : {}) }); },
     note: (work) => t.projects.note(work), documents: () => [], items: (sessionId) => t.manager.items(sessionId).items,
     skills: async () => [], facts: facts(), defaultProvider: () => "claude", scrub, now,
   });

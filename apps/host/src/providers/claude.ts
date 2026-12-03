@@ -614,7 +614,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       idleTimer: null,
       idleSince: Date.now(),
       planning: Boolean(session.plan),
-      personal: this.personalTools() && !(this.policy?.concerns(session.id) ?? false),
+      personal: this.personalFor(session.id),
     };
     runtime.children = new ClaudeChildren(session.nativeSessionId, {
       query: () => this.runtimes.get(session.id) === runtime ? runtime.query : null,
@@ -723,7 +723,8 @@ export class ClaudeAdapter implements ProviderAdapter {
         // (context card, vault guard) are SDK callbacks, not settings hooks, and keep running.
         // 0.5.7 B2 (fourth look F3): a conversation under a grant, or a request nobody watches, never loads the person's
         // own MCP servers and hooks, whatever the setting says.
-        ...(runtime.personal ? {} : { strictMcpConfig: true, settings: { disableAllHooks: true } }),
+        ...(!runtime.personal ? { strictMcpConfig: true } : {}),
+        ...(!runtime.personal || policy?.concerns(session.id) ? { settings: { disableAllHooks: true } } : {}),
         // The context card (pkm.ts) and the agent browser's instructions, after Claude Code's own.
         systemPrompt: { type: "preset", preset: "claude_code", ...(extras?.append || browser || extraTools ? { append: [extras?.append, browser, extraTools].filter(Boolean).join("\n\n") } : {}) },
         // Never an API key or cloud route left in the gateway's environment: the user's login.
@@ -954,6 +955,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /** The switch changed: the status says so, and idle processes close so the next message starts with it. */
+  private personalFor(sessionId: string) {
+    return Boolean(this.policy?.localTools?.(sessionId) || (this.personalTools() && !this.policy?.concerns(sessionId)));
+  }
+
   personalToolsChanged() {
     this.publish({ personalTools: this.personalTools() });
     this.closeIdleEngines();
@@ -987,8 +992,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     // prompt, so a new process resumes the same session with the new ones.
     // A process started with the person's own MCP servers and hooks, now asked under a grant (or unattended): a new
     // process without them resumes the same session (B2, fourth look F3). Only then — nothing else changes for 0.5.6.
-    const personalNow = Boolean(current?.personal && this.policy?.concerns(session.id));
-    if (current && !current.turnActive && !current.children.hasActive() && (personalNow || current.browser !== (this.browser?.instructions(session) ?? null))) {
+    const personalNow = current?.personal !== this.personalFor(session.id);
+    if (current && personalNow && current.turnActive) throw new Error("팀 권한이 바뀌었습니다. 진행 중인 차례가 끝나면 새 권한으로 이어 갑니다.");
+    if (current && !current.turnActive && (personalNow || (!current.children.hasActive() &&  current.browser !== (this.browser?.instructions(session) ?? null)))) {
       this.closeRuntime(current);
       current = undefined;
     }

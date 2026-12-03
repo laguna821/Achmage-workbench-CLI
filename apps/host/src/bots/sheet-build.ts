@@ -1,9 +1,12 @@
 import {
+  WEEKLY_SOURCE, type WeeklyAnswer, type WeeklyFormat,
   CARD_PLACE_LABEL, HAND_OVER_JUDGEMENT, LEDGER_UNITS, NOTHING_LESS, RESULT_FACT_LABEL, RUN_STATE_LABEL, SAID_FIRST_LABEL, STEP_STATE_LABEL, STOP_KINDS,
   type CardPlace, type HandOverMark, type JournalEntry, type LedgerItem, type PersonCard, type PersonLedger, type ProposalQuestion, type ProposalRevision,
   type ResultFactState, type RunResults, type SaidFirstKind, type Sheet, type SheetScope, type SheetSource, type StopKind, type Talk, type WorkflowRun, type WorkflowStep,
 } from "@workbench/contracts";
-import { inert, isoDay, PageWriter, RULE_MADE, sheetInertQuote, templateFellBack, unInert, WEEKLY_EMPTY_HEAD, WEEKLY_RULE_MADE, when, day } from "./sheet-text.ts";
+import { inert, isoDay, PageWriter, RULE_MADE, sheetInertQuote, templateFellBack, unInert, WEEKLY_EMPTY_HEAD, WEEKLY_FACTS, WEEKLY_RULE_MADE, when, day } from "./sheet-text.ts";
+
+import { quoteVerbatim } from "./talk-text.ts";
 
 // The three pages, BY RULE from plain records (0.5.8 unit 55c). Pure functions: the service (sheet-service.ts) gathers
 // the records; nothing here reads a store, a file, the clock or a model. Every line names its records (`SheetSource`):
@@ -55,14 +58,15 @@ const PERSON_ACTS = new Set(["took_over", "handover_edited", "again", "restored"
 
 /** The journal entry a ledger item was read from (same run, same moment), when there is one. */
 function entryOf(records: RunRecords, item: LedgerItem): JournalEntry | null {
-  return records.journal.find((entry) => entry.at === item.at && (item.stepSeq === null || entry.title.startsWith(`${item.stepSeq}단계`))) ?? records.journal.find((entry) => entry.at === item.at) ?? null;
+  const candidates = records.journal.filter((entry) => entry.at === item.at && (item.stepSeq === null || entry.title.startsWith(`${item.stepSeq}단계`)));
+  return candidates.length === 1 ? candidates[0]! : null;
 }
 
 /** A ledger item's sources: the ledger, and the record it was read from (journal entry, step, plan, result). */
 function itemSources(records: RunRecords, item: LedgerItem, index: number): SheetSource[] {
   const run = records.run;
   const sources = [src.ledger(run, index)];
-  const entry = entryOf(records, item);
+  const entry = item.journalId ? records.journal.find((entry) => entry.id === item.journalId) : entryOf(records, item);
   if (entry) sources.push(src.journal(run, entry));
   else if (item.kind === "plan_approval" || item.kind === "plan" || item.kind === "today") sources.push(src.plan(run, records, item.kind));
   const step = item.stepSeq !== null ? run.steps.find((entry_) => entry_.seq === item.stepSeq) : null;
@@ -182,6 +186,9 @@ function stopOf(item: LedgerItem): { title: string; judgement: string } | null {
     case "plan": case "today": return { title: "작전지도의 정할 것", judgement: "계획을 바꾸는 갈림길에서 어느 쪽으로 갈지 정한다." };
     case "member": return fromRegistry("question");
     case "plan_approval": case "hold": case "limit_budget": case "limit_repeat": case "needs_check": case "step_failed": case "run_end": case "outward": return fromRegistry(item.kind);
+    case "amend_approval": return fromRegistry("amend_approval");
+    case "amend_inflight": return fromRegistry("amend_inflight");
+    case "review_result": return { title: "개정 뒤 결과 재검토", judgement: "끝난 결과를 그대로 쓸지 고칠지 정한다." };
     case "criterion": return { title: "완료 기준 표시", judgement: "마지막 결과가 이 완료 기준을 채웠는지 정한다." };
     case "took_over": return { title: "넘겨받은 단계", judgement: "그 단계의 결과를 내가 직접 정한다." };
     case "edited": return { title: "내가 고친 것", judgement: "고친 판(또는 붙인 말)이 무엇인지 내가 정한다." };
@@ -201,14 +208,17 @@ export function showcaseSheet(input: { scope: SheetScope; runs: readonly RunReco
   page.heading(1, title).blank();
 
   // The conclusion: the ledger's own before / after line (the same characters as the note's 사람의 장부).
-  if (latest?.ledger) page.line(`${many ? `가장 최근 일감(${day(latest.run.createdAt)}): ` : ""}${inert(latest.ledger.line, 400)}`, [src.ledger(latest.run, null)]);
-  else page.fixed(`사람의 장부: ${"기록에 없음"}`);
+  const comparable = runs.every(({ run, ledger }) => run.goal.trim() !== "" && run.goal === latest?.run.goal && ledger?.version === latest?.ledger?.version);
+  if (latest?.ledger && comparable) page.line(`${many ? `가장 최근 일감(${day(latest.run.createdAt)}): ` : ""}${inert(latest.ledger.line, 400)}`, [src.ledger(latest.run, null)]);
+  else page.fixed(latest?.ledger ? "일감의 목적 또는 단위가 달라 앞뒤 합계를 비교할 수 없습니다." : "사람의 장부: 기록에 없음");
   page.blank().fixed(RULE_MADE).fixed("> 숫자는 모두 사람의 장부에서 옵니다. 세는 단위는 판이 바뀌어도 같습니다. 단계 수와 기다린 시간은 합치지 않습니다.").blank();
 
   // 전에 내가 하던 단계: the plan's `today` of the earliest run, in the person's own words; 모름 stays 모름.
   page.heading(2, "전에 내가 하던 단계");
-  const first = [...runs].reverse().find((records) => records.revision?.today !== undefined) ?? null;
-  if (!first || first.revision?.today === undefined) page.fixed("- 기록에 없음");
+  // A repeated title can hide a changed purpose. Only compare the same explicit goal and counting unit.
+  const first = comparable ? [...runs].reverse().find((records) => records.revision?.today !== undefined) ?? null : null;
+  if (!comparable) page.fixed("- 비교할 수 없음 · 목적이나 장부의 단위가 서로 다르거나 기록에 없습니다.");
+  else if (!first || first.revision?.today === undefined) page.fixed("- 기록에 없음");
   else if (first.revision.today === "unknown") page.line("- 모름 (작전지도에 「모름」으로 적혀 있습니다)", [src.plan(first.run, first, "today")]);
   else if (!first.revision.today.length) page.fixed("- 기록에 없음");
   else first.revision.today.forEach((line, index) => page.line(`${index + 1}. ${inert(line, 200)}`, [src.plan(first.run, first, `today:${index}`)]));
@@ -221,8 +231,13 @@ export function showcaseSheet(input: { scope: SheetScope; runs: readonly RunReco
     if (!records.ledger) continue;
     if (many) { now.push({ text: `- ${day(records.run.createdAt)} 일감: ${inert(records.ledger.line, 400)}`, sources: [src.ledger(records.run, null)] }); continue; }
     now.push({ text: `- 이번 일감에서 내가 한 단계: ${records.ledger.steps}가지${records.ledger.stepsAtLeast ? " 이상" : ""}${records.ledger.outsideUnknown ? " (Workbench 밖에서 한 일은 모름)" : ""}`, sources: [src.ledger(records.run, null)] });
+    if (records.ledger.people) now.push({ text: `- 이 프로필에서 기록한 필수 단계 · 제작자 ${records.ledger.people.creator ?? "모름"} · 수신자 ${records.ledger.people.recipient ?? "모름"}`, sources: [src.ledger(records.run, null)] });
+    if (records.ledger.items.some((item) => item.phase)) {
+      const setup = records.ledger.items.filter((item) => item.phase === "setup" && STEP_UNITS.has(item.unit)).length;
+      now.push({ text: `- 방법을 준비할 때의 필수 단계 ${setup}개 · 이번 실행의 필수 단계 ${records.ledger.steps - setup}개 (실제 사람의 신원은 기록에 없음)`, sources: [src.ledger(records.run, null)] });
+    }
     records.ledger.items.forEach((item, index) => {
-      if (!STEP_UNITS.has(item.unit)) return;
+      if (!STEP_UNITS.has(item.unit) && item.kind !== "shorten_offer" && item.kind !== "shorten_answer") return;
       now.push({ text: `  - ${inert(item.label, 200)} · ${placeWords(item.place)}`, sources: itemSources(records, item, index) });
     });
   }
@@ -275,6 +290,8 @@ export function showcaseSheet(input: { scope: SheetScope; runs: readonly RunReco
 // ── D7 주간 돌아보기 ─────────────────────────────────────────────────────────────────────────────
 
 export type WeeklyRecords = {
+  format?: WeeklyFormat;
+  custom?: boolean;
   from: number;
   until: number;
   now: number;
@@ -307,6 +324,10 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
   const title = `주간 돌아보기 — ${day(records.from)} ~ ${day(records.until - 1)}`;
   page.heading(1, title).blank();
 
+  const format = records.format ?? "dikm";
+  const level = format === "dikm" ? 3 : 2;
+  if (format === "dikm") page.heading(2, "이번 주 업무 기록").blank();
+
   // Addition ①: what the system said first this week, against the person's number.
   const byKind = new Map<SaidFirstKind, number>();
   for (const said of records.said) byKind.set(said.kind, (byKind.get(said.kind) ?? 0) + 1);
@@ -314,7 +335,7 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
   const saidLine = `이번 주에 시스템이 먼저 꺼낸 말은 ${records.said.length}개입니다${records.said.length ? ` (${[...byKind].map(([kind, count]) => `${SAID_FIRST_LABEL[kind]} ${count}`).join(" · ")})` : ""}. 내가 정한 수는 하루 ${records.daily}개입니다.`;
   if (saidSources.length) page.line(saidLine, saidSources);
   else page.fixed(saidLine);
-  page.blank().fixed(WEEKLY_RULE_MADE);
+  page.blank().fixed(format === "dikm" ? WEEKLY_FACTS : WEEKLY_RULE_MADE);
   if (records.templateProblem) page.fixed(`> ${templateFellBack(records.templateProblem).replace(/[[\]#<]/g, "")}`);
   page.blank();
 
@@ -337,7 +358,7 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
     const run = records.runs.find((entry) => entry.run.id === mark.runId)?.run;
     ended.push({ text: `- 「${inert(mark.path.split("/").at(-1) ?? mark.path, 160)}」${mark.revision ? ` ${mark.revision}판` : ""}을 넘길 결과로 표시함 · ${when(mark.at)}${run ? ` · 일감 「${inert(run.title, 80)}」` : ""}`, sources: run ? [src.result(run, mark.path, mark.revision, mark.artifactId), src.run(run)] : [{ kind: "result", id: `${mark.runId}:${mark.path}:${mark.revision ?? "-"}`, label: "결과 넘김 표시", open: null }] });
   }
-  page.heading(2, `① ${inert(q1!, 200)}`).part(ended).blank();
+  page.heading(level, `① ${inert(q1!, 200)}`).part(ended).blank();
 
   // ② 써 본 것: only what the person PRACTISED in a real run (HC-13): the person's own steps in a run this week, and a
   // talk's 해 보자 only when it became a run. A talk alone, a kept note alone or an invitation alone is never here.
@@ -351,11 +372,11 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
   }
   for (const talk of records.talks) {
     if (!talk.proposalId) continue;
-    const run = records.runs.find((entry) => entry.run.proposalId === talk.proposalId && (inWeek(records, entry.run.createdAt) || inWeek(records, entry.run.endedAt) || (!ENDED.has(entry.run.state) && entry.run.createdAt < records.until)))?.run;
+    const run = records.runs.find((entry) => entry.run.proposalId === talk.proposalId && (inWeek(records, entry.run.createdAt) || inWeek(records, entry.run.endedAt) || entry.ledger?.items.some((item) => STEP_UNITS.has(item.unit) && inWeek(records, item.at))))?.run;
     if (!run) continue;
     tried.push({ text: `- 커피챗 「${inert(talk.subject, 120)}」에서 「해 보자」 → 일감 「${inert(run.title, 120)}」`, sources: [{ kind: "talk", id: talk.id, label: `커피챗 「${talk.subject}」`, open: { kind: "talk", sessionId: talk.sessionId } }, src.run(run)] });
   }
-  page.heading(2, `② ${inert(q2!, 200)}`).part(tried).blank();
+  page.heading(level, `② ${inert(q2!, 200)}`).part(tried).blank();
 
   // ③ 이번 주에 내가 덜 하게 된 것 (addition ②): from the ledger and the plans, by rule. 「없음」 is a valid line.
   const less: Entry[] = [];
@@ -377,7 +398,7 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
       less.push({ text: `- 「다음에는 더 짧게」로 뺀 것: 「${inert(removed.what, 160)}」 · 작전지도 ${plan.number}판 승인 ${when(plan.approvedAt)}`, sources: [{ kind: "proposal", id: `${plan.proposalId}:${plan.revision.hash}:removed:${index}`, label: `작전지도 ${plan.number}판 「${plan.title}」`, open: plan.workId ? { kind: "work", workId: plan.workId } : null }] });
     });
   }
-  page.heading(2, `③ ${inert(q3!, 200)}`).part(less, NOTHING_LESS).blank();
+  page.heading(level, `③ ${inert(q3!, 200)}`).part(less, NOTHING_LESS).blank();
 
   // ④ 다음 주로 넘어가는 것: open cards, paused runs, runs still going, open 정할 것.
   const carry: Entry[] = [];
@@ -392,36 +413,79 @@ export function weeklySheet(records: WeeklyRecords): Sheet {
     }
   }
   for (const open of records.openQuestions) carry.push({ text: `- 작전지도 「${inert(open.title, 120)}」 · 정할 것 「${inert(open.question.text, 160)}」 — 아직 답하지 않음`, sources: [{ kind: "question", id: `${open.proposalId}:${open.question.id}`, label: `작전지도 「${open.title}」 · 정할 것`, open: null }] });
-  page.heading(2, `④ ${inert(q4!, 200)}`).part(carry).blank();
+  page.heading(level, `④ ${inert(q4!, 200)}`).part(carry).blank();
 
-  // The person's three empty lines (the manual's 내면 질문 X · Y · Z): headings only, nothing filled by anyone — the way
-  // the talk unit's kept note leaves its questions (a heading and empty lines).
-  page.heading(2, "내면 질문").blank().fixed(WEEKLY_EMPTY_HEAD).blank();
-  for (const question of records.inner) page.heading(3, inert(question, 200)).blank().blank();
+  page.heading(2, format === "dikm" ? "나의 돌아보기" : "내면 질문").blank();
+  if (format === "dikm") {
+    page.fixed(`> 질문 출처 · ${WEEKLY_SOURCE} · Workbench 양식 0.5.9${records.custom ? " · 내가 편집한 양식" : ""}`).blank();
+  }
+  page.fixed(format === "dikm" ? "원하는 질문에만 내 말로 답합니다." : WEEKLY_EMPTY_HEAD).blank();
+  const questions = records.inner.map((question) => {
+    page.heading(3, inert(question, 200));
+    const headingLine = page.lineNumber;
+    page.blank().blank();
+    return { question, headingLine };
+  });
   const built = page.build();
-  return { kind: "weekly", scope: { kind: "week", from: records.from, until: records.until }, title, madeAt: records.now, markdown: built.markdown, lines: built.lines, notes: records.templateProblem ? [templateFellBack(records.templateProblem)] : [] };
+  return { kind: "weekly", scope: { kind: "week", from: records.from, until: records.until }, title, madeAt: records.now, markdown: built.markdown, lines: built.lines, reflection: { format, questions, answers: [] }, notes: records.templateProblem ? [templateFellBack(records.templateProblem)] : [] };
+}
+
+/** Attach only the answers the person submitted to this frozen page. Evidence always refers to its original work record. */
+export function withWeeklyAnswers(sheet: Sheet, pageId: string, answers: WeeklyAnswer[]): Sheet {
+  if (!answers.length || !sheet.reflection) return sheet;
+  const reflection = sheet.reflection;
+  const rows = new Map(sheet.lines.map((line) => [line.line, line]));
+  const prompts = new Map(reflection.questions.map((question, index) => [question.headingLine, index]));
+  const questions = reflection.questions.map((question) => ({ ...question }));
+  const lines: Sheet["lines"] = [];
+  const output: string[] = [];
+  const add = (text: string, origin?: Omit<Sheet["lines"][number], "text" | "line">) => {
+    output.push(text);
+    if (origin) lines.push({ ...origin, text, line: output.length });
+  };
+  for (const [index, text] of sheet.markdown.replace(/\n$/, "").split("\n").entries()) {
+    const number = index + 1;
+    add(text, rows.get(number));
+    const prompt = prompts.get(number);
+    if (prompt === undefined) continue;
+    questions[prompt]!.headingLine = output.length;
+    const answer = answers.find((entry) => entry.prompt === prompt);
+    if (!answer) continue;
+    add("");
+    const source: SheetSource = { kind: "reflection", id: `${pageId}:${prompt}`, label: "내가 쓴 응답", open: null };
+    for (const quote of quoteVerbatim(answer.text).split("\n")) add(quote, { author: "person", sources: [source] });
+    const fact = answer.evidenceLine ? rows.get(answer.evidenceLine) : undefined;
+    if (fact) {
+      add("");
+      add(`> 내가 고른 근거 · ${fact.text.replace(/^- /, "")}`, { sources: fact.sources });
+    }
+  }
+  return { ...sheet, markdown: output.join("\n") + "\n", lines, reflection: { ...reflection, questions, answers } };
 }
 
 /** The kept note's front matter (no tags, no stage — the vault's own conventions are the person's). */
 export function keptFrontMatter(sheet: Sheet, at: number): string {
   const quoted = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/[\r\n]+/g, " ")}"`;
-  return `---\ntitle: ${quoted(sheet.title)}\ncreated: ${isoDay(at)}\nsource: ${quoted("Workbench 주간 돌아보기 · 네 질문은 기록에서 규칙으로 채움")}\n---\n\n`;
+  const source = sheet.reflection?.format === "dikm" ? "Workbench 0.5.9 주간 업무 기록 · 나의 돌아보기는 본인 작성" : "Workbench 주간 돌아보기 · 네 질문은 기록에서 규칙으로 채움";
+  return `---\ntitle: ${quoted(sheet.title)}\ncreated: ${isoDay(at)}\nsource: ${quoted(source)}\n---\n\n`;
 }
 
 /**
  * The weekly page as a NOTE in the vault (남기기): front matter, the headings as they are, and every rule-made block
  * (the said-first line, the marked sentence, the lines under ①–④) through `sheetInertQuote` — quoted, inert, marked by
- * the sentence it starts with. From 「## 내면 질문」 on, the page is written as it is: headings and empty lines only.
+ * the sentence it starts with. Human answers retain their verbatim quoted text. Older pages retain their original headings.
  */
 export function keptWeeklyNote(sheet: Sheet, at: number, scrub: (text: string) => string): string {
   const out: string[] = [];
   let block: string[] = [];
   const flush = () => { if (block.length) out.push(sheetInertQuote(block.join("\n"), scrub)); block = []; };
   const lines = sheet.markdown.replace(/\n$/, "").split("\n");
+  const authored = new Set(sheet.lines.filter((line) => line.author === "person").map((line) => line.line));
   let inner = false;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    if (authored.has(index + 1)) { flush(); out.push(line); continue; }
     if (inner) { out.push(line); continue; }
-    if (line === "## 내면 질문") { flush(); inner = true; out.push(line); continue; }
+    if (!sheet.reflection && line === "## 내면 질문") { flush(); inner = true; out.push(line); continue; }
     if (/^#{1,6} /.test(line)) { flush(); out.push(line); continue; }
     if (!line.trim()) { flush(); out.push(""); continue; }
     block.push(unInert(line.replace(/^> /, "")));

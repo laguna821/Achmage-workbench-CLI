@@ -35,7 +35,7 @@ export type ProvisionHooks = {
   /** Unit B2: a disbanded team's grant is revoked. */
   revokeGrant?: (grantId: string, reason: string) => void | Promise<void>;
   /** Unit B5: the first run of the approved plan for the team; the same (team.id, revision.hash) answers the same run id. */
-  startRun?: (team: Team, revision: ProposalRevision) => string | Promise<string>;
+  startRun?: (team: Team, revision: ProposalRevision) => string | null | Promise<string | null>;
   /** Unit C: how a lent expert works as this member (null: no such expert now → an ordinary member). */
   expertRunSettings?: (expertId: string, role: ProposalRole, workId: string) => ExpertSettings | null;
 };
@@ -89,6 +89,9 @@ export const TEAM_RELEASED = "팀이 해산되어 이 팀원 대화는 자동 �
 export const MEMBER_LEFT = "이 일감에서 빠짐 — 고친 계획에 이 역할이 없어 자동 요청이나 다른 대화가 넘기는 일을 받지 않습니다. 대화는 지우지 않았고, 직접 쓰는 것은 그대로 됩니다.";
 
 /** The role's text as the member's instructions (its own profile, marked as the team's). */
+/** 0.5.8 55b: the run step's line for a team that came in a bundle (its first run starts from the receiver's request line). */
+export const RUN_WAITS_FOR_REQUEST = "받은 팀은 첫 요청을 기다립니다 — 「무엇을 맡길까요」에 한 줄을 쓰면 시작합니다.";
+
 export function memberInstructions(role: ProposalRole, title: string): string {
   const lines = [
     `프로젝트 「${title}」의 프로젝트 팀원 「${role.name}」입니다. 사람이 승인한 작전지도(프로젝트 노트의 「## 작전지도」)에 따라 일합니다.`,
@@ -183,7 +186,7 @@ export class ProvisionService {
    * Starts (or goes on with) the provisioning of a proposal's approved revision. Idempotent: the same approval is the
    * same operation, and two calls at once share one run. Answers the operation as it stands after this run.
    */
-  async start(proposalId: string): Promise<ProvisionOperation> {
+  async start(proposalId: string, localAccess = false): Promise<ProvisionOperation> {
     if (this.expertKind(proposalId)) {
       if (!this.experts) throw new HttpError(501, "experts_off", "전문가 기능이 없어 전문가를 만들 수 없습니다.");
       return this.experts.start(proposalId);
@@ -198,7 +201,8 @@ export class ProvisionService {
       }
       const at = this.now();
       operation = this.options.transaction(() => {
-        const opened = this.store.open({ id, proposalId, revisionHash: revision.hash, workId, at });
+        const opened = this.store.open({ id, proposalId, revisionHash: revision.hash, workId, at,
+          ...(localAccess ? { made: { team: { localAccess: "owner" } } } : {}) });
         if (opened.made) this.options.bots.setState(proposalId, "provisioning", at);
         return opened.operation;
       });
@@ -395,7 +399,8 @@ export class ProvisionService {
     }
     const at = this.now();
     const members: TeamMember[] = revision.roles.map((role) => ({ id: randomUUID(), name: role.name, profileId: null, expertId: role.expertId ?? null, provider: role.provider, sessionId: null, state: "active" }));
-    const team: Team = { id: randomUUID(), workId: operation.workId, revision: 1, state: "forming", members, grantId: null, proposalId: record.id, createdAt: at, updatedAt: at, disbandedAt: null };
+    const localAccess = operation.steps.find((step) => step.name === "team")?.made.localAccess === "owner";
+    const team: Team = { ...(localAccess ? { localAccess: true } : {}), id: randomUUID(), workId: operation.workId, revision: 1, state: "forming", members, grantId: null, proposalId: record.id, createdAt: at, updatedAt: at, disbandedAt: null };
     this.options.transaction(() => {
       const refusal = this.teamRefusal(operation.workId, operation.id);
       if (refusal) throw new NeedsPerson(refusal);
@@ -493,6 +498,12 @@ export class ProvisionService {
       return;
     }
     const runId = await this.hooks.startRun(team, revision);
+    // 0.5.8 55b (E1): a team that came in a bundle waits for the receiver's first request line (no run is started).
+    if (runId === null) {
+      this.fault("run", "between");
+      this.done(operation, "run", {}, RUN_WAITS_FOR_REQUEST);
+      return;
+    }
     this.options.transaction(() => {
       this.store.update(operation.id, { runId }, this.now());
       this.fault("run", "between");
@@ -507,6 +518,15 @@ export class ProvisionService {
    * request: `releasedFor`); schedules of those conversations turned off with the reason; the grant revoked through
    * the hook. The project, its note, its journal and its conversations are not touched.
    */
+  setLocalAccess(teamId: string, enabled: boolean, revision: number): Team {
+    const team = this.team(teamId);
+    if (team.state !== "active" || team.revision !== revision) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다. 현재 팀을 다시 확인해 주세요.");
+    if (Boolean(team.localAccess) === enabled) return team;
+    if (!this.store.setLocalAccess(teamId, enabled, revision, this.now())) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다.");
+    this.changed(team.proposalId, team.workId, teamId);
+    return this.team(teamId);
+  }
+
   async disband(teamId: string): Promise<Team> {
     const team = this.team(teamId);
     if (team.state === "disbanded") return team;

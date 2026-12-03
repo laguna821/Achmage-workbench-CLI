@@ -133,7 +133,7 @@ export async function handleBots(service: BotService, req: IncomingMessage, res:
   if (parts.length !== 3 || method !== "POST") return false;
   const body = await readJson(req);
   switch (parts[2]) {
-    case "answers": return (sendJson(res, 200, service.answer(id, { questionId: body.questionId, answer: body.answer, hash: body.hash })), true);
+    case "answers": return (sendJson(res, 200, service.answer(id, { questionId: body.questionId, answer: body.answer, answers: body.answers, hash: body.hash }, placeOf(req))), true);
     case "accept": return (sendJson(res, 200, service.acceptNoTeam(id, body.hash, body.proceed === true)), true);
     case "approve": {
       // 0.5.8 51d: a no-team answer is never approved into a team (409 with the line naming 「이대로 받기」).
@@ -143,9 +143,11 @@ export async function handleBots(service: BotService, req: IncomingMessage, res:
       if (service.reentryOf(id)) return (sendJson(res, 200, { ...service.approve(id, body.hash, body.proceed === true), provision: null, provisionProblem: REENTRY_APPROVED }), true);
       // A project with another team: refused before anything is approved (the line names that team).
       if (typeof body.hash === "string") provisions.precheck(id, body.hash);
+      const localAccess = body.localAccess === true;
+      if (localAccess && (req.headers["x-workbench-device"] !== undefined || !(await service.view(id)).proposal.creatorSessionId)) throw new HttpError(403, "pc_only", "내 PC에서 꾸리는 팀의 작전지도를 열어 접근 방식을 정해 주세요.");
       const approval = service.approve(id, body.hash, body.proceed === true);
       let provision = null, provisionProblem: string | null = null;
-      try { provision = await provisions.start(id); } catch (error) { provisionProblem = error instanceof Error ? error.message : String(error); }
+      try { provision = await provisions.start(id, localAccess); } catch (error) { provisionProblem = error instanceof Error ? error.message : String(error); }
       return (sendJson(res, 200, { ...approval, provision, provisionProblem }), true);
     }
     case "provision":
@@ -171,6 +173,11 @@ async function handleTeams(provisions: ProvisionService, req: IncomingMessage, r
   if (parts.length === 1 && method === "GET") return (sendJson(res, 200, provisions.teams(url.searchParams.get("workId") || null)), true);
   if (!id) return false;
   if (parts.length === 2 && method === "GET") return (sendJson(res, 200, provisions.team(id)), true);
+  if (parts.length === 3 && parts[2] === "access" && method === "POST") {
+    const body = await readJson(req);
+    if (typeof body.localAccess !== "boolean" || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision)) throw new HttpError(400, "team_access", "팀 접근 방식과 확인한 판이 필요합니다.");
+    return (sendJson(res, 200, provisions.setLocalAccess(id, body.localAccess, body.revision)), true);
+  }
   if (parts.length === 3 && parts[2] === "disband" && method === "POST") { await readJson(req); return (sendJson(res, 200, await provisions.disband(id)), true); }
   return false;
 }

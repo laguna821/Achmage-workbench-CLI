@@ -3,6 +3,7 @@ import type { DoneCriterion, EvidenceRef, RunAction, RunView, Session, Work, Wor
 import type { Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { grantRowState, heldStepRowState, runRowState, stepRowState } from "../row-state.ts";
+import { LOCAL_TEAM_ACCESS, TeamControls } from "./TeamControls.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { EngineMark } from "../components/EngineMark.tsx";
 import { StateMark, StateWord } from "../components/StateMark.tsx";
@@ -26,7 +27,6 @@ import { AskBlock } from "../ask/Ask.tsx";
 import { PC_COMMAND, usePhoneCommand, type PhoneCommand } from "../phone/phone-command.ts";
 import { PHONE_TEAM_OLD } from "./TeamSection.tsx";
 import { PhoneAmend } from "../amend/PhoneAmend.tsx";
-import { ToolsSheetOnOpen } from "../amend/ToolsSheet.tsx";
 import "./team.css";
 
 // The project page (a management surface: rich but tidy, bento grammar): the 프로젝트 팀 tile (members, the step
@@ -46,7 +46,7 @@ type Props = {
 export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument, onOpenWork }: Props) {
   const { data, status, error, reload } = useWorkTeam(api, workId, botsVersion(state.pkm));
   const [line, setLine] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<"disband" | "revoke" | null>(null);
+  const [confirm, setConfirm] = useState<"revoke" | null>(null);
   const [record, setRecord] = useState(false);
   const openCreator = useOpenWhenKnown(state, (session) => onOpenSession(session));
   // 0.5.8 54c: a paired phone sees the same page; what stays at the PC (팀 해산, the grant's 일시 멈춤 / 거두기, 남은 계획
@@ -91,7 +91,7 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
           </span>
           <span className="ui-card-foot">
             <span className="ui-card-foot-start">{proposal?.revisions ? `작전지도 ${proposal.revisions}판` : "작전지도"}</span>
-            <span>{command.phone ? null : <button type="button" className="text-button small" onClick={() => setConfirm("disband")}>팀 해산</button>}</span>
+            {command.phone ? null : <TeamControls api={api} team={team} onChange={reload} />}
           </span>
         </article>
         {run ? <BentoCell span={2}><RunCard api={api} state={state} view={run} phone={command} onOpen={open} onOpenCreator={openCreator} onOpenDocument={onOpenDocument} onActed={reload} onLine={setLine} /></BentoCell> : (
@@ -100,17 +100,11 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
         {data.grant ? <BentoCell span={3}><GrantCard data={data} phone={command.phone} onPause={() => act(calls.grantAction(data.grant!.id, data.grant!.state === "paused" ? "resume" : "pause"))} onRevoke={() => setConfirm("revoke")} onRecord={() => setRecord(true)} /></BentoCell> : null}
       </Bento>
       {line ? <p className="team-line" role="alert">{line}</p> : null}
-      {confirm === "disband" ? (
-        <ConfirmDialog title="팀을 해산할까요?" confirmLabel="팀 해산" busyLabel="해산하는 중…"
-          lines={["팀원에게 더는 일을 보내지 않고, 허락 범위를 끄고, 팀원 대화의 예약을 멈춥니다.", "프로젝트, 노트, 작전지도, 업무일지, 팀원 대화는 그대로 남습니다."]}
-          onConfirm={() => calls.disband(team.id).then(() => reload())} onClose={() => setConfirm(null)} />
-      ) : confirm === "revoke" && data.grant ? (
+      {confirm === "revoke" && data.grant ? (
         <ConfirmDialog title="허락 범위를 거둘까요?" confirmLabel="거두기" busyLabel="거두는 중…"
           lines={["거두면 팀원은 이 범위로 묻지 않고 하던 일을 더는 하지 못합니다. 다시 켤 수 없습니다.", "팀원 대화와 일감, 업무일지는 그대로 남습니다."]}
           onConfirm={() => calls.grantAction(data.grant!.id, "revoke").then(() => reload())} onClose={() => setConfirm(null)} />
       ) : null}
-      {/* 0.5.8 55a (Z6): the first open after a tool change shows the sheet once (the gateway remembers). */}
-      <ToolsSheetOnOpen api={api} workId={workId} />
       {record && data.grant ? <AuditSheet api={api} state={state} title="프로젝트 팀의 허락 범위" grantIds={[data.grant.id]} onClose={() => setRecord(false)} /> : null}
     </section>
   );
@@ -123,6 +117,7 @@ function GrantCard({ data, phone = false, onPause, onRevoke, onRecord }: { data:
   return (
       <article className="ui-card team-grant" aria-label="허락 범위">
         <span className="ui-card-tags"><span>허락 범위</span><StateWord state={mark} />{grant.revision > 1 ? <span>{grant.revision}판</span> : null}</span>
+        {data.team?.localAccess && <p className="team-line">내 PC 전체 접근. {LOCAL_TEAM_ACCESS} 아래는 이 팀의 기본 작전지도입니다.</p>}
         <ul className="team-plan-list plain">{grantLines(grant).map((entry) => <li key={entry}>{entry}</li>)}</ul>
         {outsideWarning(grant) ? <p className="team-line" role="note" data-grant-warning="">{outsideWarning(grant)}</p> : null}
         <span className="ui-card-foot">

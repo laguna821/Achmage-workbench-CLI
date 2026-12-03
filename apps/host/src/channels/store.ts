@@ -317,8 +317,8 @@ export class ChannelStore {
    * answer (`final:`) stays: it is what keeps a request from being answered a second time.
    */
   pruneOutbox(before: number, staleBefore: number) {
-    this.db.prepare("DELETE FROM channel_outbox WHERE key NOT LIKE 'final:%' AND updated_at < ?").run(before);
-    this.db.prepare("DELETE FROM channel_outbox WHERE state = 'pending' AND key NOT LIKE 'final:%' AND updated_at < ?").run(staleBefore);
+    this.db.prepare("DELETE FROM channel_outbox WHERE key NOT LIKE 'final:%' AND key NOT LIKE 'rfile:%' AND updated_at < ?").run(before);
+    this.db.prepare("DELETE FROM channel_outbox WHERE state = 'pending' AND key NOT LIKE 'final:%' AND key NOT LIKE 'rfile:%' AND updated_at < ?").run(staleBefore);
   }
 
   // Buttons: a random token that means nothing by itself; what it does is written here.

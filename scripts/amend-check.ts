@@ -103,6 +103,13 @@ async function openProject(title: string) {
   await shown(".nav-project-name", title).waitFor({ timeout: 30_000 });
 }
 async function openNote(title: string) { await openProject(title); await shown(".nav-note").click(); await shown(".pn-figures").waitFor({ timeout: 30_000 }); }
+async function scrollToRun() {
+  const ready = await wait(async () => {
+    await shown(".team-run").scrollIntoViewIfNeeded({ timeout: 1500 });
+    return true;
+  }, 25_000);
+  if (!ready) throw new Error("The project run card did not become ready for inspection");
+}
 async function openNow() {
   await page.locator(".rail-places button", { hasText: "지금" }).first().click();
   await shown(".now-home").waitFor({ timeout: 30_000 });
@@ -209,7 +216,7 @@ try {
   const resent = await wait(async () => ["waiting_external", "dispatched", "running"].includes((await view(runId)).run.steps[1]?.state ?? ""), 60_000);
   check("C: …the new step 2 was sent anew (nothing unknown sent again)", resent, await states(runId));
   await openNote(TITLE);
-  await shown(".team-run").scrollIntoViewIfNeeded();
+  await scrollToRun();
   check("C (screen): the run card shows step 2 as its new attempt", await visible(".team-run .team-run-step", "(2번째)"));
   await shot("04-고친-뒤-일감");
 
@@ -248,7 +255,7 @@ try {
   if (shots) {
     await prefs("dark"); await page.reload(); await page.locator(".nav-rail").waitFor({ timeout: 60_000 });
     await openCard("shorten_suggestion"); await shot("13-어두운-지금-더-짧게");
-    await openNote(TITLE); await shown(".team-run").scrollIntoViewIfNeeded(); await shot("14-어두운-고친-뒤-일감");
+    await openNote(TITLE); await scrollToRun(); await shot("14-어두운-고친-뒤-일감");
     await prefs("light");
   }
   writeFileSync(join(out, "run-end.json"), JSON.stringify(await view(runId), null, 1));

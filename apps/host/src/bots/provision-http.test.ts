@@ -20,11 +20,11 @@ afterEach(async () => {
 });
 
 /** A proposal with one revision, waiting for the person's approval. */
-function offered(r: Rig, workId: string, over: Record<string, unknown> = {}) {
+function offered(r: Rig, workId: string, over: Record<string, unknown> = {}, creatorSessionId?: string) {
   const read = readDraft(draftJson(over), { workId, scrub: (text) => text });
   if (!read.ok) throw new Error(read.errors.join("\n"));
   const id = randomUUID();
-  r.store.bots.create({ id, workId, entrance: "team", state: "interviewing", at: AT });
+  r.store.bots.create({ id, workId, entrance: "team", creatorSessionId, state: "interviewing", at: AT });
   const { revision } = r.store.bots.append(id, { ...read.draft, openQuestions: [] }, [], { kind: "person" }, AT, () => undefined);
   return { id, hash: revision.hash };
 }
@@ -50,6 +50,25 @@ async function serve(r: Rig) {
 }
 
 describe("/api/bots provisioning and teams", () => {
+  it("records owner-selected access before the first run, and can change it without restarting or replacing the team", async () => {
+    const r = rig(newDir());
+    const { work } = personProject(r);
+    const { bots, call } = await serve(r);
+    const p = offered(r, work.id, {}, "local-creator");
+    const approved = await call("POST", `/api/bots/proposals/${p.id}/approve`, { hash: p.hash, localAccess: true });
+    expect(approved.body.provision).toMatchObject({ state: "completed" });
+    expect(approved.status).toBe(200);
+    const team = bots.provisions.teams(work.id)[0]!;
+    expect(team.localAccess).toBe(true);
+    const route = `/api/bots/teams/${team.id}/access`;
+    const change = { revision: team.revision, localAccess: false };
+    expect((await call("POST", route, change, { "x-workbench-device": "phone" })).status).toBe(403);
+    expect((await call("POST", route, change)).status).toBe(200);
+    expect(bots.provisions.team(team.id).localAccess).toBeFalsy();
+    expect((await call("POST", route, { revision: team.revision, localAccess: true })).status).toBe(409);
+    expect(bots.provisions.team(team.id).members).toEqual(team.members);
+  });
+
   it("approve starts it; pressed again and twice at once it is the same operation; the team is listed and disbanded", async () => {
     const r = rig(newDir());
     const { work } = personProject(r);

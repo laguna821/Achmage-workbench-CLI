@@ -9,6 +9,7 @@ import { restoreSurfaceFocus } from "../components/controls/menu-navigation.ts";
 import { errorLine } from "../team/team-api.ts";
 import { expertsApi } from "./experts-api.ts";
 import { OffersSwitch } from "./OffersSwitch.tsx";
+import { ReceiveKeys } from "../handon/Receive.tsx";
 import { expertWorking, needsOf } from "./expert-words.ts";
 import { expertsVersion, forgetExpertReads, useExperts } from "./use-experts.ts";
 import "./experts.css";
@@ -67,7 +68,7 @@ export function ExpertsList({ api, state, mount, currentWorkId, onOpen, onOpenSe
   return (
     <div className={`experts-list experts-${mount}`} data-experts-list={mount}>
       {head}
-      {more && api ? <div className="experts-more-panel" role="group" aria-label="전문가 메뉴"><OffersSwitch api={api} compact /></div> : null}
+      {more && api ? <div className="experts-more-panel" role="group" aria-label="전문가 메뉴"><OffersSwitch api={api} compact /><ReceiveKeys api={api} onOpenWork={(workId) => { const work = state.works[workId]; if (work) onOpen(work); }} onToast={toast} /></div> : null}
       <div className="side-tree nav-tree" role="tree" aria-label="전문가">
         {live.map((row) => {
           const facts = { needs: needsOf(row), working: expertWorking(row.expert, state.sessions) };

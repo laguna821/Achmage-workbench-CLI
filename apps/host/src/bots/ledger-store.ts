@@ -82,6 +82,19 @@ export class LedgerStore {
 
   // ── reading other units' records (read only; a missing table reads as nothing) ─────────────────
 
+  receivedTeam(proposalId: string): boolean {
+    try { return Boolean(this.db.prepare("SELECT 1 FROM handon_received WHERE kind = 'team' AND proposal_id = ?").get(proposalId)); }
+    catch { return false; } // The installed unit predates imported teams.
+  }
+
+  /** Before v0.5.9 the offer was durably recorded here, without a journal event. */
+  earlierShorten(runId: string): number | null {
+    try {
+      const row = this.db.prepare("SELECT created_at FROM amend_shorten WHERE run_id = ?").get(runId);
+      return row ? Number(row.created_at) : null;
+    } catch { return null; }
+  }
+
   /** The messenger a plan was approved from (0.5.7 D2 offers: `approved_via = 'messenger'`), or null. */
   messengerApproval(proposalId: string): CardPlace | null {
     try {

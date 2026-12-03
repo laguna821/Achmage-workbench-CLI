@@ -1366,6 +1366,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       if (parts[0] === "proposals" && parts[1]) {
         const documents = manager.documents;
         if (method === "GET" && parts.length === 2) return sendJson(res, 200, await documents.proposalTexts(parts[1]));
+        if (method === "POST" && parts.length === 3 && parts[2] === "merge") return sendJson(res, 200, documents.mergeProposal(parts[1], await readJson(req), documentAccess(req)));
         if (method === "POST" && parts[2] === "apply") return sendJson(res, 200, await documents.applyProposal(parts[1], documentAccess(req)));
         if (method === "GET" && (parts[2] === "office-pages" || parts[2] === "office-page")) {
           const side = url.searchParams.get("side") === "base" ? "base" : "proposed";

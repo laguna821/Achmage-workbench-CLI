@@ -22,7 +22,7 @@ export type CardProposals = {
   current(id: string): { revision: ProposalRevision; number: number } | null;
   view(id: string): Promise<ProposalView>;
   /** 승인 exactly as the approve route does it (precheck, approve bound to the hash, the provisioning started). */
-  approve(id: string, hash: string, proceed: boolean): Promise<string>;
+  approve(id: string, hash: string, proceed: boolean, localAccess?: boolean): Promise<string>;
   /** 0.5.8 51g: 「이대로 받기」 for a no-team answer, as its route does it (`acceptNoTeam`, bound to the hash); one line. */
   accept?: (id: string, hash: string, proceed: boolean) => Promise<string> | string;
   snooze(id: string): void;
@@ -156,6 +156,11 @@ export class CardService {
       const team = this.options.team(run.teamId);
       const made = runCards({
         run, work: works.get(run.workId)?.title ?? null, folder: works.get(run.workId)?.cwd ?? null, scrub,
+        localAccess: team?.localAccess === true,
+        additionProblem: (grantId, sessionId, request) => {
+          const result = this.options.grants?.additionFor(grantId, sessionId, request);
+          return result && !result.ok ? result.why : null;
+        },
         member: (memberId) => team?.members.find((member) => member.id === memberId)?.name ?? null,
         ...(this.options.heldRequests ? { heldRequests: this.options.heldRequests } : {}),
         ...(this.options.documentAt ? { document: (path: string) => this.options.documentAt!(run.workId, path) } : {}),
@@ -180,7 +185,7 @@ export class CardService {
         if (noTeam ? !proposals.accept : revision.kind === "new_expert" ? !revision.expert?.missions.length : !revision.roles.length || !revision.steps.length) continue;
         const view = await proposals.view(record.id);
         if (!view.plan) continue;
-        const card = planCard({ proposalId: record.id, workId: record.workId, work: record.workId ? works.get(record.workId)?.title ?? null : null, number: current.number, revision, plan: view.plan, readiness: view.readiness, at: revision.at, scrub });
+        const card = planCard({ proposalId: record.id, workId: record.workId, work: record.workId ? works.get(record.workId)?.title ?? null : null, number: current.number, revision, localAccessChoice: Boolean(view.proposal?.creatorSessionId), plan: view.plan, readiness: view.readiness, at: revision.at, scrub });
         cards.push(card);
         // 51g: the same plan revision, another card revision → what is around it (readiness) moved, with no event of its own.
         const before = this.planSeen.get(card.id);
@@ -271,14 +276,16 @@ export class CardService {
     if (!choice) throw new HttpError(400, "card_choice", "이 카드에서 고를 수 없는 것입니다.");
     if (choice.text && choiceId === "answer" && !text) throw new HttpError(400, "card_text", "답을 적어 주세요.");
     if (item.kind === "outward" && choiceId === "rewrite" && !text) throw new HttpError(400, "card_text", "팀원에게 보낼 한 줄을 적어 주세요.");
-    const line = await this.perform(item, choiceId, text, place);
+    const localAccess = raw.localAccess === true;
+    if (localAccess && !(place === "pc" && item.kind === "plan_approval" && choiceId === "approve" && item.subject.localAccessChoice)) throw new HttpError(403, "pc_only", "내 PC에서 꾸리는 팀의 접근 방식은 그 작전지도에서 정합니다.");
+    const line = await this.perform(item, choiceId, text, place, localAccess);
     const decision = this.options.store.add({ cardId, revision, choiceId, place, at: this.now(), line: this.options.scrub(line) });
     this.options.publish({ type: "bots.changed", proposalId: item.subject.proposalId ?? null, workId: item.subject.workId, runId: item.subject.runId ?? null, caseId: item.subject.caseId ?? null, cards: true });
     return decision;
   }
 
   /** The choice done through the function the 0.5.7 route of that action uses; answers one line of what happened. */
-  private async perform(item: PersonCard | CardPassage, choiceId: string, text: string, place: CardPlace): Promise<string> {
+  private async perform(item: PersonCard | CardPassage, choiceId: string, text: string, place: CardPlace, localAccess: boolean): Promise<string> {
     const runs = this.options.runs;
     const { runId, stepId } = item.subject;
     const where = `${CARD_PLACE_LABEL[place]}에서`;
@@ -321,7 +328,7 @@ export class CardService {
         if (!current) throw new HttpError(409, "card_changed", CARD_CHANGED);
         if (choiceId === "approve") {
           const open = current.revision.openQuestions.some((question) => !question.answer);
-          return `${where} 승인했습니다. ${await proposals.approve(proposalId, current.revision.hash, open)}`;
+          return `${where} 승인했습니다. ${await proposals.approve(proposalId, current.revision.hash, open, localAccess)}${localAccess ? " 팀원 전체 접근을 선택했습니다." : ""}`;
         }
         if (choiceId === "accept") {
           if (!proposals.accept) throw new HttpError(409, "card_changed", CARD_CHANGED);

@@ -339,7 +339,7 @@ export class TelegramAdapter implements ChannelAdapter {
       const answered = Number((message.reply_to_message as Json | undefined)?.message_id);
       const replyTo = answered > 0 && String(answered) !== thread ? String(answered) : null;
       const forwarded = message.forward_origin !== undefined || message.forward_date !== undefined || message.forward_from !== undefined;
-      return [{ type: "message", eventId, chat: this.chat(chat), from: this.sender(from), text: String(message.text ?? message.caption ?? ""), files, at: Number(message.date ?? 0) * 1000,
+      return [{ type: "message", eventId, ...(Number(message.message_id) > 0 ? { messageId: String(message.message_id) } : {}), chat: this.chat(chat), from: this.sender(from), text: String(message.text ?? message.caption ?? ""), files, at: Number(message.date ?? 0) * 1000,
         ...(thread ? { thread } : {}), ...(replyTo ? { replyTo } : {}), ...(forwarded ? { forwarded: true } : {}) }];
     }
     const press = update.callback_query as Json | undefined;
@@ -476,11 +476,12 @@ export class TelegramAdapter implements ChannelAdapter {
           if (bytes.length > this.limits.uploadBytes) throw new ChannelSendError("no", "too_large", "sendDocument: the file is larger than a bot may send");
           // A photo only in the forms Telegram shows as one (an SVG or a GIF goes as a file).
           // A page too long or too large for a photo goes as a file too, instead of failing.
-          const photo = /^image\/(png|jpeg|webp)$/.test(file.mime) && bytes.length <= PHOTO_BYTES && photoShape(bytes);
+          const photo = !file.asDocument && /^image\/(png|jpeg|webp)$/.test(file.mime) && bytes.length <= PHOTO_BYTES && photoShape(bytes);
           const sent = await this.deliver(photo ? "sendPhoto" : "sendDocument", () => {
             const form = new FormData();
             form.set("chat_id", String(chatId));
             if (out.thread) form.set("message_thread_id", out.thread);
+            if (out.replyTo) form.set("reply_parameters", JSON.stringify({ message_id: Number(out.replyTo), allow_sending_without_reply: false }));
             if (file.caption) form.set("caption", cutAt(file.caption, CAPTION_LIMIT));
             if (out.silent) form.set("disable_notification", "true");
             form.set(photo ? "photo" : "document", new Blob([bytes], { type: file.mime }), file.name);

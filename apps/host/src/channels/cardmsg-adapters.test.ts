@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../store.ts";
-import { FAKE_APP_TOKEN, FAKE_BOT_TOKEN, FakeSlack, SCOPES_057, SCOPES_058 } from "./fake-slack.ts";
+import { FAKE_APP_TOKEN, FAKE_BOT_TOKEN, FakeSlack, SCOPES_057, SCOPES_058, SCOPES_059 } from "./fake-slack.ts";
 import { FAKE_TOKEN, FakeTelegram } from "./fake-telegram.ts";
 import { ChannelLog } from "./log.ts";
 import { Redactor } from "./redact.ts";
@@ -149,7 +149,7 @@ describe("Slack: threads, the Home tab, private channels, pins, scopes", () => {
     expect(await slackScopesOf(FAKE_BOT_TOKEN, fake.api)).toEqual(SCOPES_058);
     fake.revoked = true;
     expect(await slackScopesOf(FAKE_BOT_TOKEN, fake.api)).toBe("refused");
-    expect([...SLACK_SCOPES, ...SLACK_OPTIONAL_SCOPES]).toEqual(SCOPES_058);
+    expect([...SLACK_SCOPES, ...SLACK_OPTIONAL_SCOPES]).toEqual(SCOPES_059);
   });
 
   it("a shared (forwarded) message is marked", async () => {

@@ -80,7 +80,9 @@ import { screenLinkWhen } from "./channels/service.ts";
 import { attachTalk } from "./bots/talk-wire.ts";
 import { attachSheets } from "./bots/sheet-wire.ts";
 import { attachAsk } from "./bots/ask-wire.ts";
+import { attachHandon } from "./bots/bundle-wire.ts";
 import { attachTable } from "./bots/table-wire.ts";
+import { ToolsMessenger } from "./bots/tools-messenger.ts";
 import { AmendMessenger } from "./bots/amend-messenger.ts";
 import { ExpertMaker } from "./bots/expert-provision.ts";
 import { realTarget } from "./providers/gemini-map.ts";
@@ -282,6 +284,13 @@ const grantBroker = new GrantBroker({
   // run them as commands): a server is Workbench's by this registration, never by its name (fourth look F3).
   // 0.5.8 53b: an outside effect an engine under a grant tries itself is never run; its line points to the draft.
   outward: (sessionId) => bots.outward.lineFor(sessionId),
+  localMember: (sessionId, teamId) => {
+    const member = manager.view.sessions.get(sessionId)?.teamMember;
+    if (member?.teamId !== teamId) return false;
+    const team = store.bots.provisions.team(teamId);
+    return Boolean(team?.localAccess && (team.state === "active" || team.state === "forming")
+      && team.members.some((entry) => entry.id === member.memberId && entry.sessionId === sessionId && entry.state === "active"));
+  },
   // 53b (review F2): a member's conversation gets the draft rule whatever its grant (revoked, expired, none).
   member: (sessionId) => Boolean(manager.view.sessions.get(sessionId)?.teamMember),
   gatewayServers: (sessionId) => {
@@ -376,9 +385,14 @@ grantBroker.onHold((hold) => {
     message: `허락 범위에 없는 요청입니다: ${first.targets.join(", ") || first.title}${more > 0 ? ` 외 ${more}건` : ""}`,
   }).catch(() => undefined);
 });
+bots.runs.hooks.clearHold = (holdId) => {
+  const at = holdId.indexOf("|");
+  if (at >= 0) grantBroker.clearHold(holdId.slice(0, at), holdId.slice(at + 1) || null);
+};
 bots.runs.hooks.answerHold = (holdId, choice) => {
   const at = holdId.indexOf("|");
   const answered = grantBroker.answerHold(holdId.slice(0, at), holdId.slice(at + 1) || null, choice);
+  if (choice === "add" && answered.added.length === 0) throw new HttpError(409, "hold_not_addable", answered.notAdded[0]?.why ?? "이 요청을 허락 범위에 추가할 수 없습니다.");
   return { how: "request", notAdded: answered.notAdded.map((entry) => `${entry.request.targets.join(", ") || entry.request.title}: ${entry.why}`) };
 };
 bots.runs.hooks.readOnlyTurn = ({ sessionId, requestId }) => { grantBroker.readOnlyFor(sessionId, requestId); return true; };
@@ -572,6 +586,12 @@ const askWire = attachAsk({ bots, store, manager, experts, grants: grantBroker, 
   talk: talkWire.talk, cases: caseWire.cases,
   vault: { root: () => pkm.vault.root ?? null, hidden: (path, folder) => pkm.vault.isHidden(path) || (folder && pkm.vault.isHidden(`${path}/_.md`)) },
   channel: channels && channelCore ? { addExtension: (extension) => channels.addExtension(extension), mobileStore: channels.mobile.store, level: (kind) => channels.commandLevel(kind) } : null });
+if (talkWire.messenger) talkWire.messenger.neverRevived = (topicId) => askWire.revive.never(topicId);
+// 0.5.8 55b (bots/bundle-wire.ts): 건네기 (one file out, one file in — the plan arrives as a proposal the receiver approves),
+// 쓰는 사람의 보기 (a view, not access control; the request line runs the approved plan) and 막힌 자리 (E3, by rule).
+const handonWire = attachHandon({ bots, store, manager, experts, talk: talkWire.talk, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), dataDir,
+  // Review L2: a chosen save place is refused where the fixed deny list refuses a write, and in the installed app's folder.
+  refuseSave: (real) => deniedPath(real, "write", fixedDeny(), null)?.reason ?? (webDir && inside(resolve(webDir, ".."), real) ? "Workbench 앱 폴더" : null) });
 // 0.5.8 55c (bots/sheet-wire.ts): 넘겨주는 글 · 보여 줄 한 장 · 주간 돌아보기 — pages made by rule from the records (no
 // model), saved as documents of the project; the weekly page (off by default) under the attention number. Its messenger
 // module is added BEFORE the mobile one (it sees 「넘겨주는 글」 in a run's 줄기 first).
@@ -579,6 +599,7 @@ const sheetWire = attachSheets({ bots, store, manager, bus, scrub: peerScrub(cre
   vaultRoot: () => pkm.vault.root ?? null, rig: env.WORKBENCH_SHEETS_RIG === "1",
   channel: channels && channelCore ? { addExtension: (extension) => channels.addExtension(extension), mobileStore: channels.mobile.store, level: (kind) => channels.commandLevel(kind) } : null });
 // 0.5.8 55a (bots/amend-messenger.ts): 「남은 계획 고치기: …」 in a run's 줄기 — joined before the mobile module, as the ask unit's.
+if (channels && channelCore) channels.addExtension(new ToolsMessenger(bots.amend, store.bots, channels.mobile.store, (kind) => channels.commandLevel(kind)));
 if (channels && channelCore) channels.addExtension(new AmendMessenger({ amend: bots.amend, bots: store.bots, store: channels.mobile.store, runs: () => bots.runs.runs(null), level: (kind) => channels.commandLevel(kind), sessions: () => manager.view.sessions }));
 // 0.5.8 51c (channels/cardmsg.ts): the person's cards in Telegram and Slack — the same list, decided through the same
 // function with the messenger as the place; topics / threads / channels per project, the 지금 판, 멈춰 / 이어.
@@ -602,6 +623,17 @@ const mobile = attachMobile({
   offered: (proposalId) => Boolean(bots.offers?.ownsPlan(proposalId)),
   // 0.5.8 53a (M4): 「내가」, 「이렇게 고쳐서 넘겨」, 「다시: …」 go through the same run functions as the PC.
   hands: bots.runs,
+  // 0.5.8 55b (HC-25): a line in a project's place is a request to its approved team (the PC's 「무엇을 맡길까요」).
+  teams: () => [...new Set(bots.provisions.teams().filter((team) => team.state === "active").map((team) => team.workId))]
+    .flatMap((workId) => { const work = manager.view.works.get(workId); return work && !work.archivedAt ? [{ workId, title: work.title }] : []; }),
+  questions: {
+    current: (id) => {
+      const current = store.bots.current(id)?.revision;
+      return current ? { hash: current.hash, questions: current.openQuestions.filter((question) => !question.answer).map((question) => ({ id: question.id, text: question.text })) } : null;
+    },
+    answer: (id, questionId, text, hash, place) => { bots.service.answer(id, { questionId, answer: text, hash }, place); },
+  },
+  request: (workId, line, place) => handonWire.views.requestTeam(workId, line, place),
   // 0.5.8 54c: 「화면에서 열기」 on each card when a paired phone's page address is known (`devices` is made below).
   // Review F8: only when the person turned the line on (설정 › 메신저); otherwise no address leaves.
   screenUrl: screenLinkWhen(() => Boolean(channels?.screenLink()), () => devices?.screenUrl() ?? null),
@@ -674,7 +706,7 @@ const server = createHttpServer(manager, bus, {
   projects: (req, res, url) => handleProject(projects, req, res, url),
   // 0.5.8 54c (review F6): a device's request (marked by the device gateway) is admitted AGAIN here before every handler of
   // these families (ask, talk and table routes included): the same route list and the device's own projects (devices/phone-pc.ts).
-  bots: async (req, res, url) => { devicePcCheck(req, url); return (await askWire.http(req, res, url)) || (await sheetWire.http(req, res, url)) || bots.http(req, res, url); },
+  bots: async (req, res, url) => { devicePcCheck(req, url); return (await handonWire.http(req, res, url)) || (await askWire.http(req, res, url)) || (await sheetWire.http(req, res, url)) || bots.http(req, res, url); },
   grants: (req, res, url) => (devicePcCheck(req, url), handleGrants(grantBroker, (grantId) => store.grants.sessionsOf(grantId), req, res, url, grantRig)),
   experts: async (req, res, url) => { devicePcCheck(req, url); return (await askWire.expertsHttp(req, res, url)) || (await talkWire.http(req, res, url)) || (await tableWire.http(req, res, url)) || handleExperts(experts, req, res, url, { missions, missionsRig: env.WORKBENCH_MISSIONS_RIG === "1" }); },
   entry: (req, res, url) => handleEntry({ view: () => manager.view, worksDir }, req, res, url),

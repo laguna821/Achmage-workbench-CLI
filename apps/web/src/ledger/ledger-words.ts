@@ -72,7 +72,7 @@ export function groups(ledger: PersonLedger): LedgerGroup[] {
     list.push({ unit: "edited", title: `${label("edited")} ${ledger.counts.edited} · ${label("took_over")} ${ledger.counts.took_over}`, rows: [...of("edited"), ...of("took_over")], empty: "없음" });
   }
   list.push(
-    { unit: "waited_on_me", title: label("waited_on_me"), rows: [ledger.waitedMs > 0 ? durationLine(ledger.waitedMs) : "없음"], empty: "없음" },
+    { unit: "waited_on_me", title: label("waited_on_me"), rows: [ledger.waitedMs > 0 ? durationLine(ledger.waitedMs) + (ledger.waitIncomplete ? " 이상 (일부 모름)" : "") : ledger.waitIncomplete ? "모름" : "없음"], empty: "없음" },
     { unit: "passed", title: `${label("passed")} ${ledger.counts.passed}`, rows: of("passed"), empty: "없음" },
   );
   if (ledger.counts.chose) list.push({ unit: "chose", title: `${label("chose")} ${ledger.counts.chose}`, rows: of("chose"), empty: "없음" });
@@ -105,7 +105,7 @@ export const COLUMNS: readonly LedgerColumn[] = [
   { id: "decided_card", title: "정한 카드", full: label("decided_card"), cell: count("decided_card") },
   { id: "edited", title: "고친 것", full: label("edited"), cell: count("edited") },
   { id: "took_over", title: "넘겨받은 것", full: label("took_over"), cell: count("took_over") },
-  { id: "waited_on_me", title: "기다린 시간", full: label("waited_on_me"), cell: (ledger) => (ledger.waitedMs > 0 ? durationLine(ledger.waitedMs) : "없음") },
+  { id: "waited_on_me", title: "기다린 시간", full: label("waited_on_me"), cell: (ledger) => (ledger.waitedMs > 0 ? durationLine(ledger.waitedMs) + (ledger.waitIncomplete ? " 이상 (일부 모름)" : "") : ledger.waitIncomplete ? "모름" : "없음") },
   { id: "passed", title: "묻지 않고 지나감", full: label("passed"), cell: count("passed") },
   { id: "system_first", title: "먼저 꺼낸 말", full: label("system_first"), cell: count("system_first") },
   { id: "outside", title: "밖에서 한 일", full: label("outside"), cell: outsideCell },

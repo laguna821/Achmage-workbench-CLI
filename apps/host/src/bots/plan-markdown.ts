@@ -1,3 +1,4 @@
+import { actorSpeaker } from "@workbench/contracts";
 import { NOT_WRITTEN, NO_TEAM_LINE_PREFIX, NO_TOOL_LINE, PLAN_HEADING, PLAN_LADDER, PLAN_RUNG_LABEL, PLAN_USE_LABEL, PROVIDER_LABEL, STEP_NATURE_LABEL, hasPlanShape, isNoTeam, planLedger, type EvidenceRef, type GrantDraft, type OutsideEffect, type ProposalRevision, type ProposalStep, type SkillReadiness, type StepTool } from "@workbench/contracts";
 import { resultFormLine } from "./result-plan.ts";
 
@@ -93,6 +94,10 @@ export function planMarkdown(revision: ProposalRevision, names: PlanNames = {}):
   out.push(`**${cell(revision.title)}**${names.number ? ` · 판 ${names.number}` : ""}${target ? ` · 프로젝트 「${line(target)}」` : ""}`);
   if (revision.why.trim()) out.push("", line(revision.why));
 
+  if (revision.understanding.length) {
+    const source = revision.by?.kind === "relay" ? names.session?.(revision.by.fromSessionId) : null;
+    out.push("", `이 판을 기록한 주체 · ${revision.by ? line(actorSpeaker(revision.by, source)) : "아직 모름"}`);
+  }
   out.push("", `### ${PLAN_SECTIONS[0]}`);
   if (!revision.understanding.length) out.push("- 아직 적은 것이 없습니다.");
   for (const sentence of revision.understanding) {

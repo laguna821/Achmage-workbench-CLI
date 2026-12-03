@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { WEEKLY_TEMPLATE_DEFAULT, type Artifact, type PersonLedger, type WorkbenchEvent, type Work, type WorkflowRun } from "@workbench/contracts";
+import { WEEKLY_DIKM_TEMPLATE_FILE, WEEKLY_INNER_DEFAULT, WEEKLY_TEMPLATE_DEFAULT, WEEKLY_TEMPLATE_FILE, WEEKLY_TEMPLATE_LEGACY, type Artifact, type PersonLedger, type WorkbenchEvent, type Work, type WorkflowRun } from "@workbench/contracts";
 import { AttentionStore } from "./attention-store.ts";
 import { AttentionNumber } from "./attention.ts";
 import { lastSlot, SheetService, type SheetDeps } from "./sheet-service.ts";
@@ -39,7 +39,7 @@ function kit(options: { vault?: string | null; daily?: number } = {}) {
   const attention = new AttentionNumber({ store: new AttentionStore(db), getMeta: metaApi.get, setMeta: metaApi.set });
   let now = wednesday();
   const run: WorkflowRun = {
-    id: "run-1", workId: "work-1", teamId: "t", proposalId: null, title: "HNMR 요청서", goal: "", doneCriteria: [], state: "running", createdAt: now - 2 * DAY, updatedAt: now, endedAt: null,
+    id: "run-1", workId: "work-1", teamId: "t", proposalId: null, title: "HNMR 요청서", goal: "업체 검토에 쓸 수정 요청서를 완성한다", doneCriteria: [], state: "running", createdAt: now - 2 * DAY, updatedAt: now, endedAt: null,
     steps: [{ id: "s1", runId: "run-1", seq: 1, memberId: "m", kind: "work", instruction: "", handsOver: [], state: "verified", attempt: 1, commandId: null, sessionId: null, waiting: null, outputs: [], summary: null, verdict: null, startedAt: now - DAY, endedAt: now - DAY, role: "작성" },
       { id: "s2", runId: "run-1", seq: 2, memberId: "m2", kind: "review", instruction: "", handsOver: [], state: "running", attempt: 1, commandId: null, sessionId: null, waiting: null, outputs: [], summary: null, verdict: null, startedAt: now, endedAt: null, role: "검토" }],
   };
@@ -162,14 +162,80 @@ describe("the template", () => {
     const k = kit();
     expect(k.service.template()).toMatchObject({ own: false, problem: null, text: WEEKLY_TEMPLATE_DEFAULT });
     k.service.writeTemplate(WEEKLY_TEMPLATE_DEFAULT.replace("2. 써 본 것", "2. 이번 주에 실제로 해 본 것"));
-    expect(existsSync(join(k.data, "sheets", "주간-돌아보기-양식.md"))).toBe(true);
+    expect(existsSync(join(k.data, "sheets", WEEKLY_DIKM_TEMPLATE_FILE))).toBe(true);
     const fri = fridayOf(wednesday());
     expect((await k.service.weeklySheet(fri - 7 * DAY, fri)).markdown).toContain("## ② 이번 주에 실제로 해 본 것");
-    k.service.writeTemplate("## 네 질문\n1. 하나\n");
+    k.service.writeTemplate("## 이번 주 업무 기록\n1. 하나\n");
     const broken = await k.service.weeklySheet(fri - 7 * DAY, fri);
     expect(broken.markdown).toContain("## ② 써 본 것");
-    expect(broken.markdown).toContain("> 양식을 그대로 쓰지 못해 기본 질문으로 만들었습니다: 양식의 「네 질문」에 2번 줄이 없습니다.");
+    expect(broken.markdown).toContain("> 양식을 그대로 쓰지 못해 기본 질문으로 만들었습니다: 양식의 「이번 주 업무 기록」에 2번 줄이 없습니다.");
     expect(k.service.template().problem).toMatch(/2번 줄/);
+  });
+});
+
+describe("0.5.9 templates and saved weeks", () => {
+  it("keeps the old edited file active until invited to switch; each edition and the previous note keep their own bytes", async () => {
+    const k = kit();
+    const dir = join(k.data, "sheets");
+    mkdirSync(dir);
+    const personal = WEEKLY_TEMPLATE_LEGACY.replace("1. 이번 주에 끝난 것", "1. 연구실의 한 주").replace("이번 주가 내 사고에 어떤 점을 던져 주었는가?", "내가 바꾼 옛 물음");
+    writeFileSync(join(dir, WEEKLY_TEMPLATE_FILE), personal);
+    expect(k.service.template()).toMatchObject({ format: "legacy", text: personal, own: true });
+    const oldWeek = (await k.service.rigMake())!;
+    const oldNote = k.service.keep(oldWeek.id);
+    const bytes = readFileSync(oldNote.kept!.path);
+    k.service.selectTemplate("dikm");
+    expect(k.service.template()).toMatchObject({ format: "dikm", questions: expect.any(Array), inner: [...WEEKLY_INNER_DEFAULT] });
+    k.service.writeTemplate(WEEKLY_TEMPLATE_DEFAULT.replace(WEEKLY_INNER_DEFAULT[0], "D · 내 새 질문"), "dikm");
+    expect(() => k.service.writeTemplate("오래된 창에서 저장", "legacy")).toThrow();
+    expect(k.service.selectTemplate("legacy").text).toBe(personal);
+    expect(k.service.selectTemplate("dikm").inner[0]).toBe("D · 내 새 질문");
+    expect(readFileSync(join(dir, WEEKLY_TEMPLATE_FILE), "utf8")).toBe(personal);
+    k.set(k.now() + 2 * 7 * DAY);
+    expect(k.service.archived(oldWeek.id).sheet.markdown).toBe(oldWeek.sheet.markdown);
+    expect(k.service.view().archive).toContainEqual({ id: oldWeek.id, week: oldWeek.week });
+    expect(readFileSync(oldNote.kept!.path)).toEqual(bytes);
+  });
+
+  it("opens a stored 0.5.8 page with no reflection metadata after its old invitation expired", async () => {
+    const k = kit();
+    const page = (await k.service.rigMake())!;
+    const text = "# 내 옛 주간지\n\n## 내면 질문\n\n예전 문장 그대로.\n";
+    const path = join(k.data, "예전 주간지.md");
+    writeFileSync(path, text);
+    const { reflection: _unused, ...legacySheet } = page.sheet;
+    const old = { ...page, id: "previous", week: "2028-01-07", state: "kept" as const, kept: { path, where: "workbench" as const }, sheet: { ...legacySheet, markdown: text } };
+    k.store.addPage(old);
+    k.set(page.lapseAt + DAY);
+    expect(k.service.archived(old.id)).toEqual(old);
+    expect(k.service.keep(old.id).kept?.path).toBe(path);
+    expect(readFileSync(path, "utf8")).toBe(text);
+  });
+
+  it("a completed job supplies operational facts only; one chosen M response retains the writer’s words and the exact evidence", async () => {
+    const k = kit();
+    k.run.state = "done"; k.run.endedAt = k.now() - H;
+    const offer = (await k.service.rigMake())!;
+    expect(offer.sheet.reflection!.questions.map((entry) => entry.question)).toEqual([...WEEKLY_INNER_DEFAULT]);
+    expect(offer.sheet.reflection!.answers).toEqual([]);
+    const facts = offer.sheet.markdown.split("## 나의 돌아보기")[0]!;
+    expect(facts).toContain("완료 기준대로 끝남");
+    const record = offer.sheet.lines.find((line) => line.text.includes("완료 기준대로 끝남"))!;
+    expect(record.sources[0]?.id).toBe(k.run.id);
+    expect(() => k.service.keep(offer.id, [{ prompt: 3, text: "임의 근거", evidenceLine: 999_999 }])).toThrow();
+    const answer = { prompt: 3, text: "다음 강의에서 직접 써 봤다.\n학생이 반례를 찾았다.", evidenceLine: record.line };
+    const saved = k.service.keep(offer.id, [answer]);
+    const reflection = saved.sheet.markdown.split("## 나의 돌아보기")[1]!;
+    expect(reflection.split("### M ·")[0]).not.toContain(answer.text.split("\n")[0]);
+    expect(saved.sheet.lines.filter((line) => line.author === "person").map((line) => line.text)).toEqual(["> 다음 강의에서 직접 써 봤다.", "> 학생이 반례를 찾았다."]);
+    expect(saved.sheet.lines.find((line) => line.text.startsWith("> 내가 고른 근거"))!.sources).toEqual(record.sources);
+    expect(saved.sheet.reflection!.answers).toEqual([answer]);
+    const note = readFileSync(saved.kept!.path, "utf8");
+    expect(note).toContain("> 다음 강의에서 직접 써 봤다.\n> 학생이 반례를 찾았다.");
+    expect(note).toContain("내가 고른 근거");
+    expect(k.service.keep(offer.id, [answer]).kept).toEqual(saved.kept);
+    expect(k.service.keep(offer.id).kept).toEqual(saved.kept);
+    expect(() => k.service.keep(offer.id, [{ prompt: 0, text: "다른 자리의 답" }])).toThrow(/이미 남긴/);
   });
 });
 

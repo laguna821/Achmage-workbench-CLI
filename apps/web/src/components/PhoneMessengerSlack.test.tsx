@@ -60,7 +60,7 @@ describe("registering Slack (design §4.2)", () => {
     expect(yaml).toContain('name: "Workbench · 노트북"');
     const scopes = [...yaml.split("bot:\n")[1]!.split("settings:")[0]!.matchAll(/- ([a-z:.]+)/g)].map((match) => match[1]);
     // 0.5.8 51c: 0.5.7's five, then the optional four (project channels, the pinned board), all from the start.
-    expect(scopes).toEqual(["chat:write", "im:history", "files:read", "files:write", "users:read", "groups:write", "groups:write.invites", "groups:history", "pins:write"]);
+    expect(scopes).toEqual(["chat:write", "im:history", "files:read", "files:write", "users:read", "groups:write", "groups:write.invites", "groups:history", "groups:read", "pins:write"]);
     // Never a public channel's scope or event (only private channels the bot makes).
     expect(yaml).not.toMatch(/channels:|message\.channels/);
     const json = JSON.parse(slackManifest("Workbench · 노트북", "json")) as { display_information: { name: string }; oauth_config: { scopes: { bot: string[] } }; settings: { socket_mode_enabled: boolean; event_subscriptions: { bot_events: string[] } }; features: { app_home: { messages_tab_read_only_enabled: boolean } } };

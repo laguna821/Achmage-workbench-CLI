@@ -6,7 +6,7 @@ import { HttpError } from "../errors.ts";
 import { realTarget } from "../providers/gemini-map.ts";
 import { readGrant } from "./draft.ts";
 import { GrantStore } from "./grant-store.ts";
-import { decide, denyResolve, effectOf, plainResolve, type PolicyContext } from "./policy-decide.ts";
+import { decide, denyResolve, effectOf, executionOf, plainResolve, type PolicyContext } from "./policy-decide.ts";
 import { effectOfTool, inside, type FixedDeny } from "./policy-rules.ts";
 import { parseCommandLine, plainLine, programChain } from "./policy-command.ts";
 import { isCoveredFetchProgram, readFetch } from "./policy-net.ts";
@@ -54,6 +54,7 @@ export type GrantBrokerOptions = {
    * provisioning). Such a conversation gets the draft rule whatever its grant is — revoked, expired or none at all.
    */
   member?: (sessionId: string) => boolean;
+  localMember?: (sessionId: string, teamId: string) => boolean;
 };
 
 /** The ready-made read-only grant: reads anywhere outside the deny list, reading the project's other conversations, safe fetches; nothing written, run or sent. */
@@ -142,7 +143,17 @@ const isSubject = (value: unknown): value is GrantSubject => {
 export const grantIdOf = (subject: GrantSubject, workId: string, revisionHash: string) =>
   `grant-${createHash("sha256").update(JSON.stringify(["teamId" in subject ? { teamId: subject.teamId } : { expertId: subject.expertId, missionId: subject.missionId }, workId, revisionHash])).digest("hex").slice(0, 32)}`;
 
-const fingerprint = (request: PermissionRequest) => JSON.stringify([request.kind, request.targets, request.cwd ?? null]);
+function fingerprint(request: PermissionRequest): string | null {
+  if (request.kind === "other" && executionOf(request) === request) return null;
+  return JSON.stringify([request.kind, request.tool, request.targets, request.cwd ?? null, request.effect ?? null]);
+}
+
+function allowanceKey(request: PermissionRequest, grantId: string, revision: number, actor: RequestActor | null): string | null {
+  const target = fingerprint(request);
+  if (!target) return null;
+  const scope = actor?.kind === "team" ? [actor.runId, actor.stepId] : actor;
+  return JSON.stringify([grantId, revision, scope, target]);
+}
 
 /** Open holds kept per conversation (the oldest are dropped past this; each keeps its own count). */
 export const HOLDS_PER_SESSION = 20;
@@ -318,9 +329,14 @@ export class GrantBroker {
   }
 
   /** 이번만 허용 (the person's card): exactly this request is allowed once in this conversation. */
-  allowOnce(sessionId: string, request: PermissionRequest) {
+  allowOnce(sessionId: string, request: PermissionRequest, hold?: GrantHold) {
+    const view = this.options.view(sessionId);
+    const grant = hold ? this.options.store.get(hold.grantId) : this.effectiveGrant(sessionId, view?.requestId ?? null);
+    if (!grant || (hold && grant.revision !== hold.grantRevision)) throw new HttpError(409, "grant_changed", "허락 범위가 바뀌었습니다. 현재 권한으로 요청을 다시 확인해 주세요.");
     const set = this.allowances.get(sessionId) ?? new Set<string>();
-    set.add(fingerprint(request));
+    const key = allowanceKey(request, grant.id, grant.revision, hold ? hold.actor : view?.actor ?? null);
+    if (key === null) return;
+    set.add(key);
     this.allowances.set(sessionId, set);
   }
 
@@ -351,11 +367,11 @@ export class GrantBroker {
     const unattended = Boolean(view.requestId && this.options.store.unattended(view.requestId));
     if (!grant && !unattended) return { decision: "ask" };
     const allowances = this.allowances.get(sessionId);
-    const key = fingerprint(request);
-    const context: PolicyContext = { ...this.contextFor(view, grant, unattended), once: (asked) => fingerprint(asked) === key && Boolean(allowances?.has(key)) };
+    const key = grant && allowanceKey(request, grant.id, grant.revision, view.actor);
+    const context: PolicyContext = { ...this.contextFor(view, grant, unattended), once: () => key !== null && Boolean(allowances?.has(key)) };
     if (grant && grant.id !== READ_ONLY_ID) this.noteUnreported(sessionId, view, grant);
     const decision = decide(context, view.actor, request);
-    if (decision.decision === "allow" && decision.rule === "once") allowances?.delete(key);
+    if (decision.decision === "allow" && decision.rule === "once" && key !== null) allowances?.delete(key);
     if (decision.decision === "ask") return decision;
     const scrubbed = this.scrubRequest(request);
     this.options.store.audit({ at: this.now(), sessionId, requestId: view.requestId, actor: view.actor, request: scrubbed, decision });
@@ -385,11 +401,19 @@ export class GrantBroker {
     });
   }
 
+  private localMember(view: GrantSessionView, grant: ApprovalGrant | null): boolean {
+    return Boolean(view.sessionId && (view.actor?.kind === "team" || view.actor?.kind === "person") && grant && grant.state === "active"
+      && grant.id !== READ_ONLY_ID && "teamId" in grant.subject
+      && (grant.budget.expiresAt === null || grant.budget.expiresAt > this.now())
+      && this.options.localMember?.(view.sessionId, grant.subject.teamId));
+  }
+
   /** What `decide` is handed for a conversation's view and grant (the one-time allowances are added by the caller). */
   private contextFor(view: GrantSessionView, grant: ApprovalGrant | null, unattended: boolean): PolicyContext {
     return {
       grant, provider: view.provider, project: realTarget(view.cwd, "/"), unattended, now: this.now(), fixed: this.options.fixed(),
       resolve: plainResolve, denyResolve, readable: this.options.readable ?? [],
+      localTeam: this.localMember(view, grant),
       gatewayServers: view.sessionId ? this.options.gatewayServers?.(view.sessionId) ?? [] : [],
       usage: grant && grant.id !== READ_ONLY_ID ? this.options.store.usage(grant.id) : null,
     };
@@ -447,7 +471,10 @@ export class GrantBroker {
     const added: PermissionRequest[] = [];
     const notAdded: { request: PermissionRequest; why: string }[] = [];
     let grant = this.options.store.get(hold.grantId);
-    if (choice === "once") for (const request of requests) this.allowOnce(sessionId, request);
+    if (choice === "once") {
+      if (requests.some((request) => fingerprint(request) === null)) throw new HttpError(409, "hold_not_identified", "실행 대상을 식별할 수 없는 요청입니다. 기존 요청을 거절하거나 팀 접근 방식을 정한 뒤 다시 시도해 주세요.");
+      for (const request of requests) this.allowOnce(sessionId, request, hold);
+    }
     if (choice === "add") {
       const view = this.options.view(sessionId);
       if (!grant || grant.state === "revoked" || !view) for (const request of requests) notAdded.push({ request, why: "넓힐 허락 범위가 없습니다(거둔 범위이거나 원본 확인 턴)." });
@@ -455,10 +482,11 @@ export class GrantBroker {
         const plan = this.additions(grant, view, requests, hold.actor);
         added.push(...plan.added);
         notAdded.push(...plan.notAdded);
-        if (added.length) grant = this.widen(grant.id, plan.draft);
+        if (notAdded.length) added.length = 0;
+        else if (added.length) grant = this.widen(grant.id, plan.draft);
       }
     }
-    this.clearHold(sessionId, requestId);
+    if (choice !== "add" || added.length) this.clearHold(sessionId, requestId);
     this.options.store.audit({
       at: this.now(), sessionId, requestId, actor: { kind: "person" },
       request: { kind: "other", targets: [], title: `대기 요청에 대한 사람의 답: ${choice === "once" ? "이번만 허용" : choice === "add" ? "범위에 추가" : "거절"}`, detail: `${requests.length}건${choice === "add" ? ` · 추가 ${added.length}건 · 추가 못 함 ${notAdded.length}건` : ""}`, tool: `hold:${choice}` },
@@ -614,7 +642,7 @@ export class GrantBroker {
     // no grant of its own is in force (the fixed deny list still first).
     const grant = this.effectiveGrant(sessionId, view.requestId) ?? (this.drafting(sessionId) ? this.denyAllFor(view) : null);
     if (!grant) return null;
-    const effect = request.effect ?? effectOf(request);
+    const effect = request.effect ?? effectOf(executionOf(request));
     if (!effect) return null;
     const unattended = Boolean(view.requestId && this.options.store.unattended(view.requestId));
     // The fixed deny list first, as everywhere (its rule and line stay).
@@ -649,6 +677,10 @@ export class GrantBroker {
 
   /** What the adapters are handed (providers/types.ts `PolicyHook`). 0.5.8 53b: outside effects first (`outwardFor`). */
   readonly hook = {
+    localTools: (sessionId: string) => {
+      const view = this.options.view(sessionId);
+      return Boolean(view && this.localMember(view, this.effectiveGrant(sessionId, view.requestId)));
+    },
     // 53b (review F2): a conversation ever bound to a grant stays strict after a revoke (its engine asks the broker about
     // every action); a member's conversation of a team made without a grant asks the broker too (`concerns`), so an
     // effect is refused there while everything else is asked as in 0.5.6.

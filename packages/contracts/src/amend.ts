@@ -71,6 +71,15 @@ export type AmendChange = {
 /** The grant compared with the grant in force, line by line (plain words; never ids). */
 export type GrantDiff = { widening: string[]; narrowing: string[] };
 
+/** Pinned output as it stood before an amendment. No output or completed step is rewritten by review. */
+export type PriorResultReview = {
+  id: string; runId: string; stepId: string; seq: number; attempt: number;
+  path: string | null; artifactId: string | null; revision: number | null; sha256: string | null; planHash: string | null;
+  state: "affected" | "unknown" | "unchanged";
+  reasons: string[];
+  decision?: { choice: "keep" | "revise"; reason: string; at: number; place: CardPlace };
+};
+
 /** What approving this re-entry revision would do now (`GET /api/bots/amend/proposals/:id`; the card carries the same). */
 export type AmendPreview = {
   proposalId: string;
@@ -90,6 +99,7 @@ export type AmendPreview = {
   inFlight: { stepId: string; seq: number; role: string; line: string }[];
   membersAdded: string[];
   membersRemoved: string[];
+  results?: PriorResultReview[];
   /** Where it stands: open (not approved), approved (waiting for the in-flight choice or the apply), applied, kept. */
   state: AmendState | "open";
   /** One plain line of what approving does. */
@@ -102,7 +112,7 @@ export type AmendPreview = {
  * team's next run uses it); `stale` when the grant in force moved so that the widening differs from what was approved.
  */
 export type AmendState = "intent" | "approved" | "choosing" | "applied" | "kept" | "stale";
-export type InFlightChoice = { keep: number[]; stop: number[]; place: CardPlace; at: number };
+export type InFlightChoice = { keep: number[]; stop: number[]; place: CardPlace; at: number; attempts?: { stepId: string; seq: number; attempt: number }[] };
 export type PlanAmendment = {
   proposalId: string;
   hash: string;
@@ -115,6 +125,7 @@ export type PlanAmendment = {
   widening: string[];
   choice: InFlightChoice | null;
   place: CardPlace | null;
+  results?: PriorResultReview[];
   /** What it did (the journal's lines), once applied. */
   lines: string[];
   problem: string | null;
@@ -168,7 +179,9 @@ export type ToolsItem = {
   lastCaught: string;
 };
 /** `GET /api/bots/amend/tools?teamId=` — null when nothing changed or it was already shown for this change. */
-export type ToolsSheet = { teamId: string; workId: string; runId: string | null; planHash: string; key: string; title: string; changes: ToolsChange[]; items: ToolsItem[] };
+export type ToolsSheet = { teamId: string; workId: string; runId: string | null; planHash: string; key: string; title: string; changes: ToolsChange[]; items: ToolsItem[];
+  pending?: { lines: string[]; state: "retry" | "check" };
+};
 /** What the person chose on the sheet (그대로 둔다 / 다시 살핀다 with lines). */
 export type ToolsAnswer = { key: string; choice: "keep" | "recheck"; lines?: string[] };
 

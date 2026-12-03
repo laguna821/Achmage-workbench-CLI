@@ -38,6 +38,10 @@ describe("남은 계획 고치기 from a messenger", () => {
     expect(proposal.reentry?.runId).toBe(run.id);
     expect(k.amend.creatorSent.at(-1)!.engineText).toContain("(텔레그램에서 사람이 쓴 말) 검토 단계에서 빠진 항목도 보게 해 주세요");
     expect(k.telegram.sent.some((entry) => entry.out.text.includes("크리에이터를 다시 불렀습니다"))).toBe(true);
+    const first = k.amend.creatorSent.at(-1)!;
+    const binding = k.t.store.channels.bindings().find((entry) => entry.kind === "telegram")!;
+    expect(first.origin).toEqual({ channel: "telegram", bindingId: binding.id });
+    expect(k.t.store.channels.mobile.creatorPlace(binding.id, first.sessionId, first.requestId)).toMatchObject({ chatId: binding.chatId });
     // Nothing changed yet.
     expect(k.t.runs.run(run.id).revisionHash).toBe(run.revisionHash);
     // The creator's revision → the amended plan's card in the chat → approved there.
@@ -51,6 +55,26 @@ describe("남은 계획 고치기 from a messenger", () => {
     await k.settle();
     expect(k.t.runs.run(run.id).proposalId).toBe(proposal.id);
     expect(k.t.store.bots.runs.runJournal(run.id).some((entry) => entry.decision === "새 판을 승인함(사람) · 텔레그램에서 정함")).toBe(true);
+  });
+
+  it("answers one question on the displayed amend revision from its Telegram card", async () => {
+    const k = await setup();
+    const { run } = await k.startedRun();
+    await k.telegram.deliver(k.telegram.message("남은 계획 고치기: 자료 기준 변경"));
+    await k.settle();
+    const record = k.t.store.bots.list(run.workId).find((item) => item.entrance === "amend")!;
+    const changes = changeLater(draftOf(k.t.store.bots.current(run.proposalId!)!.revision));
+    changes.openQuestions = [{ id: "source", text: "어느 기준을 쓸까요?", recommended: "새 판" }];
+    k.t.store.bots.append(record.id, changes, [], { kind: "person" }, k.clock.now, () => undefined);
+    k.t.bus.publish({ type: "bots.changed", proposalId: record.id, workId: run.workId });
+    await k.settle();
+    const card = (await k.cards.list()).cards.find((item) => item.subject.proposalId === record.id)!;
+    const binding = k.t.store.channels.bindings().find((entry) => entry.kind === "telegram")!;
+    const shown = k.t.store.channels.mobile.cardRow(binding.id, card.id, card.revision)!;
+    await press(k, k.telegram, "질문 1에 답하기", { cardId: card.id });
+    await k.telegram.deliver({ ...k.telegram.message("직접 확인한 판"), replyTo: shown.messageId, ...(shown.thread ? { thread: shown.thread } : {}) });
+    await k.settle();
+    expect(k.t.store.bots.current(record.id)!.revision.openQuestions[0]).toMatchObject({ answer: "직접 확인한 판", answerPlace: "telegram" });
   });
 
   it("「읽기와 세우기만」: refused with one line, nothing started", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type {
   AgainInput, CardPlace, CommandReceipt, GiveBackInput, HandAction, HandEvent, HandInInput, HandKind, HandoverChoiceInput, HandoverDoc, HandoverInput, HandReason, RestoreInput,
@@ -46,6 +46,7 @@ export type RunHooks = {
    * `turn` — the engine's turn that was held continues (nothing is sent); `request` — the member is told the choice in a
    * new request (the held turn already ended).
    */
+  clearHold?: (holdId: string) => void;
   answerHold?: (holdId: string, choice: "once" | "add" | "deny") => HoldAnswer | Promise<HoldAnswer>;
   /** Unit B2: run this request of this conversation under the read-only grant (원본 확인 턴). False / absent: it could not. */
   readOnlyTurn?: (input: { sessionId: string; requestId: string; workId: string; subject: GrantSubject }) => boolean | Promise<boolean>;
@@ -449,8 +450,11 @@ export class RunService {
    * `ProvisionHooks.startRun`: the run of `revision` for `team`, made once — the same (team, revision hash) answers the
    * same run (a restart in the middle of provisioning calls it again). Its first step is sent right after.
    */
-  startRun(team: Team, revision: ProposalRevision): string {
-    const existing = this.store.runOf(team.id, revision.hash);
+  startRun(team: Team, revision: ProposalRevision, request?: NonNullable<WorkflowRun["request"]>, proposalId = team.proposalId): string {
+    // 0.5.8 55b (E1): a run the person asked for with one request line is its own run of the same approved revision,
+    // made once per request (key `<hash>#<request id>`); without a request, the 0.5.7 run made once per revision.
+    const key = request ? `${revision.hash}#${request.id}` : revision.hash;
+    const existing = this.store.runOf(team.id, key);
     if (existing) { this.kick(existing.id); return existing.id; }
     const at = this.now();
     const runId = randomUUID();
@@ -462,14 +466,15 @@ export class RunService {
     });
     // 0.5.8 Z2 (rule 10): what the person answered in the plan is the record the run reads before asking again.
     const answers = revision.openQuestions.filter((question) => question.answer && question.answeredBy === "person").map((question) => ({ question: question.text, answer: question.answer!, from: "plan" as const, at }));
-    const run: WorkflowRun = { id: runId, workId: team.workId, teamId: team.id, proposalId: team.proposalId, title: revision.title, goal: revision.goal, doneCriteria: criteria,
+    const run: WorkflowRun = { id: runId, workId: team.workId, teamId: team.id, proposalId, title: revision.title, goal: revision.goal, doneCriteria: criteria,
       state: "planned", steps, createdAt: at, updatedAt: at, endedAt: null, revisionHash: revision.hash, endedBy: null, journalProblem: null, ...(answers.length ? { answers } : {}),
-      ...(revision.use ? { use: revision.use } : {}) }; // 0.5.8 53c hook (Z4): the plan's 쓰임
+      ...(revision.use ? { use: revision.use } : {}), // 0.5.8 53c hook (Z4): the plan's 쓰임
+      ...(request ? { request } : {}) }; // 0.5.8 55b hook (E1): the person's request line
     try {
-      this.store.addRun(run);
+      this.store.addRun(run, request ? key : undefined);
     } catch (error) {
       // Made meanwhile by another call for the same pair (UNIQUE): that one is the run.
-      const again = this.store.runOf(team.id, revision.hash);
+      const again = this.store.runOf(team.id, key);
       if (again) return again.id;
       throw error;
     }
@@ -746,6 +751,7 @@ export class RunService {
     const body = text ?? stepRequest({
       projectTitle: work.title, runTitle: run.title, goal: run.goal, step: { ...step, attempt }, stepsTotal: run.steps.length,
       ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value), use: run.use ?? null, personNote: fresh ? personNote?.text ?? null : null,
+      request: run.request?.text ?? null, // 0.5.8 55b hook (E1)
     });
     const at = this.now();
     let next: WorkflowStep;
@@ -1296,7 +1302,7 @@ export class RunService {
       const waiting = step.waiting;
       let answer = typeof input.answer === "string" ? input.answer : "";
       if (typeof input.choice === "number" && waiting.choices?.[input.choice] !== undefined) answer = waiting.choices[input.choice]!;
-      if (typeof input.choice === "string" && waiting.choices?.includes(input.choice)) answer = input.choice;
+      if (typeof input.choice === "string" && (waiting.choices?.includes(input.choice) || (waiting.hold && input.choice === "현재 팀 권한으로 다시 시도"))) answer = input.choice;
       answer = answer.trim();
       if (!answer) throw new HttpError(400, "answer_empty", "답을 적거나 보기를 골라 주세요.");
       if (answer.length > RUN_LIMITS.answer) throw new HttpError(400, "answer_long", `답은 ${RUN_LIMITS.answer}자까지입니다.`);
@@ -1318,6 +1324,14 @@ export class RunService {
         return this.view(runId);
       }
       if (waiting.hold) {
+        if (answer === "현재 팀 권한으로 다시 시도") {
+          if (!this.options.team(run.teamId)?.localAccess || !this.hooks.clearHold) throw new HttpError(409, "team_access", "PC에서 팀 접근 방식을 먼저 정해 주세요.");
+          this.hooks.clearHold(waiting.hold.id);
+          this.closeCard(step, answer);
+          const sent = await this.dispatch(run, step, "hold", "현재 팀 권한으로 같은 단계를 이어 가세요. 필요한 명령과 도구를 다시 요청하면 각각 현재 권한으로 판정합니다.");
+          this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer, hold: null, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`, place);
+          return this.view(runId);
+        }
         const choice = HOLD_VALUE[answer as keyof typeof HOLD_VALUE];
         if (!choice) throw new HttpError(400, "hold_choice", "「이번만 허용」, 「범위에 추가」, 「거절」 중 하나를 골라 주세요.");
         const answered = this.hooks.answerHold ? await this.hooks.answerHold(waiting.hold.id, choice) : "request";
@@ -1612,7 +1626,7 @@ export class RunService {
   }
 
   /** 「여기까지」: the person ends the run (not while a step's request is in flight). */
-  end(runId: string, place: CardPlace | null = null): Promise<RunView> {
+  end(runId: string, place: CardPlace | null = "pc"): Promise<RunView> {
     return this.serial(runId, () => { this.endNow(this.run(runId), place); return this.view(runId); });
   }
 
@@ -2077,7 +2091,8 @@ export class RunService {
    * B2 from the messenger: the WHOLE corrected file (never a free-text instruction) written at the hand-over's place as a
    * new revision, bound to the revision the notice showed (`shown`): a hand-over that moved meanwhile answers 「바뀌었습니다」.
    */
-  editHandoverWith(runId: string, stepId: string, input: { data: Buffer; shown: number | typeof NOT_A_DOCUMENT | null; why?: string | null }, place: CardPlace): Promise<RunView> {
+  editHandoverWith(runId: string, stepId: string, input: { data: Buffer; shown: number | typeof NOT_A_DOCUMENT | null; why?: string | null;
+    shownHash?: string | null; attachments?: { name: string; path: string }[]; source?: { path: string; sha256: string } | null }, place: CardPlace): Promise<RunView> {
     return this.serial(runId, async () => {
       // 0.5.8 54c (review F1): every refusal is decided BEFORE a byte is written or a revision recorded — the same rules
       // editHandoverNow applies afterwards (run not ended, the step's state, a next step to hand to), the revision shown
@@ -2091,20 +2106,41 @@ export class RunService {
       if (!info) throw new HttpError(404, "handover_missing", "이 단계에는 넘긴 인계 문서가 없습니다.");
       if (!info.next) throw new HttpError(409, "handover_last", "다음 단계가 없어 넘길 곳이 없습니다.");
       if (input.shown === NOT_A_DOCUMENT ? info.revision !== null : input.shown !== null && (info.revision ?? null) !== input.shown) throw new HttpError(409, "card_changed", CARD_CHANGED);
-      if (!input.data.length) throw new HttpError(400, "handover_empty", "빈 파일은 인계 문서로 받지 않습니다.");
-      if (info.sha256 && sha256Of(input.data) === info.sha256) throw new HttpError(409, "handover_same", "보낸 파일이 지금 인계 문서와 같습니다. 고친 파일을 보내 주세요.");
+      if (input.shownHash && info.sha256 !== input.shownHash) throw new HttpError(409, "card_changed", CARD_CHANGED);
+      const source = input.source;
+      if (source && !step.outputs.some((output) => output.path === source.path && output.sha256 === source.sha256)) throw new HttpError(409, "card_changed", CARD_CHANGED);
+      const files = input.attachments ?? [];
+      if (files.length > 5 || (!input.data.length && !files.length)) throw new HttpError(400, "handover_empty", "글이나 고친 파일을 보내 주세요.");
       const work = this.workOf(run);
       const current = await checkFile(work.cwd, info.path, [byteBudget(RUN_FILE_BYTES.perCall, "인계 문서")]);
       if (!current.ok) throw new HttpError(409, "handover_file", `${current.path}: ${current.line}`);
       // The bytes the next step reads now: kept, and put back if anything after the write refuses.
       this.kept.put(current.abs, current.sha256);
       const before = readFileSync(current.abs);
+      const replacements: StepOutput[] = [];
+      const links: string[] = [];
+      let budget = RUN_FILE_BYTES.perCall;
+      for (const file of files) {
+        const size = statSync(file.path).size;
+        if (!size || size > budget) throw new HttpError(400, "hand_file_large", "수정 파일의 크기를 확인해 주세요.");
+        budget -= size;
+        const bytes = readFileSync(file.path);
+        const sha256 = sha256Of(bytes);
+        const name = safeName(file.name);
+        const path = `사람/${run.id}/${step.seq}단계/${sha256}/${name}`;
+        const saved = writeInProject(work.cwd, path, bytes);
+        if (!saved.ok) throw new HttpError(400, "hand_file", saved.line);
+        replacements.push({ path, sha256, artifactId: null, handover: false });
+        links.push(`- ${path} (SHA-256 ${sha256})`);
+      }
+      const data = links.length ? Buffer.from([input.data.length ? input.data.toString("utf8") : before.toString("utf8"), "사람이 제출한 수정 파일", ...links].join("\n\n")) : input.data;
+      if (sha256Of(data) === current.sha256) throw new HttpError(409, "handover_same", "보낸 파일이 지금 인계 문서와 같습니다. 고친 파일을 보내 주세요.");
       if (info.revision === null || !info.artifactId) this.options.touchDocument?.(run.workId, resolve(work.cwd, info.path), step.by ?? "member", step.sessionId, "인계 문서(사람이 고치기 전)");
-      const written = writeInProject(work.cwd, info.path, input.data);
+      const written = writeInProject(work.cwd, info.path, data);
       if (!written.ok) throw new HttpError(400, "handover_write", written.line);
       try {
         const document = this.options.touchDocument?.(run.workId, written.abs, "person", null, "사람이 고친 인계 문서") ?? null;
-        await this.editHandoverNow(this.run(runId), stepId, document?.revision ?? Number.NaN, whyOf(input.why), place, document ? null : sha256Of(input.data));
+        await this.editHandoverNow(this.run(runId), stepId, document?.revision ?? Number.NaN, whyOf(input.why), place, document ? null : sha256Of(data), replacements, source?.path ?? null);
       } catch (error) {
         writeInProject(work.cwd, info.path, before);
         throw error;
@@ -2113,7 +2149,7 @@ export class RunService {
     });
   }
 
-  private async editHandoverNow(run: WorkflowRun, stepId: string, revision: number, why: string | null, place: CardPlace, plainSha: string | null = null) {
+  private async editHandoverNow(run: WorkflowRun, stepId: string, revision: number, why: string | null, place: CardPlace, plainSha: string | null = null, replacements: StepOutput[] = [], replacedPath: string | null = null) {
     if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
     const step = this.step(run, stepId);
     if (step.state !== "turn_done" && step.state !== "verified") throw new HttpError(409, "step_state", "이 단계의 결과가 아직 없어 인계 문서를 고칠 수 없습니다.");
@@ -2133,7 +2169,8 @@ export class RunService {
     const to = document?.revision ?? (info.revision ?? 0) + 1;
     const from = info.revision;
     const at = this.now();
-    const outputs = step.outputs.map((output) => (output.handover && output.path === info.path ? { ...output, sha256: checked.sha256, artifactId: document?.artifactId ?? output.artifactId, revision: to } : output));
+    const outputs = step.outputs.filter((output) => output.handover || !replacements.length || (output.path !== replacedPath && !replacements.some((replacement) => replacement.path === output.path))).map((output) => (output.handover && output.path === info.path ? { ...output, sha256: checked.sha256, artifactId: document?.artifactId ?? output.artifactId, revision: to } : output));
+    outputs.push(...replacements);
     const next = this.step(run, info.next.stepId);
     const started = this.startedWith(next);
     this.store.transaction(() => {
@@ -2141,7 +2178,8 @@ export class RunService {
         hands: this.handEvent(step, "handover_edited", place, why, step.attempt, { from, to }) });
       if (started) this.saveStep(this.run(run.id), { ...this.step(this.run(run.id), next.id), handoverStale: { fromStepId: step.id, fromSeq: step.seq, path: info.path, from, to, at } });
     });
-    const evidence: EvidenceRef[] = [{ kind: "file", path: info.path, sha256: checked.sha256 }, ...(document ? [{ kind: "document" as const, artifactId: document.artifactId, revision: to }] : [])];
+    const evidence: EvidenceRef[] = [{ kind: "file", path: info.path, sha256: checked.sha256 },
+      ...replacements.map((file) => ({ kind: "file" as const, path: file.path!, sha256: file.sha256! })), ...(document ? [{ kind: "document" as const, artifactId: document.artifactId, revision: to }] : [])];
     this.journal(run, step, { kind: "handover_edited", role: step.role ?? "팀원", seq: step.seq, path: info.path, from, to, why, nextRole: next.role ?? null, nextStarted: started }, evidence, { kind: "person" }, `handover:${step.id}:${to}:${checked.sha256.slice(0, 16)}`, place);
   }
 
@@ -2211,7 +2249,7 @@ export class RunService {
     const base = journalText(fact);
     // 0.5.8 (rule 16 ③): where the person decided, when the call named it (the cards' one function always does).
     const text = place && base.decision ? { ...base, decision: `${base.decision}${placeSuffix(place)}` } : base;
-    const entry: JournalEntry = { id: randomUUID(), workId: run.workId, runId: run.id, stepId: step?.id ?? null, ...text, actor, evidence, at: this.now() };
+    const entry: JournalEntry = { id: randomUUID(), workId: run.workId, runId: run.id, stepId: step?.id ?? null, ...text, actor, evidence, place, ...(step ? { attempt: step.attempt } : {}), at: this.now() };
     const { entry: kept, added } = this.store.addEntry(entry, key);
     if (added) this.project(run.workId);
     return kept;

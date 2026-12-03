@@ -31,7 +31,8 @@ export function buildGraph(projects: GraphInput, withTags: boolean): { nodes: Gr
   };
   for (const project of projects) {
     for (const value of project.related) {
-      const target = byTitle.get(linkName(value));
+      const pin = /^workbench:\/\/project\/([\w-]+)$/.exec(value);
+      const target = pin ? (projects.some((entry) => entry.id === pin[1]) ? pin[1] : undefined) : byTitle.get(linkName(value));
       if (target) add(`p:${project.id}`, `p:${target}`, "related");
     }
   }

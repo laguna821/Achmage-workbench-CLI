@@ -124,7 +124,7 @@ export function attachTalk(options: {
   let messenger: TalkMessenger | null = null;
   if (options.channel) {
     const channel = options.channel;
-    messenger = new TalkMessenger({ talk, store: store.talk, channels: store.channels, expert: expertOf, setPointer: (bindingId, sessionId) => { channel.setPointer(bindingId, sessionId); }, scrub: options.scrub, ...(options.now ? { now: options.now } : {}) });
+    messenger = new TalkMessenger({ talk, store: store.talk, channels: store.channels, expert: expertOf, noteSuppressed: (path) => store.ask.never(path), setPointer: (bindingId, sessionId) => { channel.setPointer(bindingId, sessionId); }, scrub: options.scrub, ...(options.now ? { now: options.now } : {}) });
     talk.onTopic = (topic) => messenger!.topicChanged(topic);
     // The core takes one module: the proposals' (if any) and this one joined (the credential store's is joined by the channel service).
     channel.addExtension(options.offers && !channel.keepsAll ? joinExtensions(options.offers, messenger) : messenger);

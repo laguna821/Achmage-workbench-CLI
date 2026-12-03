@@ -335,6 +335,7 @@ export type ProposalQuestion = {
    * in the conversation; 0.5.8 51d: `record` — the gateway filled it by rule from an answer already given (rule 10).
    */
   answeredBy?: "person" | "creator" | "record";
+  answerPlace?: import("./cards.ts").CardPlace;
   /**
    * 0.5.8 51d: an open question whose words differ from an earlier answered one with the same id (the rule cannot tell
    * whether it is the same question): the earlier answer, shown beside it so the person confirms it in one press.
@@ -626,6 +627,8 @@ export type TeamMember = {
 };
 
 export type Team = {
+  /** Access selected by the owner of this installation. Absent on pre-existing teams. */
+  localAccess?: boolean;
   id: string;
   workId: string;
   revision: number;
@@ -808,6 +811,12 @@ export type WorkflowRun = {
   use?: import("./plan-shape.ts").PlanUse | null;
   /** 0.5.8 55a: approved amended revisions applied to this run, oldest first (`proposalId` / `revisionHash` are the newest). */
   amendments?: { proposalId: string; from: string; to: string; at: number; place: import("./cards.ts").CardPlace | null; lines: string[] }[];
+  /**
+   * 0.5.8 55b (E1): the run was started by the person's request line (「무엇을 맡길까요」) — their words, the place (written
+   * by the gateway from the route), when. Every step's request carries the words as the person's instruction. Absent:
+   * the first run made at approval (0.5.7).
+   */
+  request?: { id: string; text: string; at: number; place: import("./cards.ts").CardPlace } | null;
 };
 
 /** 0.5.7 B5: what a person can do on a run now (the screens show only these). */
@@ -870,6 +879,12 @@ export type JournalEntry = {
   stepId: string | null;
   kind: JournalKind;
   actor: RequestActor | null;
+  /** Recorded when the choice or request happened. Older entries may only have the human-readable suffix. */
+  place?: import("./cards.ts").CardPlace | null;
+  attempt?: number;
+  action?: "amend_approval" | "amend_inflight" | "shorten_offer" | "shorten_answer" | "review_result";
+  /** An in-flight decision can cover several attempts in one action. */
+  stepAttempts?: { stepId: string; seq: number; attempt: number }[];
   /** Who did it, as the journal names them ("자료 점검(팀원)"). */
   who: string;
   title: string;

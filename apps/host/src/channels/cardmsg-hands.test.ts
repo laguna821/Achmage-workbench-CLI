@@ -93,6 +93,24 @@ describe("M4: hand-overs from Telegram", () => {
     expect(decisions(k, run.workId).at(-1)).toBe("이 단계 다시(사람): 2항 단위를 kg으로 바꿔 주세요 · 텔레그램에서 정함");
   });
 
+  it("submits a corrected document as an immutable input of the following step", async () => {
+    const k = await mobileKit({ hands: true });
+    const binding = await k.pair(k.telegram);
+    const { run, cwd, member } = await handedOver(k);
+    const notice = k.t.store.channels.hands.latest(binding.id, run.id)!;
+    const body = "수신자가 확인한 새 기준표";
+    await k.telegram.deliver({ ...k.telegram.message("이렇게 고쳐서 넘겨", { files: [file(k.telegram, "기준표.docx", body)] }), thread: notice.thread!, replyTo: notice.messageId });
+    await k.settle();
+    const producer = step(k, run.id, 1);
+    const corrected = producer.outputs.find((output) => output.path?.endsWith("기준표.docx"))!;
+    expect(readFileSync(join(cwd, corrected.path!), "utf8")).toBe(body);
+    expect(readFileSync(join(cwd, "인계/1-자료 점검.md"), "utf8")).toContain(corrected.sha256);
+    const next = step(k, run.id, 2);
+    expect(next.handoverStale).toMatchObject({ fromStepId: producer.id });
+    await k.t.runs.handoverChoice(run.id, next.id, { choice: "again" }, "telegram");
+    expect(k.t.sent.filter((entry) => entry.sessionId === member("초안")).at(-1)!.text).toContain("인계/1-자료 점검.md");
+  });
+
   it("「내가」 + a Markdown file in the run's topic: the step now is the person's, the file its hand-over; the run goes on with it", async () => {
     const k = await mobileKit({ hands: true });
     await k.pair(k.telegram);

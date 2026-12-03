@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NotePreview, splitFrontMatter } from "./front-matter.tsx";
 import { ObsidianMarkdown, obsidianComponents } from "./obsidian.tsx";
 
@@ -59,6 +59,16 @@ describe("item 6: the document viewer's preview (NotePreview), every note", () =
     const headings = [...container.querySelectorAll("h1, h2, h3")].map((heading) => heading.textContent);
     expect(headings).toEqual(["MFT는 정말 짧아야 할까 — 커피챗 2026-12-02", "내 말"]);
     expect(container.querySelector("hr")).toBeNull();
+  });
+
+  it("opens a kept utterance in its recorded session at the original transcript item", () => {
+    const open = vi.fn();
+    const sourceAction = vi.fn((sessionId: string, itemId: string) => sessionId === "s1" && itemId === "user:2" ? open : null);
+    const { getByRole, getByText } = render(<NotePreview components={components} sourceAction={sourceAction} text={"[내 발언 원문](workbench://session/s1#user%3A2)\n\n[옛 원문](workbench://session/missing#user%3A1)"} />);
+    fireEvent.click(getByRole("button", { name: "내 발언 원문" }));
+    expect(sourceAction).toHaveBeenCalledWith("s1", "user:2");
+    expect(open).toHaveBeenCalledOnce();
+    expect(getByText("옛 원문 (원문을 찾을 수 없음)")).toBeTruthy();
   });
 
   it("a note without front matter renders exactly as before", () => {

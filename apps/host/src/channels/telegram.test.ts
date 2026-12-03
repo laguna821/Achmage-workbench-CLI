@@ -415,14 +415,27 @@ describe("sending", () => {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(file, Buffer.alloc(2048, 7));
     writeFileSync(picture, Buffer.alloc(512, 9));
-    const { messageId } = await r.adapter.send(dm(r), { text: "", files: [{ path: file, name: "명단-3학년.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", caption: "가".repeat(2000) }, { path: picture, name: "미리보기.png", mime: "image/png" }] });
+    const { messageId } = await r.adapter.send(dm(r), { text: "", thread: "44", replyTo: "72", files: [{ path: file, name: "명단-3학년.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", caption: "가".repeat(2000) }, { path: picture, name: "미리보기.png", mime: "image/png" }] });
     expect(messageId).toMatch(/^\d+$/);
     const [document] = r.fake.of("sendDocument"), [photo] = r.fake.of("sendPhoto");
     expect(document!.file).toMatchObject({ field: "document", name: "명단-3학년.xlsx", bytes: 2048 });
+    expect(document!.params.message_thread_id).toBe(44);
+    expect(JSON.parse(String(document!.params.reply_parameters))).toEqual({ message_id: 72, allow_sending_without_reply: false });
+    expect(photo!.params.reply_parameters).toEqual(document!.params.reply_parameters);
     expect(String(document!.params.caption).length).toBe(1024);
     expect(document!.params.chat_id).toBe(555);
     expect(photo!.file).toMatchObject({ field: "photo", name: "미리보기.png", bytes: 512 });
     expect(r.fake.of("sendMessage")).toEqual([]);
+  });
+
+  it("keeps original picture bytes as a document when the requester is receiving a result", async () => {
+    const r = await rig();
+    const picture = join(r.dir, "original.png");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(picture, Buffer.alloc(512, 7));
+    await r.adapter.send(dm(r), { text: "", replyTo: "18", files: [{ path: picture, name: "original.png", mime: "image/png", asDocument: true }] });
+    expect(r.fake.of("sendPhoto")).toHaveLength(0);
+    expect(r.fake.of("sendDocument")[0]!.file).toMatchObject({ field: "document", name: "original.png", bytes: 512 });
   });
 
   it("sends a drawing Telegram does not show as a photo (an SVG page) as a file", async () => {

@@ -75,7 +75,7 @@ export function RunResultsBlock({ api, state, runId, onOpenDocument }: { api: Ap
   const command = usePhoneCommand(api);
   const [busy, setBusy] = useState<string | null>(null);
   const [line, setLine] = useState<string | null>(null);
-  if (!data || (!data.results.length && !data.basis.length)) return null;
+  if (!data || (!data.results.length && !data.basis.length && !data.deliveryHeld)) return null;
   const press = (result: RunResult) => {
     setBusy(result.path); setLine(null);
     void resultsApi(api).handOver(runId, result.path, result.handOver!.revision).then(set, (reason) => { setLine(errorLine(reason)); reload(); }).finally(() => setBusy(null));
@@ -83,6 +83,7 @@ export function RunResultsBlock({ api, state, runId, onOpenDocument }: { api: Ap
   return (
     <div className="result-run" data-results-run={runId}>
       <span className="result-title">결과</span>
+      {data.deliveryHeld && <p className="result-basis" role="status">Slack 채널의 수신 범위를 확인할 수 없어 파일 전달을 보류했습니다. 연결한 개인 DM의 안내에 ‘결과 받기’라고 답하면 파일을 받을 수 있습니다.</p>}
       {data.results.map((result) => (
         <div key={`${result.stepId}:${result.path}`} className="result-row" data-result={result.path} data-final={result.final ? "yes" : "no"}>
           <span className="result-head">
@@ -95,6 +96,10 @@ export function RunResultsBlock({ api, state, runId, onOpenDocument }: { api: Ap
             {result.final ? <span className="result-final">마지막 결과</span> : null}
           </span>
           {command.phone && result.artifactId ? <PhoneResultLine api={api} state={state} artifactId={result.artifactId} name={result.name} /> : null}
+          {result.mobilePdf && !(data.deliveryHeld && result.mobilePdf.state === "pending") && <p className="result-basis">{result.mobilePdf.state === "failed"
+            ? `휴대폰용 PDF 변환 실패 · ${result.mobilePdf.reason} 같은 메신저 대화에서 ‘PDF 다시’로 이 판의 변환을 다시 시도할 수 있습니다.`
+            : result.mobilePdf.state === "pending" ? "휴대폰용 PDF 준비 중"
+            : `${result.mobilePdf.state === "original" ? "원본 PDF" : "휴대폰용 PDF"} · 전체 ${result.mobilePdf.pages}쪽`}</p>}
           <ResultFacts facts={result.facts} />
           {result.handOver ? <HandOver result={result} busy={busy === result.path} onPress={() => press(result)} why={command.may("decide") ? null : command.why} /> : null}
         </div>
