@@ -259,7 +259,13 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
         let capture: Result<Vec<u8>, String> = async {
             #[cfg(target_os = "linux")]
             if detached { platform::capture_surface(&view, page_id, Some((width as i32, height as i32))).await?; }
-            let (x, y) = if page.visible { (pos.x, pos.y) } else { (-4096.0, 0.0) };
+            // WKWebView subtracts title-bar overlap from its layout even when the
+            // view is horizontally offscreen. Park a hidden tab below the window
+            // chrome without opening a separate page or bringing the tab to the front.
+            let (x, y) = if page.visible { (pos.x, pos.y) } else if cfg!(target_os = "macos") {
+                let window_height = view.window().inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(scale).height;
+                (-4096.0, window_height)
+            } else { (-4096.0, 0.0) };
             if !detached {
                 platform::set_bounds(&view, x, y, width as f64, height as f64)?;
                 view.show().map_err(|e| e.to_string())?;

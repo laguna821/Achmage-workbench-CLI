@@ -180,7 +180,7 @@ async fn run(app: &tauri::AppHandle, base: &str, isolation: &PathBuf, checks: &m
         let bytes = base64::engine::general_purpose::STANDARD.decode(shot["screenshot"]["png"].as_str().ok_or("Missing capture")?).map_err(|e| e.to_string())?;
         let image = tauri::image::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
         let mid = ((image.height() / 2) * image.width() + image.width() / 2) as usize * 4;
-        check(checks, &format!("project-html-{name}-pixels"), image.rgba().get(mid..mid+3) == Some(&color),
+        check(checks, &format!("project-html-{name}-pixels"), image.width() as u64 == width && image.height() as u64 == height && image.rgba().get(mid..mid+3) == Some(&color),
             json!({"width":image.width(),"height":image.height(),"pixel":image.rgba().get(mid..mid+4),"url":preview_url}))?;
     }
     // Return the test tab to its original visible pane for the following visible-state checks.
