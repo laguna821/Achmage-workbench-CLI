@@ -69,6 +69,21 @@ describe("/api/bots provisioning and teams", () => {
     expect(bots.provisions.team(team.id).members).toEqual(team.members);
   });
 
+  it("keeps the selected access all the way from the plan card HTTP request to the active team", async () => {
+    const r = rig(newDir());
+    const { work } = personProject(r);
+    const { bots, call } = await serve(r);
+    const p = offered(r, work.id, {}, "owner-creator");
+    const list = await bots.cards.list();
+    const card = list.cards.find((entry) => entry.subject.proposalId === p.id)!;
+    const route = `/api/bots/cards/${encodeURIComponent(card.id)}/decide`;
+    const choice = { choiceId: "approve", revision: card.revision, localAccess: true };
+    expect((await call("POST", route, choice, { "x-workbench-device": "paired-phone" })).status).toBe(403);
+    expect(bots.provisions.teams(work.id)).toHaveLength(0);
+    expect((await call("POST", route, choice)).status).toBe(200);
+    expect(bots.provisions.teams(work.id)[0]).toMatchObject({ state: "active", localAccess: true });
+  });
+
   it("approve starts it; pressed again and twice at once it is the same operation; the team is listed and disbanded", async () => {
     const r = rig(newDir());
     const { work } = personProject(r);

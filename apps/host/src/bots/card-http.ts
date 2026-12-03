@@ -44,7 +44,7 @@ export async function handleCards(cards: CardService, req: IncomingMessage, res:
     }
     if (parts.length === 3 && parts[2] === "decide" && method === "POST") {
       const body = await readJson(req);
-      return (sendJson(res, 200, await cards.decideFrom(placeOf(req), parts[1]!, { choiceId: body.choiceId, revision: body.revision, text: body.text })), true);
+      return (sendJson(res, 200, await cards.decideFrom(placeOf(req), parts[1]!, { choiceId: body.choiceId, revision: body.revision, text: body.text, localAccess: body.localAccess })), true);
     }
     return false;
   }
