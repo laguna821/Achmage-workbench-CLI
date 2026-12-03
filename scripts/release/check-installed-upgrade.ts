@@ -1,6 +1,6 @@
 // A disposable Windows runner, the installed native 0.5.7 window, and the real signed public feed.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,17 +28,23 @@ const address = socket.address();
 assert.ok(address && typeof address !== "string");
 await new Promise<void>(resolve => socket.close(() => resolve()));
 const port = address.port;
-const child = spawn(app, [], { env: { ...env, WORKBENCH_DATA_DIR: data, WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}` }, stdio: "ignore" });
+const child = spawn(app, [], { env: { ...env, WORKBENCH_DATA_DIR: data, WORKBENCH_HOST_MODE: "shell", WORKBENCH_PORT: "0", WORKBENCH_IEUM_BOOTSTRAP: "0",
+  WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}` }, stdio: ["ignore", "ignore", "pipe"] });
+let stderr = "";
+child.stderr.on("data", bytes => { stderr = (stderr + bytes).slice(-12000); });
+const endpoint = `http://127.0.0.1:${port}`;
+const origin = (url: string) => { try { return new URL(url).origin; } catch { return "unknown"; } };
 let browser: Browser | null = null;
+let page: Page | undefined;
+let cdpListening = false;
 try {
   const deadline = Date.now() + 90_000;
-  let page: Page | undefined;
   while (!page) {
     assert.equal(child.exitCode, null, "The installed window closed before the test attached");
     assert.ok(Date.now() < deadline, "The installed WebView2 did not expose its gateway page");
-    if (!browser) browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 1500 }).catch(() => null);
-    page = browser?.contexts().flatMap(context => context.pages()).find(p => /^http:\/\/127\.0\.0\.1:\d+\//.test(p.url()));
+    if (!cdpListening) cdpListening = await fetch(endpoint + "/json/version", { signal: AbortSignal.timeout(1000) }).then(reply => reply.ok).catch(() => false);
+    if (cdpListening && !browser) browser = await chromium.connectOverCDP(endpoint, { timeout: 15000 }).catch(() => null);
+    page = browser?.contexts().flatMap(context => context.pages()).find(p => /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin(p.url())));
     if (!page) await delay(150);
   }
   const row = await openUpdateSettings(page);
@@ -64,6 +70,19 @@ try {
   assert.equal(result.from, "0.5.7");
   assert.equal("v" + result.version, tag);
   writeFileSync(join(output, "result.json"), JSON.stringify({ renderer: "installed Tauri WebView2", checked: status.available?.version, installed: result.version, from: result.from }));
+} catch (error) {
+  const targets = await fetch(endpoint + "/json/list", { signal: AbortSignal.timeout(1500) }).then(reply => reply.json()).catch(() => null);
+  let topTitle = "";
+  if (child.pid) try { topTitle = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue).MainWindowTitle`], { encoding: "utf8" }).trim(); } catch { /* Process may already have exited. */ }
+  // The gateway connection record and CDP page URLs can contain login tickets. Record only origins and presence.
+  const status = { nativeTitle: topTitle, running: child.exitCode === null, profileReady: existsSync(join(data, "host.lock", "ready.json")),
+    webviewData: existsSync(join(root, "webview")), cdpListening, cdpConnected: Boolean(browser),
+    origins: browser?.contexts().flatMap(c => c.pages().map(p => origin(p.url()))), targets: Array.isArray(targets) ? targets.map(t => ({ type: t.type, origin: origin(t.url) })) : null,
+    startupCodes: stderr.match(/\b(?:ENOENT|EACCES|EPERM|EADDRINUSE|MODULE_NOT_FOUND|ERR_[A-Z_]+)\b/g) ?? [] };
+  writeFileSync(join(output, "window-diagnostics.json"), JSON.stringify(status));
+  if (page) await page.screenshot({path: join(output, "failed-installed-window.png"), timeout: 2500}).catch(() => undefined);
+  console.error(JSON.stringify(status));
+  throw error;
 } finally {
   await browser?.close().catch(() => undefined);
   if (child.exitCode === null && child.signalCode === null) child.kill();
