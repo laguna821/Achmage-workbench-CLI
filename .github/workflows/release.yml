@@ -467,19 +467,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install the WebView2 interaction driver
-        shell: pwsh
-        run: |
-          $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
-          $driver = $lock.packages['node_modules/playwright-core']
-          $archive = Join-Path $env:RUNNER_TEMP 'webview2-driver.tgz'
-          curl.exe --fail --silent --show-error --location --retry 3 --max-time 90 --output $archive $driver.resolved
-          if ($LASTEXITCODE -ne 0) { throw 'Could not download the locked Playwright driver' }
-          $digest = [System.Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($archive))
-          if (('sha512-' + [Convert]::ToBase64String($digest)) -cne $driver.integrity) { throw 'Playwright driver digest mismatch' }
-          $target = New-Item -ItemType Directory -Force node_modules/playwright-core
-          tar -xzf $archive -C $target.FullName --strip-components 1
-          if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the WebView2 interaction driver' }
       - name: Install public 0.5.7 and click its settings update controls
         shell: pwsh
         run: |

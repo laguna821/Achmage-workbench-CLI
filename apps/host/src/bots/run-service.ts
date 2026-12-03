@@ -4,7 +4,7 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type {
   AgainInput, CardPlace, CommandReceipt, GiveBackInput, HandAction, HandEvent, HandInInput, HandKind, HandoverChoiceInput, HandoverDoc, HandoverInput, HandReason, RestoreInput,
-  StepAttempt, StepHands, TakeOverInput, DoneCriterion, EvidenceRef, GrantSubject, GrantUsage, JournalEntry, PermissionRequest, PolicyDecision, ProjectNote, ProjectWrite, ProposalRevision,
+  StepAttempt, StepHands, TakeOverInput, DoneCriterion, EvidenceRef, GrantHold, GrantSubject, GrantUsage, JournalEntry, PermissionRequest, PolicyDecision, ProjectNote, ProjectWrite, ProposalRevision,
   RequestActor, RunAction, RunState, RunView, RunWaitingList, Session, StepOutput, StepState, Team, TranscriptItem, Work,
   WorkbenchEvent, WorkflowRun, WorkflowStep,
 } from "@workbench/contracts";
@@ -47,7 +47,7 @@ export type RunHooks = {
    * new request (the held turn already ended).
    */
   clearHold?: (holdId: string) => void;
-  hasRequestHold?: (sessionId: string, requestId: string) => boolean;
+  requestHold?: (sessionId: string, requestId: string) => GrantHold | null;
   permissionRetryRecorder?: (holdId: string) => { refused(requestId?: string): void; expect(requestId: string): void } | undefined;
   canRetryHold?: (holdId: string) => boolean;
   answerHold?: (holdId: string, choice: "once" | "add" | "deny") => HoldAnswer | Promise<HoldAnswer>;
@@ -262,16 +262,16 @@ export class RunService {
   run(id: string): WorkflowRun {
     const run = this.store.run(id);
     if (!run) throw new HttpError(404, "run_missing", "일감을 찾지 못했습니다.");
-    return run;
+    return this.withToolHold(run);
   }
 
-  runs(workId: string | null = null): WorkflowRun[] { return this.store.runs(workId); }
+  runs(workId: string | null = null): WorkflowRun[] { return this.store.runs(workId).map(run => this.withToolHold(run)); }
 
   /** A project's journal entries, oldest first. */
   entries(workId: string): JournalEntry[] { return this.store.journal(workId); }
 
   /** Runs not ended and those ended in the last day (the snapshot's). */
-  recent(): WorkflowRun[] { return this.store.recent(this.now() - 24 * 60 * 60 * 1000); }
+  recent(): WorkflowRun[] { return this.store.recent(this.now() - 24 * 60 * 60 * 1000).map(run => this.withToolHold(run)); }
 
   private step(run: WorkflowRun, stepId: string): WorkflowStep {
     const step = run.steps.find((entry) => entry.id === stepId);
@@ -300,8 +300,27 @@ export class RunService {
     return pauseLine(finished, busy ? `${busy.seq}단계 「${line(busy.role ?? "팀원", 40)}」` : null);
   }
 
-  toolHasHold(step: WorkflowStep): boolean {
-    return Boolean(step.sessionId && step.requestId && this.hooks.hasRequestHold?.(step.sessionId, step.requestId));
+  private requestHold(step: WorkflowStep): GrantHold | null {
+    if (!step.sessionId || !step.requestId) return null;
+    const hold = this.hooks.requestHold?.(step.sessionId, step.requestId);
+    return hold?.actor?.kind === "team" && hold.actor.runId === step.runId && hold.actor.stepId === step.id
+      && hold.sessionId === step.sessionId && hold.requestId === step.requestId && hold.requests.length ? hold : null;
+  }
+
+  /** Old runs could persist a tool wait and its unresolved permission request separately. Expose one decision. */
+  private withToolHold(run: WorkflowRun): WorkflowRun {
+    if (ENDED.has(run.state)) return run;
+    const step = this.current(run.steps);
+    if (step?.state !== "waiting_tool" || step.waiting?.kind !== "tool") return run;
+    const hold = this.requestHold(step);
+    if (!hold) return run;
+    const request = hold.requests[0]!;
+    const question = `도구가 멈춘 요청을 확인해 주세요. ${line(step.waiting.for, 300)}`;
+    const held: WorkflowStep = { ...step, state: "waiting_person", waiting: { kind: "person", question, askedAt: hold.at,
+      choices: [...HOLD_CHOICES, "기존 요청 거절 후 도구 다시 시도"], recoverTool: true,
+      cardItemId: `wf-tool-hold:${step.id}:${step.requestId}:${hold.at}`,
+      hold: { id: `${hold.sessionId}|${hold.requestId}`, grantId: hold.grantId, rule: "outside", message: question, request } } };
+    return { ...run, state: "waiting_person", steps: run.steps.map(entry => entry.id === step.id ? held : entry) };
   }
 
   private actionsOf(run: WorkflowRun, current: WorkflowStep | null): { run: RunAction[]; step: RunAction[] } {
@@ -310,7 +329,7 @@ export class RunService {
     if (current) {
       if (current.state === "waiting_person") step.push("answer", "skip");
       // 53b (review note): a step waiting on a draft is decided on the draft's card — no 「회신 옴」 for it.
-      else if (current.state === "waiting_tool") { if (!this.toolHasHold(current)) step.push("retry", "skip"); }
+      else if (current.state === "waiting_tool") step.push("retry", "skip");
       else if (current.state === "waiting_external") step.push(...(current.waiting?.kind === "external" && current.waiting.outward ? [] : ["arrived" as const]), "skip");
       // 0.5.8 53c: a rule step has no conversation to ask (no 원본 확인 턴).
       else if (current.state === "needs_check") step.push(current.checking || current.rule ? "skip" : "check_turn", "retry", "skip");
@@ -326,7 +345,8 @@ export class RunService {
   /** 「지금」: what waits for a person, for a reply, and what needs checking — over every live run. */
   waiting(workId: string | null = null): RunWaitingList {
     const list: RunWaitingList = { person: [], external: [], check: [] };
-    for (const run of this.store.live()) {
+    for (const record of this.store.live()) {
+      const run = this.withToolHold(record);
       if (workId && run.workId !== workId) continue;
       // 0.5.8 B5: a paused run waits for 이어 가기 only (its cards come back then).
       if (run.paused) continue;
@@ -1161,7 +1181,7 @@ export class RunService {
       const awaited = line(input.for, RUN_LIMITS.awaited, (text) => this.scrub(text));
       if (!awaited) throw new ToolRefusal("--for 에 무엇을 기다리는지 적어 주세요.");
       if (input.tool) {
-        if (this.toolHasHold(step)) throw new ToolRefusal("이 요청은 이미 권한 결정을 기다립니다. 기존 권한 카드에서 결정해 주세요.");
+        if (this.requestHold(step)) throw new ToolRefusal("이 요청은 이미 권한 결정을 기다립니다. 기존 권한 카드에서 결정해 주세요.");
         if (input.until || input.key || input.folder) throw new ToolRefusal("도구 복구 대기에는 날짜, 회신 열쇠, 폴더를 지정할 수 없습니다.");
         const next = this.apply(now, step, "wait_tool", undefined, { waiting: { kind: "tool", for: awaited, since: this.now() } });
         this.journal(now, next, { kind: "waits", tool: true, role: step.role ?? "팀원", seq: step.seq, awaited, until: null, key: false, folder: null }, [], { kind: "team", runId: now.id, stepId: step.id }, `wait:${step.requestId}`);
@@ -1289,8 +1309,8 @@ export class RunService {
     if (!found || (!IN_FLIGHT.has(found.step.state) && found.step.state !== "waiting_tool")) return null;
     return this.serial(found.run.id, () => {
       const run = this.run(found.run.id);
-      const step = this.step(run, found.step.id);
-      if (!IN_FLIGHT.has(step.state) && step.state !== "waiting_tool") return null;
+      const step = this.store.step(found.step.id);
+      if (!step || (!IN_FLIGHT.has(step.state) && step.state !== "waiting_tool")) return null;
       if (step.state === "waiting_tool" && holdId !== `${sessionId}|${step.requestId}`) return null;
       // What was asked, by its kind and target (the engine's own prompt — "이 명령을 실행할까요?" — names nothing).
       const target = request.targets.join(", ");
@@ -1346,6 +1366,15 @@ export class RunService {
         return this.view(runId);
       }
       if (waiting.hold) {
+        if (waiting.recoverTool && answer === "기존 요청 거절 후 도구 다시 시도") {
+          const blocked = this.store.step(step.id);
+          if (blocked?.state !== "waiting_tool" || blocked.waiting?.kind !== "tool" || !this.hooks.answerHold) throw new HttpError(409, "card_changed", CARD_CHANGED);
+          await this.hooks.answerHold(waiting.hold.id, "deny");
+          this.closeCard(step, answer);
+          const sent = await this.dispatch(run, blocked, "resume", retryToolRequest(blocked, blocked.waiting.for, value => this.scrub(value)), { person: true, place });
+          this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer, hold: "deny", delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId}`, place);
+          return this.view(runId);
+        }
         const permissionRetry = this.hooks.permissionRetryRecorder?.(waiting.hold.id);
         if (answer === "현재 팀 권한으로 다시 시도") {
           if (!this.options.team(run.teamId)?.localAccess || !this.hooks.clearHold) throw new HttpError(409, "team_access", "PC에서 팀 접근 방식을 먼저 정해 주세요.");
@@ -1547,7 +1576,7 @@ export class RunService {
       const step = this.currentOnly(run, stepId);
       if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
       if (step.state === "waiting_tool" && step.waiting?.kind === "tool") {
-        if (this.toolHasHold(step)) throw new HttpError(409, "grant_hold", "기존 권한 카드에서 먼저 결정해 주세요.");
+        if (this.requestHold(step)) throw new HttpError(409, "grant_hold", "기존 권한 카드에서 먼저 결정해 주세요.");
         const text = retryToolRequest(step, step.waiting.for, value => this.scrub(value));
         const sent = await this.dispatch(run, step, "resume", text, { person: true, place });
         if (sent.waiting?.kind !== "person") this.journal(run, sent, { kind: "person", action: "retry", role: step.role ?? "팀원", seq: step.seq, attempt: step.attempt, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `tool-retry:${step.id}:${step.requestId}`, place);

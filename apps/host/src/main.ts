@@ -417,7 +417,7 @@ grantBroker.onHold((hold) => {
     message: `허락 범위에 없는 요청입니다: ${first.targets.join(", ") || first.title}${more > 0 ? ` 외 ${more}건` : ""}`,
   }).catch(() => undefined);
 });
-bots.runs.hooks.hasRequestHold = (sessionId, requestId) => grantBroker.held(sessionId).some(hold => hold.requestId === requestId);
+bots.runs.hooks.requestHold = (sessionId, requestId) => store.grants.hold(sessionId, requestId);
 bots.runs.hooks.permissionRetryRecorder = id => grantBroker.permissionRetryRecorder(id);
 bots.runs.hooks.canRetryHold = (id) => grantBroker.canRetryHold(id);
 bots.runs.hooks.clearHold = (holdId) => {

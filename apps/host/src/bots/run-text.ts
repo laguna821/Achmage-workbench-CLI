@@ -169,7 +169,7 @@ export function holdRequest(step: WorkflowStep, title: string, choice: "once" | 
 }
 
 export function retryToolRequest(step: WorkflowStep, awaited: string, scrub: (text: string) => string): string {
-  return [`[프로젝트 팀 단계 ${step.seq} · 도구 다시 시도] 기존 결과를 확인하고 막힌 곳에서 같은 단계를 이어 가세요. 필요한 권한은 기존 절차로 확인하세요.`,
+  return [`[프로젝트 팀 단계 ${step.seq} · 도구 다시 시도] 기존 결과를 확인하고 막힌 곳에서 같은 단계를 이어 가세요. 필요한 권한은 기존 절차로 확인하세요. 프로젝트 HTML 미리보기라면 과거 서버 주소 대신 프로젝트 안 HTML 파일의 상대 경로로 project-preview <상대 경로>를 사용하세요.`,
     TEAM_MATERIAL, OPEN, line(awaited, 300, scrub), CLOSE].join("\n");
 }
 

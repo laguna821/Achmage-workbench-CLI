@@ -687,6 +687,8 @@ export type StepWaiting =
   | { kind: "person"; question: string; choices?: string[]; askedAt: number;
       /** 0.5.7 B6: the card's item in the member's conversation (a notice with `ask`), shown as one attention item. */
       cardItemId?: string;
+      /** A still-open grant for the same blocked tool request, projected from the broker on read. */
+      recoverTool?: boolean;
       /** 0.5.7 B6: a request the approval broker held (unit B2): the card's choices are 이번만 허용 / 범위에 추가 / 거절. */
       hold?: { id: string; grantId: string; rule: string; message: string; request: PermissionRequest };
       /**

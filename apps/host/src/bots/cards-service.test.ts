@@ -25,23 +25,54 @@ const refusal = async (work: () => Promise<unknown>): Promise<{ status: number; 
 const journal = (t: RunRig, workId: string) => t.store.bots.runs.journal(workId);
 
 describe("the one list and the one decide function", () => {
-  it("a saved tool wait only offers owner retry while the matching grant request is clear", async () => {
-    const t = kit();
-    const { run, member } = await startedRun(t);
-    const worker = member("자료 점검");
+  it("after restart a saved legacy tool wait and its exact stored hold expose one real permission card", async () => {
+    const dir = newDir();
+    const t = kit(dir);
+    const { run, member, cwd, team } = await startedRun(t);
+    const worker = member("자료 점검"), stepId = run.steps[0]!.id, requestId = run.steps[0]!.requestId!;
     await t.runs.wait(worker, { for: "슬라이드 열기", until: null, key: "slide-browser-command-unblocked", folder: null });
-    const cards = cardsOf(t);
-    const row = (await cards.list()).passages.find(item => item.kind === "waiting_tool")!;
-    expect(row.actions.map(action => action.id)).toEqual(["retry"]);
-    t.runs.hooks.hasRequestHold = (session, request) => session === worker && request === run.steps[0]!.requestId;
-    expect((await cards.list()).passages).toEqual([]);
-    await expect(t.runs.retry(run.id, run.steps[0]!.id)).rejects.toThrow("권한 카드");
-    expect(t.sent).toHaveLength(1);
-    t.runs.hooks.hasRequestHold = () => false;
-    await cards.decideFrom("pc", row.id, { choiceId: "retry", revision: row.revision });
-    await cards.decideFrom("pc", row.id, { choiceId: "retry", revision: row.revision });
-    expect(t.sent).toHaveLength(2);
-    expect(step(t, run.id, 1).attempt).toBe(1);
+    const stale = (await cardsOf(t).list()).passages.find(item => item.kind === "waiting_tool")!;
+    const request: PermissionRequest = { kind: "other", tool: "item/commandExecution/requestApproval", cwd,
+      targets: ["playwright-cli tab-open http://127.0.0.1:8763/index.html"], title: "샌드박스 밖 실행", detail: null };
+    const decision = { sessionId: worker, requestId, grantId: "g1", grantRevision: 1, at: t.clock.now, requests: [request],
+      actor: { kind: "team" as const, runId: run.id, stepId } };
+    t.store.grants.saveHold(decision);
+    t.store.grants.saveHold({ ...decision, requestId: "different-turn" });
+    await t.stopAll();
+
+    const again = kit(dir);
+    const broker = new GrantBroker({ store: again.store.grants, view: () => ({ provider: "codex", workId: run.workId, cwd, requestId, actor: decision.actor }),
+      fixed: () => fixed, scrub: text => text, notice: () => undefined, now: () => again.clock.now });
+    again.runs.hooks.requestHold = (session, command) => again.store.grants.hold(session, command);
+    again.runs.hooks.answerHold = (id, choice) => {
+      expect(id).toBe(worker + "|" + requestId);
+      expect(choice).toBe("deny");
+      broker.answerHold(worker, requestId, choice);
+      return "request";
+    };
+    await again.runs.resumeAll();
+    const cards = cardsOf(again);
+    const snapshot = await cards.list();
+    expect(snapshot.passages).toHaveLength(0);
+    expect(snapshot.cards.map(card => card.kind)).toEqual(["hold"]);
+    const only = snapshot.cards[0]!;
+    expect(only.basis.request?.text).toContain("127.0.0.1:8763");
+    expect(only.choices.map(choice => choice.id)).toContain("retry_tool");
+    expect(again.sent).toHaveLength(0);
+    expect(again.store.bots.runs.step(stepId)?.state).toBe("waiting_tool");
+    expect(again.runs.view(run.id).current?.actions).toContain("answer");
+    await expect(cards.decideFrom("pc", stale.id, { choiceId: "retry", revision: stale.revision })).rejects.toThrow();
+    const click = () => cards.decideFrom("pc", only.id, { choiceId: "retry_tool", revision: only.revision });
+    await Promise.all([click(), click()]);
+    expect(again.sent).toHaveLength(1);
+    expect(again.sent[0]!.commandId).toBe(requestId + ".2");
+    expect(again.sent[0]!.text).toContain("project-preview");
+    expect(again.sent[0]!.text).not.toContain("8763");
+    expect(step(again, run.id, 1).attempt).toBe(1);
+    expect(again.store.bots.provisions.team(team.id)?.localAccess).toBe(team.localAccess);
+    expect(broker.held(worker).map(hold => hold.requestId)).toEqual(["different-turn"]);
+    expect(broker.audit({ sessionId: worker }).map(entry => entry.rule)).toEqual(["person:deny"]);
+    expect((await cards.list()).cards).toHaveLength(0);
   });
 
   it("a held command: the card carries it verbatim; stale → 409; decided from Telegram → the journal says where; twice → one result", async () => {

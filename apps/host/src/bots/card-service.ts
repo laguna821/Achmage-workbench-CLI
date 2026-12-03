@@ -158,7 +158,6 @@ export class CardService {
       const made = runCards({
         run, work: works.get(run.workId)?.title ?? null, folder: works.get(run.workId)?.cwd ?? null, scrub,
         localAccess: team?.localAccess === true,
-        toolHasHold: step => this.options.runs.toolHasHold(step),
         canRetryHold: this.options.runs.hooks.canRetryHold,
         additionProblem: (grantId, sessionId, request) => {
           const result = this.options.grants?.additionFor(grantId, sessionId, request);
