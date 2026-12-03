@@ -460,14 +460,20 @@ export class GrantBroker {
    * line into `commands.allow` (plus its fetch hosts when the network rule needs them), `host` / `host:port` into
    * `network.fetch`, `mcp:<server>/<tool>` into `tools` — and each addition is kept only if the request is then allowed
    * by the rules (so nothing on the deny list, no outside effect, nothing not plain, no `other`, no limit overflow can
-   * be added: those are returned in `notAdded` with why). "deny": nothing changes. Always: the hold is cleared and one
-   * record row keeps the person's choice. Requests past the 50 kept in a hold are not answered (counted only).
+   * be added: those are returned in `notAdded` with why). A failed local addition leaves the hold available for a retry.
+   * A stored outside effect cannot be approved here. Requests past the 50 kept in a hold are counted only.
    */
   answerHold(sessionId: string, requestId: string | null, choice: "once" | "add" | "deny"): { grant: ApprovalGrant | null; requests: PermissionRequest[]; added: PermissionRequest[]; notAdded: { request: PermissionRequest; why: string }[] } {
     if (choice !== "once" && choice !== "add" && choice !== "deny") throw new HttpError(400, "hold_choice", "이번만 허용 / 범위에 추가 / 거절 중 하나여야 합니다.");
     const hold = this.options.store.hold(sessionId, requestId);
     if (!hold) throw new HttpError(404, "hold_missing", "그 대기 요청이 없습니다.");
     const requests = hold.requests;
+    // An old hold can still contain an action that now goes through the external draft workflow.
+    // Discard the whole approval so none of its requests acquires a local grant or a one-time allowance.
+    if (choice !== "deny" && requests.some((request) => request.effect ?? effectOf(executionOf(request)))) {
+      this.clearHold(sessionId, requestId);
+      throw new HttpError(409, "hold_outward", OUTWARD_DRAFT_FIRST);
+    }
     const added: PermissionRequest[] = [];
     const notAdded: { request: PermissionRequest; why: string }[] = [];
     let grant = this.options.store.get(hold.grantId);
