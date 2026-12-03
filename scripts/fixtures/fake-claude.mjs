@@ -73,6 +73,11 @@ import { peerTurn } from "./fake-peers.mjs";
 import { creatorTurn } from "./fake-creator.mjs";
 import { teamTurn } from "./fake-team.mjs";
 import { casesTurn } from "./fake-cases.mjs";
+import { talkTurn } from "./fake-talk.mjs";
+import { askTurn } from "./fake-ask.mjs";
+import { tableTurn } from "./fake-table.mjs";
+/** A talk or the creator 해 보자 starts (fake-talk.mjs): their words name 명령 and 맥락, so the demos leave them alone. */
+const talkText = (text) => text.includes("[커피챗 · 대화 지침") || text.includes("입구: 커피챗에서") || /* 0.5.8 54a 원탁 (fake-table.mjs) */ text.includes("[원탁 · ");
 import { SAMPLE_COMMAND, SAMPLE_FILE, SAMPLE_FILE_TEXT, SAMPLE_OUTPUT, SAMPLE_PLAN, SAMPLE_REPLY, SAMPLE_THINKING } from "./sample-reply.mjs";
 
 const args = process.argv.slice(2);
@@ -295,6 +300,10 @@ async function runTurn(text) {
     }
     process.exit(1);
   }
+  // 이 일에 대해 묻기 (fake-ask.mjs, 0.5.8 54b): answered by its own rules from the record it received; no demo word in its
+  // instructions or material ("명령", "고쳐" …) starts anything.
+  const askAnswer = askTurn(text);
+  if (askAnswer !== null) text = "[ask]";
   if (text.trim() === "/compact" || text.includes("압축")) {
     await compact(text.trim() === "/compact" ? "manual" : "auto");
   }
@@ -326,8 +335,10 @@ async function runTurn(text) {
     const result = allowed ? await runCommand(input.command) : { code: 1, output: "The user declined this action." };
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output || "(끝남)", is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
   }
-  // A project team's request (fake-team.mjs) is played by its own rules, never by the "명령" demo.
-  if (text.includes("명령") && !text.includes("[프로젝트 팀 단계")) {
+  // A project team's request (fake-team.mjs), a creator called back (fake-creator.mjs, 0.5.8: its material carries the
+  // approved plan, whose grant lines say "명령") and a talk (fake-talk.mjs: its instructions name 명령) are played by their
+  // own rules, never by the "명령" demo.
+  if (text.includes("명령") && !text.includes("[프로젝트 팀 단계") && !text.includes("[다시 불려 옴 · 입구:") && !talkText(text)) {
     const toolId = `toolu_${randomUUID().slice(0, 8)}`;
     const input = { command: "ls -la", description: "폴더 내용 확인" };
     send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
@@ -557,8 +568,24 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
     return result;
   }, appendSystemPrompt) : null;
+  // 원탁 (fake-table.mjs, 0.5.8 54a): a seat says what it received, by rules.
+  const tableAnswer = remoteAnswer === null && peerAnswer === null ? await tableTurn(text) : null;
+  // 커피챗 (fake-talk.mjs, 0.5.8 52a): a talk says what it received and runs workbench-bot talk …; 해 보자's creator writes a plan.
+  const talkAnswer = remoteAnswer === null && peerAnswer === null ? await talkTurn(text, async (line) => {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: line, description: "커피챗 도구" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(line) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    return result;
+  }) : null;
   // The bot creator (fake-creator.mjs, 0.5.7 B1): reads the material, writes the plan with workbench-bot propose.
-  const creatorAnswer = remoteAnswer === null && peerAnswer === null ? await creatorTurn(text, async (line) => {
+  const creatorAnswer = remoteAnswer === null && peerAnswer === null && talkAnswer === null ? await creatorTurn(text, async (line) => {
     const toolId = `toolu_${randomUUID().slice(0, 8)}`;
     const input = { command: line, description: "작전지도 쓰기" };
     send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
@@ -572,7 +599,7 @@ async function runTurn(text) {
     return result;
   }, appendSystemPrompt) : null;
   // A project team member (fake-team.mjs, 0.5.7 B5): a step's request, played with workbench-team through Bash.
-  const teamAnswer = remoteAnswer === null && peerAnswer === null && creatorAnswer === null ? await teamTurn(text, async (line) => {
+  const teamAnswer = remoteAnswer === null && peerAnswer === null && talkAnswer === null && creatorAnswer === null ? await teamTurn(text, async (line) => {
     const toolId = `toolu_${randomUUID().slice(0, 8)}`;
     const input = { command: line, description: "프로젝트 팀 단계" };
     send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
@@ -586,7 +613,7 @@ async function runTurn(text) {
     return result;
   }, process.cwd()) : null;
   // An expert (fake-cases.mjs, 0.5.7 D1): workbench-bot case file / remember through Bash, decided as any Bash line.
-  const casesAnswer = remoteAnswer === null && peerAnswer === null && creatorAnswer === null && teamAnswer === null ? await casesTurn(text, async (line) => {
+  const casesAnswer = remoteAnswer === null && peerAnswer === null && talkAnswer === null && creatorAnswer === null && teamAnswer === null ? await casesTurn(text, async (line) => {
     const toolId = `toolu_${randomUUID().slice(0, 8)}`;
     const input = { command: line, description: "전문가 도구" };
     send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
@@ -620,17 +647,23 @@ async function runTurn(text) {
     }
     if (notes.length) chunks.push({ text: `받은 노트 사본: ${notes.join(" | ")}\n\n`, wait: 30 });
     if (guardNote) chunks.push({ text: guardNote, wait: 30 });
-    if (text.includes("맥락")) chunks.push({ text: `맥락 카드:\n${appendSystemPrompt ?? "(없음)"}\n\n`, wait: 30 });
+    if (text.includes("맥락") && !talkText(text)) chunks.push({ text: `맥락 카드:\n${appendSystemPrompt ?? "(없음)"}\n\n`, wait: 30 });
     if (text.includes("받은 글 보여줘")) chunks.push({ text: `받은 글:\n${text}\n\n`, wait: 30 });
     // 0.5.4 (Slack smoke): a table too wide for a messenger's monospace block.
     if (text.includes("넓은 표")) chunks.push({ text: `| 이름 | 설명 |\n|---|---|\n| 가 | ${"아주 긴 설명 ".repeat(8).trim()} |\n\n`, wait: 30 });
     if (skill) chunks.push({ text: `스킬 /정리를 실행했습니다: ${skill[1] ?? ""}\n\n`, wait: 30 });
     if (seen) chunks.push({ text: `요청을 받았습니다 (${seen[1]}).\n\n`, wait: 30 });
     const linked = linkReply(text, "Claude");
-    if (remoteAnswer !== null) {
+    if (askAnswer !== null) {
+      chunks.push({ text: askAnswer, wait: 30 });
+    } else if (remoteAnswer !== null) {
       chunks.push({ text: remoteAnswer, wait: 30 });
     } else if (peerAnswer !== null) {
       chunks.push({ text: peerAnswer, wait: 30 });
+    } else if (tableAnswer !== null) {
+      chunks.push({ text: tableAnswer, wait: 30 });
+    } else if (talkAnswer !== null) {
+      chunks.push({ text: talkAnswer, wait: 30 });
     } else if (creatorAnswer !== null) {
       chunks.push({ text: creatorAnswer, wait: 30 });
     } else if (teamAnswer !== null) {

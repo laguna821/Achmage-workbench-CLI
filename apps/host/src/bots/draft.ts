@@ -1,5 +1,7 @@
 import { readExpertPart } from "./expert-draft.ts";
 import { breakFrames, INVISIBLE, LINE_BREAKERS } from "./text-guard.ts";
+import { readPlanShape, readStepShape, checkStepTools } from "./plan-shape-read.ts";
+import { readCriteriaOpen, readResultForm, readSkillWhy } from "./result-plan.ts";
 import { OUTSIDE_EFFECTS, type EvidenceRef, type GrantDraft, type OutsideEffect, type ProposalDraft, type ProposalQuestion, type ProposalRole, type ProposalStep, type Provider, type Understanding } from "@workbench/contracts";
 
 // What a creator hands in with `workbench-bot propose` (0.5.7 B1) is material from an engine: every field is checked
@@ -25,9 +27,13 @@ export const DRAFT_LIMITS = {
 
 const PROVIDERS: Provider[] = ["claude", "codex", "gemini"];
 const PROVIDER_WORDS = "claude, codex, gemini 중 하나여야 합니다.";
-const TOP_KEYS = new Set(["kind", "targetWorkId", "title", "why", "understanding", "goal", "doneCriteria", "properties", "roles", "steps", "grant", "openQuestions", "expert"]);
-const ROLE_KEYS = new Set(["name", "profileId", "expertId", "provider", "duty", "reads", "skills", "leaves", "when", "humanDecides", "linksTo"]);
-const STEP_KEYS = new Set(["seq", "role", "kind", "instruction", "handsOver"]);
+const TOP_KEYS = new Set(["kind", "targetWorkId", "title", "why", "understanding", "goal", "doneCriteria", "properties", "roles", "steps", "grant", "openQuestions", "expert",
+  // 0.5.8 51d (plan-shape.ts): all optional.
+  "goalAsResult", "use", "today", "removed", "way",
+  // 0.5.8 53c (result-plan.ts): optional.
+  "criteriaOpen"]);
+const ROLE_KEYS = new Set(["name", "profileId", "expertId", "provider", "duty", "reads", "skills", "leaves", "when", "humanDecides", "linksTo", /* 0.5.8 53c */ "skillWhy"]);
+const STEP_KEYS = new Set(["seq", "role", "kind", "instruction", "handsOver", "nature", "why", "tool", /* 0.5.8 53c */ "resultForm", /* 0.5.8 54a */ "stance"]);
 const QUESTION_KEYS = new Set(["id", "text", "recommended", "choices", "answer"]);
 const UNDERSTANDING_KEYS = new Set(["text", "basis", "evidence"]);
 const GRANT_KEYS = new Set(["files", "commands", "network", "tools", "effects", "engines", "budget"]);
@@ -45,7 +51,7 @@ export type DraftContext = {
    * (C4) How the creator was started: `expert` (entrance A) makes `new_expert` only; `repeat` (entrance C) may also make
    * `new_expert` with `expert.expertId` (a mission more for an existing expert). Absent: as before (team kinds only).
    */
-  entrance?: "team" | "repeat" | "expert" | null;
+  entrance?: import("@workbench/contracts").ProposalEntrance | null;
 };
 
 export type DraftResult = { ok: true; draft: ProposalDraft } | { ok: false; errors: string[] };
@@ -143,6 +149,12 @@ export function readDraft(input: unknown, context: DraftContext): DraftResult {
     }
   }
 
+  // 0.5.8 51d: the plan's new shape (optional; a 0.5.7 draft has none of it). A no-team answer has no roles or steps.
+  const shape = readPlanShape(input, { text, list, fail, isObject, unknownKeys });
+  const noTeam = Boolean(shape.way && (shape.way.rung === "remove" || shape.way.rung === "tool"));
+  if (noTeam && !forExpert && Array.isArray(input.roles) && input.roles.length) fail("roles", "팀 없이 끝나는 답(없애기 · 도구 하나)에는 역할을 쓰지 않습니다(비워 두세요).");
+  if (noTeam && !forExpert && Array.isArray(input.steps) && input.steps.length) fail("steps", "팀 없이 끝나는 답(없애기 · 도구 하나)에는 단계를 쓰지 않습니다(비워 두세요).");
+
   const roles: ProposalRole[] = [];
   const roleNames = new Set<string>();
   if (forExpert && Array.isArray(input.roles) && input.roles.length) fail("roles", "전문가 계획에는 역할을 쓰지 않습니다(비워 두세요). 맡는 일과 임무는 expert 칸에 씁니다.");
@@ -169,12 +181,13 @@ export function readDraft(input: unknown, context: DraftContext): DraftResult {
       if (name === null || !SKILL_NAME.test(name)) { fail(`${path}.skills[${at}]`, "스킬 이름(영문·숫자·.-_:, 64자까지)이어야 합니다."); return null; }
       return name;
     }).filter((skill): skill is string => skill !== null);
+    const skillWhy = readSkillWhy(entry, path, { text, fail, isObject });
     if (name && duty !== undefined && leaves !== undefined && PROVIDERS.includes(provider as Provider)) {
       roleNames.add(name);
       roles.push({
         name, ...(profileId ? { profileId } : {}), ...(expertId ? { expertId } : {}), provider: provider as Provider,
         duty, reads: reads ?? "", skills: [...new Set(skills)].map((skill) => ({ name: skill, state: "missing" as const, note: null })),
-        leaves, when: when ?? "", humanDecides: humanDecides ?? "", linksTo: linksTo ?? "",
+        leaves, when: when ?? "", humanDecides: humanDecides ?? "", linksTo: linksTo ?? "", ...skillWhy,
       });
     }
   });
@@ -199,8 +212,16 @@ export function readDraft(input: unknown, context: DraftContext): DraftResult {
       const work = [...steps].reverse().find((earlier) => earlier.kind === "work");
       if (work && work.role === role) fail(`${path}.role`, `${kind === "review" ? "검토" : "확인"} 단계는 그 일을 한 역할과 다른 역할이 맡아야 합니다: ${Number.isInteger(seq) ? `${seq}번` : "이"} 단계의 역할 「${role}」이 ${work.seq}번 작업 단계를 했습니다.`);
     }
+    // 0.5.8 54a (C3): a review / verify step may sit as 반대 심문 (optional; a work step may not).
+    let stance: { stance?: "cross_examine" } = {};
+    if (entry.stance !== undefined && entry.stance !== null && entry.stance !== "plain") {
+      if (entry.stance !== "cross_examine") fail(`${path}.stance`, "\"cross_examine\"(반대 심문)만 적습니다.");
+      else if (kind !== "review" && kind !== "verify") fail(`${path}.stance`, "반대 심문은 검토(review) · 확인(verify) 단계에만 붙입니다.");
+      else stance = { stance: "cross_examine" };
+    }
+    const stepShape = { ...readStepShape(entry, path, { text, fail, isObject }), ...readResultForm(entry, path, { text, fail, isObject }), ...stance };
     if (Number.isInteger(seq)) lastSeq = Math.max(lastSeq, seq as number);
-    if (Number.isInteger(seq) && role !== undefined && roleNames.has(role) && (kind === "work" || kind === "review" || kind === "verify") && instruction !== undefined) steps.push({ seq: seq as number, role, kind, instruction, handsOver });
+    if (Number.isInteger(seq) && role !== undefined && roleNames.has(role) && (kind === "work" || kind === "review" || kind === "verify") && instruction !== undefined) steps.push({ seq: seq as number, role, kind, instruction, handsOver, ...stepShape });
   });
 
   const openQuestions: ProposalQuestion[] = [];
@@ -225,6 +246,8 @@ export function readDraft(input: unknown, context: DraftContext): DraftResult {
   if (open > DRAFT_LIMITS.openAtOnce) fail("openQuestions", `답을 기다리는 질문은 한 번에 ${DRAFT_LIMITS.openAtOnce}개까지입니다(지금 ${open}개). 실행을 바꾸는 것만 물어 주세요.`);
 
   let grant = grantOf(input.grant, roles, steps, fail, context.scrub);
+  // 0.5.8 51d: a rule step's command must be one the grant lets run without asking.
+  if (grant) checkStepTools(steps, grant, input.steps, fail);
 
   // (C4) The expert part: required for new_expert, refused elsewhere. Entrance C may only add missions to an expert.
   let expert: ProposalDraft["expert"];
@@ -234,8 +257,10 @@ export function readDraft(input: unknown, context: DraftContext): DraftResult {
     if (expert && grant && input.grant === undefined && expert.provider) grant = { ...grant, engines: [expert.provider] };
   } else if (input.expert !== undefined) fail("expert", "expert 칸은 전문가 계획(kind: new_expert)에서만 씁니다.");
 
+  // 0.5.8 53c (C2): what to open to know each criterion (optional).
+  const criteriaOpen = readCriteriaOpen(input, doneCriteria.length, { text, fail, isObject, list });
   if (errors.length) return { ok: false, errors };
-  return { ok: true, draft: { kind, targetWorkId, title: title!, why, understanding, goal: goal!, doneCriteria, properties, roles, steps, grant: grant!, openQuestions, ...(expert ? { expert } : {}) } };
+  return { ok: true, draft: { kind, targetWorkId, title: title!, why, understanding, goal: goal!, doneCriteria, properties, roles, steps, grant: grant!, openQuestions, ...(expert ? { expert } : {}), ...shape, ...criteriaOpen } };
 }
 
 function evidenceOf(value: unknown, path: string, fail: (path: string, message: string) => void): EvidenceRef | null {

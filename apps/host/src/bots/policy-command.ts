@@ -333,7 +333,7 @@ const QUOTED_EXTRA = new Set(["(", ")", "?", "&", "#"]);
  * The shell's own expansions (braces, globs, `~name`, variables, substitutions, history) therefore never reach a line a
  * grant allows: such a line is held (or asked) like an unknown option. The fixed deny list still reads every line.
  */
-export function plainLine(line: string): boolean {
+export function plainLine(line: string, quotes: QuoteRule = "plain"): boolean {
   const characters = [...line.trim()];
   if (!characters.length) return false;
   let atWordStart = true;
@@ -354,9 +354,8 @@ export function plainLine(line: string): boolean {
       if (!atWordStart) return false;
       const close = characters.indexOf(character, index + 1);
       if (close < 0) return false;
-      // Inside a whole-word quote also `( ) ? & #` (file names like "자료(1).zip", addresses with a query): literal in
-      // sh, bash and zsh between quotes. Never `$`, backtick, `\`, `!` or a quote character.
-      for (const inner of characters.slice(index + 1, close)) if (inner !== " " && !PLAIN_CHARACTER.test(inner) && !QUOTED_EXTRA.has(inner)) return false;
+      // What a whole-word quote may hold: `quotedTextOk` (the plain rule, the tool line's literal rule, or Windows').
+      if (!quotedTextOk(characters.slice(index + 1, close).join(""), character as "'" | '"', quotes)) return false;
       const after = characters[close + 1];
       if (after !== undefined && after !== " " && after !== "\t" && after !== ";" && after !== "|" && after !== "&") return false;
       index = close;
@@ -377,4 +376,104 @@ export function plainLine(line: string): boolean {
     separatorLast = false;
   }
   return !separatorLast;
+}
+
+/**
+ * Characters never allowed in a tool line's quote (the literal rule), on every platform:
+ *   - Unicode "other" (control, format — the bidirectional marks and embeddings among them —, surrogate, private use,
+ *     unassigned) and the line and paragraph separators;
+ *   - (fix round, finding 1) the typographic and full-width quotes U+2018–U+201F, U+FF02, U+FF07, which END a string in
+ *     PowerShell, and the backtick's look-alikes U+FF40, U+02CB, U+2035 (PowerShell's escape is the backtick);
+ *   - (fix round, the review's note) characters that pass as letters or marks but draw nothing: the Hangul fillers U+3164,
+ *     U+115F, U+1160, U+FFA0 and the variation selectors U+FE00–U+FE0F, U+E0100–U+E01EF.
+ */
+const NEVER_QUOTED = /[\p{C}\p{Zl}\p{Zp}\u2018-\u201F\uFF02\uFF07\uFF40\u02CB\u2035\u3164\u115F\u1160\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+/** What sh, bash and zsh do NOT take literally inside double quotes (besides the quote itself): `$`, backtick, `\`, and
+ * `!` (history in an interactive bash / zsh). */
+const DOUBLE_QUOTE_ACTIVE = new Set(["\"", "$", "`", "\\", "!"]);
+
+/**
+ * (0.5.8 51g) Whether a character is literal in sh, bash and zsh inside a whole-word quote of this kind: in '…'
+ * everything but `'`; in "…" everything but `"`, `$`, backtick, `\` and `!`; never a newline, NUL, control, format or
+ * bidirectional character (NEVER_QUOTED). Used by `plainLine(line, "literal")`, which policy-decide.ts asks for ONLY on
+ * a line that is the gateway's own report tool (`workbench-bot` / `workbench-team` as the line's first word, one
+ * command, nothing else): its quoted words are free text for the gateway.
+ */
+export function literalInQuote(character: string, quote: "'" | '"'): boolean {
+  if (NEVER_QUOTED.test(character)) return false;
+  // (fix round, finding 2) `\` is an escape inside '…' in fish: never in either quote.
+  if (character === "\\") return false;
+  return quote === "'" ? character !== "'" : !DOUBLE_QUOTE_ACTIVE.has(character);
+}
+
+/**
+ * How a whole-word quote is read:
+ *   - "plain" — the review's ruling (0.5.7, unchanged on POSIX): plain characters, spaces and `( ) ? & #`;
+ *   - "literal" — the gateway's own tool line on POSIX (`literalInQuote`);
+ *   - "windows" — every line on Windows (fix round, finding 1): plain characters and spaces only, never the never set. cmd.exe has no '…'
+ *     quoting and splits at `&`, `|`, `<`, `>`, `^`; PowerShell reads quotes the POSIX shells do not — so a quote there
+ *     protects nothing, and only what is harmless unquoted may stand in it (this also closes 0.5.7's `cat '가 & calc'`).
+ */
+export type QuoteRule = "plain" | "literal" | "windows";
+
+/** The quote rule of a line on a platform: Windows has no literal mode (fix round, finding 1b / 1c). */
+export const quoteRule = (toolLine: boolean, platform: NodeJS.Platform = process.platform): QuoteRule =>
+  platform === "win32" ? "windows" : toolLine ? "literal" : "plain";
+
+/** Whether the text between a whole-word quote's two quote characters may stand there under a rule (ONE function: the
+ * grant path's `plainLine` and the ungoverned auto-allow readers `isPlainBotCommand` / `isPlainTeamCommand` call it). */
+export function quotedTextOk(inner: string, quote: "'" | '"', rule: QuoteRule): boolean {
+  for (const character of inner) {
+    if (rule === "literal") { if (!literalInQuote(character, quote)) return false; continue; }
+    // Windows: the never set too (on every platform none of it stands in a tool line's quote; fillers are letters).
+    if (rule === "windows" && NEVER_QUOTED.test(character)) return false;
+    if (character === " " || PLAIN_CHARACTER.test(character)) continue;
+    if (rule === "plain" && QUOTED_EXTRA.has(character)) continue;
+    return false;
+  }
+  return true;
+}
+
+/** A word outside quotes, as the auto-allow readers take it: plain characters only (no `~`), not starting with `=`. */
+export function plainWordOk(word: string): boolean {
+  return Boolean(word) && !word.startsWith("=") && [...word].every((character) => PLAIN_CHARACTER.test(character));
+}
+
+/**
+ * The ungoverned auto-allow reading of a Workbench tool line (`isPlainBotCommand`, `isPlainTeamCommand`), with the
+ * grant path's character rule: the words of the line (or of its `sh|bash|zsh -c|-lc '<script>'` wrapper's script),
+ * each a plain word or a whole-word quote whose text passes `quotedTextOk` under `quoteRule(true, platform)`; null when
+ * the line is not made of such words. (fix round, finding 3: the old token took any character but the quote in '…'.)
+ */
+export function toolLineWords(line: string, platform: NodeJS.Platform = process.platform): string[] | null {
+  const rule = quoteRule(true, platform);
+  let text = line.trim();
+  const wrapped = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1$/s.exec(text);
+  if (wrapped) {
+    const quote = wrapped[1] as "'" | '"';
+    if (wrapped[2]!.includes(quote) || !quotedTextOk(wrapped[2]!, quote, rule)) return null;
+    text = wrapped[2]!.trim();
+  }
+  const words: string[] = [];
+  for (let at = 0; at < text.length;) {
+    while (text[at] === " " || text[at] === "\t") at += 1;
+    if (at >= text.length) break;
+    const quote = text[at];
+    if (quote === "'" || quote === '"') {
+      const close = text.indexOf(quote, at + 1);
+      if (close < 0 || !quotedTextOk(text.slice(at + 1, close), quote, rule)) return null;
+      const after = text[close + 1];
+      if (after !== undefined && after !== " " && after !== "\t") return null;
+      words.push(text.slice(at + 1, close));
+      at = close + 1;
+      continue;
+    }
+    let end = at;
+    while (end < text.length && text[end] !== " " && text[end] !== "\t") end += 1;
+    const word = text.slice(at, end);
+    if (!plainWordOk(word)) return null;
+    words.push(word);
+    at = end;
+  }
+  return words;
 }

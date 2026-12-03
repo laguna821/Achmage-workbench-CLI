@@ -67,7 +67,8 @@ export function expertCommands(cases: CaseService, creatorStatus: BotCommand | u
       }),
     },
     remember: {
-      usage: "workbench-bot remember --text …", input: false, kinds: ["expert"], notHere: EXPERT_ONLY,
+      // (0.5.8 54a) also a 원탁 seat (`table`): a memory candidate the person decides on, the talk rule.
+      usage: "workbench-bot remember --text …", input: false, kinds: ["expert", "table"], notHere: EXPERT_ONLY,
       run: ({ sessionId, args }) => answer(() => {
         const flags = readFlags(args, { text: "one", source: "many" });
         return cases.remember(sessionId, flags.one.text ?? "", flags.many.source ?? []);

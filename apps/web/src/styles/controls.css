@@ -749,3 +749,129 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
   :is(.nav-dialog, dialog.feature-dialog, dialog.new-document-dialog) { width: calc(100vw - 16px); }
   :is(.nav-dialog-foot, dialog.new-document-dialog footer) .button { min-height: 44px; }
 }
+
+/* ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   13. HIG 마감 (unit G): the family worn under <html data-finish="hig"> — capsules, tinted selection, lens thumbs, an
+   iOS-like switch, a lit rim; the same eight states. Inert under 클래식. Tokens in tokens.css (HIG 마감 section). ══ */
+
+/* ── 4. The list column: rows are capsules; the current row a tint (no bar, no box) ──────────────────────────────── */
+:root[data-finish="hig"] :is(.side-row, .outline-row, .hk-sidebar__item) {
+  --c-mark: none;
+  border-radius: var(--fin-r-row);
+  transition: background-color var(--fin-dur) var(--fin-ease), color var(--fin-dur) var(--fin-ease);
+}
+:root[data-finish="hig"] :is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
+  box-shadow: none;
+}
+:root[data-finish="hig"] .sidebar .side-row.current .side-row-icon,
+:root[data-finish="hig"] .side-row:is(.current, .selected) .side-row-icon { color: var(--color-teal-ink); }
+
+/* ── 5. The tab strip: the current tab keeps its sheet; its rule becomes a short rounded mark inside the tab ──────── */
+:root[data-finish="hig"] .group-tabs .group-tab { border-radius: var(--fin-r-row) var(--fin-r-row) 0 0; }
+:root[data-finish="hig"] .group-tab.active { box-shadow: none; }
+:root[data-finish="hig"] :is(.button, .ghost-button, .text-button, .hk-btn, .icon-button, .hig-icon-button, .hk-bar-btn, .select-button, .plain-select, .ui-select, .ui-stat-button, .pn-prop-button, .attention-button, .composer-tools > summary) {
+  border-radius: var(--fin-r-key);
+  transition: background-color var(--fin-dur) var(--fin-ease), border-color var(--fin-dur) var(--fin-ease), color var(--fin-dur) var(--fin-ease), box-shadow var(--fin-dur) var(--fin-ease);
+}
+/* Toolbar-level controls are capsules: the top bar, pane heads, the document head's tools, the composer's bar. */
+:root[data-finish="hig"] :is(.topbar, .pane-head-tools, .doc-header, .note-head-tools, .hig-composer .composer-bar) :is(.button, .ghost-button, .icon-button, .hig-icon-button, .select-button, .plain-select, .ui-select, .attention-button, .composer-tools > summary) {
+  border-radius: var(--fin-r-cap);
+}
+:root[data-finish="hig"] .attention-button { border-radius: var(--fin-r-cap); }
+/* Chips: capsules, quiet edges. */
+:root[data-finish="hig"] :is(.filter-chip, .work-chip, .attach-chip, button.note-prop, .note-props .workspace-trigger) { border-radius: var(--fin-r-cap); --c-edge: var(--fin-key-edge); }
+
+/* ── 7. Segmented controls: a tray with a floating thumb (the kit's .hk-seg slides it; .segmented cross-fades) ────── */
+:root[data-finish="hig"] :is(.hk-seg, .segmented) {
+  background-color: var(--fin-tray);
+  border-radius: 9px;
+  box-shadow: none;
+}
+:root[data-finish="hig"] :is(.hk-seg > button, .hk-seg__item, .segmented button) { border-radius: var(--fin-r-cell); }
+:root[data-finish="hig"] :is(.hk-seg__indicator, .hk-seg:not([data-hk]) .hk-seg__item[aria-checked="true"], .segmented button.active, .segmented button[aria-checked="true"]) {
+  background-color: var(--fin-thumb);
+  border-radius: var(--fin-r-cell) !important;
+  box-shadow: var(--fin-thumb-shadow);
+}
+:root[data-finish="hig"] .home-mode-nav .home-mode-bar .hk-seg__indicator { background-color: var(--fin-thumb); }
+:root[data-finish="hig"] :is(.doc-card, button.ui-card, .ui-card, .session-card) { border-radius: var(--fin-r-menu); }
+:root[data-finish="hig"] .hig-composer .composer-bar .icon-button.primary { border-radius: var(--fin-r-cap); }
+/* Menu items: concentric (menu 12 − its 4 px padding = 8), the highlight a tint of the skin. */
+:root[data-finish="hig"] :is(.ui-menu-item, .context-menu-item, .menu-item) {
+  --c-fill-hover: color-mix(in oklab, var(--fin-hue) 14%, transparent);
+  --c-fill-press: color-mix(in oklab, var(--fin-hue) 22%, transparent);
+  border-radius: var(--fin-r-row);
+}
+
+@media (width >= 60rem) {
+  /* The window: the luminous backdrop. */
+  :root[data-finish="hig"][data-finish="hig"] .app { background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed; }
+  :root[data-finish="hig"][data-finish="hig"] .app.with-rail { padding-left: calc(var(--rail-width) + 16px); }
+  /* The navigation: glass sheets — the same backdrop, fixed, under the tint; a lit rim; a soft shadow. */
+  :root[data-finish="hig"][data-finish="hig"] .nav-rail {
+    inset: 8px auto 8px 8px; border-radius: var(--fin-r-sheet);
+    background: linear-gradient(var(--fin-rail-tint), var(--fin-rail-tint)), var(--fin-wallpaper), var(--fin-wall);
+    background-attachment: fixed;
+    box-shadow: var(--fin-rim), var(--fin-glass-edge), var(--fin-glass-drop);
+  }
+  :root[data-finish="hig"][data-finish="hig"] .nav-rail .rail-foot { border-top-color: transparent; }
+  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar {
+    margin: 0 8px 8px 0; border-right: 0; border-radius: var(--fin-r-sheet); overflow: clip;
+    --chrome-bg: transparent;
+    background: linear-gradient(var(--fin-glass-tint), var(--fin-glass-tint)), var(--fin-wallpaper), var(--fin-wall);
+    background-attachment: fixed;
+    box-shadow: var(--fin-rim), var(--fin-glass-edge), var(--fin-glass-drop);
+  }
+  /* The work: one calm opaque sheet, lifted. */
+  :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { margin: 0 8px 8px 0; border: 0; border-radius: var(--fin-r-sheet); background: var(--bg); box-shadow: var(--fin-sheet-lift); overflow: clip; }
+  :root[data-finish="hig"][data-finish="hig"] .body:not(.with-sidebar) > :is(.panes, main) { margin-left: 0; }
+  /* The top bar is the backdrop: no ground, no line; its controls are glass capsules on it. */
+  :root[data-finish="hig"][data-finish="hig"] .topbar { background: transparent; box-shadow: none; }
+  :root[data-finish="hig"][data-finish="hig"] .topbar :is(.top-search, .topbar-right) { background: var(--fin-capsule); border-color: transparent; box-shadow: var(--fin-rim), var(--fin-glass-edge); }
+  :root[data-finish="hig"][data-finish="hig"] .topbar .topbar-right { padding: 2px 4px; border-radius: 999px; }
+  :root[data-finish="hig"][data-finish="hig"] .topbar .top-search:hover { background: var(--fin-capsule-hover); }
+  :root[data-finish="hig"][data-finish="hig"] .topbar-left :is(.icon-button, .hig-icon-button) { background: var(--fin-capsule); box-shadow: var(--fin-rim), var(--fin-glass-edge); }
+  :root[data-finish="hig"][data-finish="hig"] .usage-line { background: transparent; border-top-color: transparent; box-shadow: none; }
+}
+/* In the list column: rows on glass; the current row a brighter glass capsule with its rim. */
+:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
+  background-color: var(--fin-row-glass);
+  box-shadow: var(--fin-rim);
+}
+:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):hover:not(.current, .selected) { background-color: color-mix(in oklab, var(--fin-row-glass) 60%, transparent); }
+:root[data-finish="hig"][data-finish="hig"] .group-tabs .group-tab { border-color: transparent; border-radius: 999px; }
+:root[data-finish="hig"][data-finish="hig"] .group-tab.active { background-color: var(--fin-tray); box-shadow: var(--fin-thumb-shadow); color: var(--text); }
+:root[data-finish="hig"][data-finish="hig"] .group-tab [role="tab"]:focus-visible { border-radius: 999px; }
+
+/* Controls inside the sheet: rim-lit capsules; the one filled key a pill in the skin's own key colour. */
+:root[data-finish="hig"][data-finish="hig"] :is(.button, .hk-btn--bordered):not(.primary, .danger) {
+  border-radius: 999px;
+  --c-lift: inset 0 1px 0 oklch(100% 0 0 / 0.5), 0 0.5px 1px color-mix(in oklab, var(--color-ink) 12%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"] :is(.button.primary, .hk-btn--filled, .icon-button.primary) { border-radius: 999px; }
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg, .segmented) { border-radius: 999px; box-shadow: inset 0 0.5px 1px color-mix(in oklab, var(--color-ink) 10%, transparent); }
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg > button, .hk-seg__item, .segmented button, .hk-seg__indicator, .segmented button.active, .segmented button[aria-checked="true"]) { border-radius: 999px !important; }
+:root[data-finish="hig"][data-finish="hig"] .hig-composer .composer-bar .icon-button.primary:not(:disabled) { --c-fill: var(--key-primary); --c-ink: var(--on-key-primary); border-radius: 999px; }
+:root[data-finish="hig"][data-finish="hig"] .topbar :is(.top-search, .topbar-right),
+:root[data-finish="hig"][data-finish="hig"] .topbar-left :is(.icon-button, .hig-icon-button),
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg, .segmented),
+:root[data-finish="hig"][data-finish="hig"] :is(.button, .hk-btn--bordered):not(.primary, .danger) { box-shadow: var(--fin-ctl-rim); }
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] :is(.hk-seg, .segmented) { background-color: color-mix(in oklab, var(--fin-ink) 9%, var(--surface)); }
+/* Capsules on the backdrop and in the sheets: the same rim and sheen, smaller. */
+:root[data-finish="hig"][data-finish="hig"] :is(.topbar .top-search, .topbar .topbar-right, .topbar-left > :is(.icon-button, .hig-icon-button)) {
+  background: var(--fin-sheen), linear-gradient(var(--fin-capsule), var(--fin-capsule)); border-color: transparent; border-radius: 999px;
+  box-shadow: var(--fin-spec), 0 1px 3px color-mix(in oklab, var(--color-ink) 14%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg, .segmented, .button:not(.primary, .danger), .hk-btn--bordered) { background-image: var(--fin-sheen); }
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg, .segmented) { box-shadow: inset 0 1px 2px color-mix(in oklab, var(--color-ink) 12%, transparent), inset 0 -1px 0 var(--fin-lit-12); }
+/* Little lenses: the segmented thumb and the switch knob — a brighter rim and a soft shadow. */
+:root[data-finish="hig"][data-finish="hig"] :is(.hk-seg__indicator, .segmented button.active, .segmented button[aria-checked="true"]) {
+  box-shadow: inset 1px 1px 0 var(--fin-lit-13), inset -1px -1px 0 color-mix(in oklab, var(--color-ink) 8%, transparent), 0 1px 3px color-mix(in oklab, var(--color-ink) 18%, transparent), 0 4px 10px -4px color-mix(in oklab, var(--color-ink) 20%, transparent);
+}
+:root[data-finish="hig"] :is(.side-row, .outline-row):is(.current, .selected) .item-icon.item-line { color: var(--color-teal-ink); }
+/* The lone sidebar key at the far left: the same capsule as the right group (32 px, rim, sheen), in every state. */
+:root[data-finish="hig"][data-finish="hig"] .topbar-left > :is(.icon-button, .hig-icon-button) {
+  width: 36px; min-width: 36px; height: 32px; min-height: 32px; border-radius: 999px; color: var(--text);
+  background: var(--fin-sheen), linear-gradient(var(--fin-capsule), var(--fin-capsule)) !important;
+  box-shadow: var(--fin-spec), 0 1px 3px color-mix(in oklab, var(--color-ink) 14%, transparent) !important;
+}

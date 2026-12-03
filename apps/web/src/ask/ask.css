@@ -1,0 +1,44 @@
+/* 0.5.8 54b — 이 일에 대해 묻기 and 되살리기. The three kinds of sentence differ by a label AND a mark shape (solid bar /
+   dashed bar / hollow bracket), never by colour alone; a place not found carries its own words. */
+
+.ask-block { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3xs, 2px); margin-top: var(--space-xs); font: 400 var(--text-sm)/20px var(--font-ui); }
+.ask-earlier { color: var(--muted); font-size: var(--text-xs); }
+.ask-earlier summary { cursor: pointer; }
+.ask-earlier ul { margin: var(--space-3xs, 2px) 0 0; padding-left: var(--space-md); }
+.ask-muted { color: var(--muted); font-size: var(--text-xs); }
+
+.ask-head { display: flex; flex-direction: column; gap: var(--space-2xs, 4px); padding: var(--space-xs) 0; border-bottom: 1px solid var(--line); font: 400 var(--text-sm)/20px var(--font-ui); }
+.ask-head p { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.ask-chip { display: inline-block; padding: 0 var(--space-2xs, 4px); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--text-soft); font-size: var(--text-xs); }
+.ask-head-title { color: var(--text); font-weight: 600; }
+.ask-head-readonly { color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.ask-head-keys { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.ask-kept { color: var(--text-soft); }
+.ask-sub { margin: var(--space-xs) 0 0; color: var(--muted); font: 600 var(--text-xs)/16px var(--font-ui); display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: center; }
+.ask-legend { display: inline-flex; gap: var(--space-2xs, 4px); font-weight: 400; }
+.ask-answers { display: flex; flex-direction: column; gap: var(--space-xs); max-height: 46vh; overflow: auto; }
+.ask-answer { display: flex; flex-direction: column; gap: 3px; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-well); background: var(--bg); }
+.ask-question { color: var(--text-soft); }
+.ask-segment { display: flex; gap: var(--space-xs); align-items: baseline; padding-left: 8px; border-left: 3px solid transparent; }
+.ask-conclusion { font-weight: 600; color: var(--text); }
+.ask-segment[data-sentence="record"] { border-left: 3px solid var(--accent); }
+.ask-segment[data-sentence="inferred"] { border-left: 3px dashed var(--warning, var(--muted)); }
+.ask-segment[data-sentence="absent"] { border-left: 3px dotted var(--muted); color: var(--text-soft); }
+.ask-kind { flex: none; display: inline-block; padding: 0 5px; border-radius: var(--radius-pill); font: 500 var(--text-xs)/16px var(--font-ui); white-space: nowrap; }
+.ask-kind[data-kind="record"] { background: var(--accent-soft, transparent); color: var(--accent-text, var(--text)); border: 1px solid var(--accent-line, var(--accent)); }
+.ask-kind[data-kind="inferred"] { border: 1px dashed var(--warning, var(--line-strong)); color: var(--text-soft); }
+.ask-kind[data-kind="absent"] { border: 1px dotted var(--line-strong); color: var(--muted); }
+.ask-text { min-width: 0; }
+.ask-place { font-weight: 500; }
+.ask-not-found { color: var(--text-soft); text-decoration: line-through dotted; text-decoration-thickness: 1px; }
+.ask-not-found-mark { margin-left: 4px; padding: 0 4px; border: 1px solid var(--danger, var(--line-strong)); border-radius: var(--radius-pill); color: var(--danger, var(--muted)); font-size: var(--text-xs); text-decoration: none; display: inline-block; }
+.ask-preview { margin: 2px 0 0 11px; padding: var(--space-xs); border: 1px solid var(--line); border-radius: var(--radius-well); }
+.ask-preview-head { margin: 0 0 4px; color: var(--muted); font-size: var(--text-xs); }
+.ask-preview-text { margin: 0; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; font: 400 var(--text-xs)/18px var(--font-ui); color: var(--text-soft); max-height: 200px; overflow: auto; }
+
+.revive-note { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+.revive-note p { margin: 0; }
+.revive-note-head { color: var(--muted); font-size: var(--text-xs); }
+.revive-note-lines { margin: 2px 0; padding: 2px 0 2px var(--space-sm); border-left: 2px solid var(--line-strong); color: var(--text-soft); font-style: normal; }
+.revive-note .text-button { align-self: flex-start; }
+.revive-look { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }

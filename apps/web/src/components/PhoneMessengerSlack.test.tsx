@@ -58,13 +58,15 @@ describe("registering Slack (design §4.2)", () => {
     expect(yaml).toContain("messages_tab_read_only_enabled: false");
     expect(yaml).toContain("- message.im");
     expect(yaml).toContain('name: "Workbench · 노트북"');
-    const scopes = [...yaml.split("bot:\n")[1]!.split("settings:")[0]!.matchAll(/- ([a-z:]+)/g)].map((match) => match[1]);
-    expect(scopes).toEqual(["chat:write", "im:history", "files:read", "files:write", "users:read"]);
-    expect(yaml).not.toMatch(/groups:|channels:|message\.groups|message\.channels/);
+    const scopes = [...yaml.split("bot:\n")[1]!.split("settings:")[0]!.matchAll(/- ([a-z:.]+)/g)].map((match) => match[1]);
+    // 0.5.8 51c: 0.5.7's five, then the optional four (project channels, the pinned board), all from the start.
+    expect(scopes).toEqual(["chat:write", "im:history", "files:read", "files:write", "users:read", "groups:write", "groups:write.invites", "groups:history", "pins:write"]);
+    // Never a public channel's scope or event (only private channels the bot makes).
+    expect(yaml).not.toMatch(/channels:|message\.channels/);
     const json = JSON.parse(slackManifest("Workbench · 노트북", "json")) as { display_information: { name: string }; oauth_config: { scopes: { bot: string[] } }; settings: { socket_mode_enabled: boolean; event_subscriptions: { bot_events: string[] } }; features: { app_home: { messages_tab_read_only_enabled: boolean } } };
     expect(json.display_information.name).toBe("Workbench · 노트북");
     expect(json.oauth_config.scopes.bot).toEqual(scopes);
-    expect(json.settings).toMatchObject({ socket_mode_enabled: true, event_subscriptions: { bot_events: ["message.im"] } });
+    expect(json.settings).toMatchObject({ socket_mode_enabled: true, event_subscriptions: { bot_events: ["message.im", "message.groups", "app_home_opened"] } });
     expect(json.features.app_home.messages_tab_read_only_enabled).toBe(false);
     // Slack's limit for an app name is 35 characters.
     expect((JSON.parse(slackManifest("가".repeat(50), "json")) as { display_information: { name: string } }).display_information.name).toHaveLength(35);

@@ -109,8 +109,24 @@ export class RunStore {
     return row ? (JSON.parse(String(row.data)) as WorkflowStep) : null;
   }
 
+  /** 0.5.8 55a (B3): a step an approved amended plan adds (in the caller's transaction). */
+  insertStep(step: WorkflowStep) {
+    this.db.prepare(`INSERT INTO workflow_steps (id, run_id, seq, state, session_id, data) VALUES (?, ?, ?, ?, ?, ?)`).run(step.id, step.runId, step.seq, step.state, step.sessionId, JSON.stringify(step));
+  }
+
+  /** 0.5.8 55a (B3): a step an approved amended plan no longer has (never a finished one: amend-plan.ts keeps those). */
+  removeStep(id: string) {
+    this.db.prepare(`DELETE FROM workflow_steps WHERE id = ? AND state NOT IN ('verified', 'skipped')`).run(id);
+  }
+
+  /** 0.5.8 55a (B3): the run now runs this approved revision (its `revision_hash` column; the JSON is saveRun's). */
+  retarget(runId: string, revisionHash: string) {
+    this.db.prepare(`UPDATE workflow_runs SET revision_hash = ? WHERE id = ?`).run(revisionHash, runId);
+  }
+
   saveStep(step: WorkflowStep) {
-    this.db.prepare(`UPDATE workflow_steps SET state = ?, session_id = ?, data = ? WHERE id = ?`).run(step.state, step.sessionId, JSON.stringify(step), step.id);
+    // 0.5.8 55a: the seq column follows the record (an amended plan may move a step not yet started).
+    this.db.prepare(`UPDATE workflow_steps SET state = ?, session_id = ?, seq = ?, data = ? WHERE id = ?`).run(step.state, step.sessionId, step.seq, JSON.stringify(step), step.id);
   }
 
   /** Steps of a conversation in one of `states` (a member works one step at a time). */

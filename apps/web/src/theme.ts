@@ -22,6 +22,7 @@ const isSetOf = (mode: Theme, value: unknown): value is string => PALETTE_SETS[m
 const FIRST_PAINT_KEY = "workbench.firstPaintTheme";
 const FIRST_PAINT_PALETTE_KEY = "workbench.firstPaintPalette";
 const FIRST_PAINT_FONT_KEY = "workbench.firstPaintFont";
+const FIRST_PAINT_FINISH_KEY = "workbench.firstPaintFinish";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 export const isThemePref = (value: unknown): value is ThemePref => value === "system" || value === "light" || value === "dark";
@@ -54,6 +55,8 @@ export function applyFirstPaintTheme() {
   setRootTheme(theme);
   setRootPalette(readFirstPaintPalette(localStorage.getItem(FIRST_PAINT_PALETTE_KEY)));
   setRootUiFont(readUiFont(localStorage.getItem(FIRST_PAINT_FONT_KEY)));
+  const [finish, glass, paint] = (localStorage.getItem(FIRST_PAINT_FINISH_KEY) ?? "").split(" ");
+  setRootFinish(readFinish(finish), glass === "reduce", readFinishPaint(paint));
 }
 
 export function setRootTheme(theme: Theme) {
@@ -121,4 +124,22 @@ export function useSystemTheme(): Theme {
     return () => query.removeEventListener("change", onChange);
   }, []);
   return theme;
+}
+
+/**
+ * 마감 (설정 › 화면, unit G — the owner's decision 2026-12-03): 클래식 (today's look; the default, and every record of
+ * before) or HIG (<html data-finish="hig">: the luminous frame, glass navigation, Rune icons). 투명 효과 줄이기 puts
+ * <html data-finish-glass="off"> (HIG's glass opaque, its backdrop flat). The first paint's copy: "<finish> <reduce|on>".
+ */
+export type Finish = "classic" | "hig";
+export const readFinish = (value: unknown): Finish => (value === "hig" ? "hig" : "classic");
+/** 그리기 (under HIG): 자동 (the start-up check decides), 전체 효과, 가볍게 (no soft or inset shadows; the backdrop stays). */
+export type FinishPaint = "auto" | "full" | "light";
+export const readFinishPaint = (value: unknown): FinishPaint => (value === "full" || value === "light" ? value : "auto");
+export function setRootFinish(finish: Finish, reduceTransparency: boolean, paint: FinishPaint = "auto") {
+  const root = document.documentElement;
+  if (finish === "hig") root.dataset.finishPaint = paint; else delete root.dataset.finishPaint;
+  if (finish === "hig") root.dataset.finish = "hig"; else delete root.dataset.finish;
+  if (finish === "hig" && reduceTransparency) root.dataset.finishGlass = "off"; else delete root.dataset.finishGlass;
+  localStorage.setItem(FIRST_PAINT_FINISH_KEY, `${finish} ${reduceTransparency ? "reduce" : "on"} ${paint}`);
 }

@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ChannelKind } from "@workbench/contracts";
 import { redact } from "./redact.ts";
 import { cutAt, parseCommand } from "./shape.ts";
+import { HandsStore } from "./cardmsg-hands.ts";
+import { MobileStore } from "./cardmsg-store.ts";
 
 // The channel's own tables, in the gateway's database beside the existing ones. All of them are
 // new tables an older gateway never reads; nothing existing is rewritten.
@@ -67,9 +69,15 @@ function withoutPairingValue(payload: string): string {
 
 export class ChannelStore {
   private readonly db: DatabaseSync;
+  /** 0.5.8 51c: the messenger side of the person's cards (channels/cardmsg-store.ts; new tables). */
+  readonly mobile: MobileStore;
+  /** 0.5.8 53a: hand-over notices sent per paired chat (channels/cardmsg-hands.ts; a new table). */
+  readonly hands: HandsStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.mobile = new MobileStore(db);
+    this.hands = new HandsStore(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS channel_bindings (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, user_id TEXT NOT NULL,

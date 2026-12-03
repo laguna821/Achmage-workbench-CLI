@@ -1,3 +1,5 @@
+import { phoneBots } from "./devices/phone-bots.ts";
+import { pcSideDeviceCheck } from "./devices/phone-pc.ts";
 import { UpdatePolicy } from "./update-policy.ts";
 import { AppMemoryReader } from "./app-memory.ts";
 import { EnginePrefs } from "./engine-prefs.ts";
@@ -67,12 +69,19 @@ import { PeerDesk, PeerTool, peerScrub } from "./peer-read.ts";
 import { gatewayBots } from "./bots/gateway.ts";
 import { GrantBroker } from "./bots/grant-broker.ts";
 import { handleGrants, type GrantRig } from "./bots/grant-http.ts";
-import { homeDenyRoots, inside, type FixedDeny } from "./bots/policy-rules.ts";
+import { deniedPath, homeDenyRoots, inside, type FixedDeny } from "./bots/policy-rules.ts";
 import { MissionService } from "./bots/missions.ts";
 import { clampUsage, hubWaitKeys, usageFull, usageLine, usageUntil } from "./bots/limit-rules.ts";
 import { FolderWatcher } from "./bots/watch-service.ts";
 import { attachCases } from "./bots/case-wire.ts";
 import { attachOffers } from "./bots/offer-wire.ts";
+import { attachMobile } from "./channels/cardmsg-wire.ts";
+import { screenLinkWhen } from "./channels/service.ts";
+import { attachTalk } from "./bots/talk-wire.ts";
+import { attachSheets } from "./bots/sheet-wire.ts";
+import { attachAsk } from "./bots/ask-wire.ts";
+import { attachTable } from "./bots/table-wire.ts";
+import { AmendMessenger } from "./bots/amend-messenger.ts";
 import { ExpertMaker } from "./bots/expert-provision.ts";
 import { realTarget } from "./providers/gemini-map.ts";
 import { OfficeVault, vaultStatus } from "./office-vault.ts";
@@ -271,6 +280,10 @@ const grantBroker = new GrantBroker({
   readable: [attachmentsDir(dataDir)],
   // The MCP servers the gateway hands a conversation (only Gemini takes Workbench's tools as MCP servers; Claude and Codex
   // run them as commands): a server is Workbench's by this registration, never by its name (fourth look F3).
+  // 0.5.8 53b: an outside effect an engine under a grant tries itself is never run; its line points to the draft.
+  outward: (sessionId) => bots.outward.lineFor(sessionId),
+  // 53b (review F2): a member's conversation gets the draft rule whatever its grant (revoked, expired, none).
+  member: (sessionId) => Boolean(manager.view.sessions.get(sessionId)?.teamMember),
   gatewayServers: (sessionId) => {
     const session = manager.view.sessions.get(sessionId);
     return session?.provider === "gemini" ? [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)].map((server) => server.name) : [];
@@ -334,6 +347,17 @@ bots.provisions.hooks.createGrant = (draft, subject, workId, revisionHash) => {
 bots.provisions.hooks.revokeGrant = (grantId) => {
   if (grantBroker.get(grantId)?.state !== "revoked") grantBroker.revoke(grantId);
 };
+// 0.5.8 55a: an approved amended plan's grant is a new revision of the team's grant (in the same transaction as the run);
+// a member it adds is bound to the grant; Z6 reads an expert's role note and the installed build.
+bots.amend.set({
+  grants: {
+    get: (grantId) => grantBroker.get(grantId),
+    revise: (grantId, draft, hash) => { grantBroker.widen(grantId, draft, hash); },
+    bind: (sessionId, grantId) => { grantBroker.bindSession(sessionId, grantId); },
+  },
+  roleNote: (expertId) => { try { return experts.role(expertId).text; } catch { return null; } },
+  build: () => installedVersion(),
+});
 // A team's run and the broker (bots/run-service.ts ↔ bots/grant-broker.ts):
 //  - a request held outside the grant during a team step → that step waits for the person with ONE card (a hold of a
 //    conversation that is not a team step in flight stays the broker's: its line in the conversation, /api/grants/holds);
@@ -499,13 +523,103 @@ hub.onDelivered = (event) => {
 };
 // "휴대폰 메신저": in the window's gateway and in the background service alike (channels/gateway.ts).
 const channels = gatewayChannels(env, { dataDir, store, manager, bus, vault, projects, credentials, logins, vaultProblem: () => vaultStatus().state === "refused" ? vaultStatus().message : null });
+// 0.5.8 53b (review F1): a draft's attachments pass the chat's secret scan (the stored values) and never come from a place
+// the fixed deny list keeps engines out of (read or write).
+bots.outward.stored = () => channels?.log.stored() ?? [];
+bots.outward.denied = (real, project) => { const fixed = fixedDeny(); const hit = deniedPath(real, "read", fixed, project) ?? deniedPath(real, "write", fixed, project); return hit?.reason ?? null; };
 channelCore = channels?.core ?? null;
 // 0.5.7 D2 (bots/offer-wire.ts): a case → a proposal → ONE messenger message the owner approves with one press (a module
 // joined to the channel core beside the credential store's); lent experts in provisioning; lessons back at a run's end.
 const offerWire = attachOffers({ bots, store, manager, experts, projects, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), channel: channels ?? null });
+// 0.5.8 51a (bots/card-service.ts): the person's cards read the cases, the experts' memory candidates and the grants'
+// record; a held turn's every request comes from the broker. Each choice goes through the same call its 0.5.7 route uses.
+bots.cards.heldRequests = (holdId) => {
+  const at = holdId.indexOf("|");
+  const requestId = holdId.slice(at + 1) || null;
+  return grantBroker.held(holdId.slice(0, at)).find((hold) => (hold.requestId ?? null) === requestId)?.requests ?? null;
+};
+bots.cards.cases = {
+  open: () => caseWire.cases.open(),
+  expertName: (id) => store.experts.get(id)?.expert.name ?? null,
+  snooze: (caseId, until) => { caseWire.cases.snooze(caseId, until); },
+  dismiss: (caseId) => { caseWire.cases.close(caseId, "dismissed"); },
+  ...(bots.offers ? { propose: async (caseId: string) => { const made = await bots.offers!.propose(caseId, { into: "new" }, { kind: "person" }); return made.problem ?? "크리에이터가 작전지도를 씁니다."; } } : {}),
+};
+bots.cards.memory = {
+  waiting: () => store.experts.list().filter(({ expert }) => expert.state !== "retired").map(({ expert }) => ({ expertId: expert.id, name: expert.name, candidates: store.experts.candidates(expert.id) })),
+  takeAll: (expertId) => { experts.takeAll(expertId); },
+  drop: (expertId, candidateId) => { experts.drop(expertId, candidateId); },
+};
+bots.cards.rigPlaces = env.WORKBENCH_CARDS_RIG === "1";
+bots.cards.grants = {
+  list: () => grantBroker.list(),
+  revisions: (grantId) => grantBroker.revisionRows(grantId),
+  auditSince: (grantId, since) => grantBroker.auditSince(grantId, since),
+  additionFor: (grantId, sessionId, request) => grantBroker.additionFor(grantId, sessionId, request),
+  addFromRecord: (grantId, sessionId, request, place) => grantBroker.addFromRecord(grantId, sessionId, request, place),
+  withdrawLine: (grantId, field, entry, place) => grantBroker.withdrawLine(grantId, field, entry, place),
+};
+// 0.5.8 52a (bots/talk-wire.ts): 이야깃거리 and 커피챗 — topics an expert offers, invitations by the person's frequency, the
+// attention number for everything said first on a messenger (also the offers'), the talk's instructions and 줄거리, 내 말
+// 남기기, 해 보자, and 해 본 뒤 at a run's end; its messenger module is joined beside the proposals'.
+const talkWire = attachTalk({ bots, store, manager, experts, grants: grantBroker, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), dataDir, offers: offerWire.offers,
+  channel: channels && channelCore ? { keepsAll: true, addExtension: (extension) => channels.addExtension(extension), setPointer: (bindingId, sessionId) => { channelCore!.setPointer(bindingId, sessionId); } } : null,
+  vaultRoot: () => pkm.vault.root ?? null });
+// 0.5.8 54b (bots/ask-wire.ts): 이 일에 대해 묻기 — a read-only conversation about a run, a case or an expert, its record
+// given framed by rule, named places turned into links; and 되살리기 — old notes of the vault as topics by rule, read
+// only, through the talk's invitation rules. Its messenger module is added BEFORE the mobile one (it sees 「왜 …?」 first).
+const askWire = attachAsk({ bots, store, manager, experts, grants: grantBroker, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), dataDir,
+  talk: talkWire.talk, cases: caseWire.cases,
+  vault: { root: () => pkm.vault.root ?? null, hidden: (path, folder) => pkm.vault.isHidden(path) || (folder && pkm.vault.isHidden(`${path}/_.md`)) },
+  channel: channels && channelCore ? { addExtension: (extension) => channels.addExtension(extension), mobileStore: channels.mobile.store, level: (kind) => channels.commandLevel(kind) } : null });
+// 0.5.8 55c (bots/sheet-wire.ts): 넘겨주는 글 · 보여 줄 한 장 · 주간 돌아보기 — pages made by rule from the records (no
+// model), saved as documents of the project; the weekly page (off by default) under the attention number. Its messenger
+// module is added BEFORE the mobile one (it sees 「넘겨주는 글」 in a run's 줄기 first).
+const sheetWire = attachSheets({ bots, store, manager, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), dataDir, attention: talkWire.attention,
+  vaultRoot: () => pkm.vault.root ?? null, rig: env.WORKBENCH_SHEETS_RIG === "1",
+  channel: channels && channelCore ? { addExtension: (extension) => channels.addExtension(extension), mobileStore: channels.mobile.store, level: (kind) => channels.commandLevel(kind) } : null });
+// 0.5.8 55a (bots/amend-messenger.ts): 「남은 계획 고치기: …」 in a run's 줄기 — joined before the mobile module, as the ask unit's.
+if (channels && channelCore) channels.addExtension(new AmendMessenger({ amend: bots.amend, bots: store.bots, store: channels.mobile.store, runs: () => bots.runs.runs(null), level: (kind) => channels.commandLevel(kind), sessions: () => manager.view.sessions }));
+// 0.5.8 51c (channels/cardmsg.ts): the person's cards in Telegram and Slack — the same list, decided through the same
+// function with the messenger as the place; topics / threads / channels per project, the 지금 판, 멈춰 / 이어.
+const mobile = attachMobile({
+  channel: channels ?? null, cards: bots.cards, bus, runs: () => bots.runs.runs(null), works: () => manager.view.works, dataDir,
+  expertDesk: (expertId) => store.experts.get(expertId)?.expert.deskSessionId ?? null,
+  // An expert's desk, or a talk (52a 커피챗) with that expert: its answers come back in the expert's topic.
+  expertOfSession: (sessionId) => {
+    const id = manager.view.sessions.get(sessionId)?.expert?.expertId;
+    if (id && store.experts.get(id)?.expert.deskSessionId === sessionId) return id;
+    return talkWire.talk.talkOfSession(sessionId)?.expertId ?? null;
+  },
+  expertName: (expertId) => store.experts.get(expertId)?.expert.name ?? null,
+  // The stop word in an expert's topic stops that conversation's turn (security round, finding 1).
+  interrupt: async (sessionId) => { const session = manager.view.sessions.get(sessionId); if (!session || session.status === "idle" || session.status === "error") return false; await manager.interrupt(sessionId); return true; },
+  // Rule 14: what the system says first on a messenger is counted by 52a's attention number (waiting cards never are).
+  saidFirst: talkWire.attention,
+  log: channels?.log,
+  // One message per plan (STEP 2c): a plan the 0.5.7 offers module puts in the messenger (case-born, or 그대로 진행 at the
+  // PC) is that module's message; the card module sends every other plan as a card.
+  offered: (proposalId) => Boolean(bots.offers?.ownsPlan(proposalId)),
+  // 0.5.8 53a (M4): 「내가」, 「이렇게 고쳐서 넘겨」, 「다시: …」 go through the same run functions as the PC.
+  hands: bots.runs,
+  // 0.5.8 54c: 「화면에서 열기」 on each card when a paired phone's page address is known (`devices` is made below).
+  // Review F8: only when the person turned the line on (설정 › 메신저); otherwise no address leaves.
+  screenUrl: screenLinkWhen(() => Boolean(channels?.screenLink()), () => devices?.screenUrl() ?? null),
+});
+// 52a's invitations go to the expert's topic / thread (STEP 2b).
+if (mobile && talkWire.messenger) talkWire.messenger.place = (bindingId, expertId) => mobile.placeTarget(bindingId, { kind: "expert", expertId });
+const phoneRecords = phoneBots({ runs: () => bots.runs.runs(null), proposal: (id) => { const record = store.bots.record(id); return record ? { workId: record.workId ?? null } : null; }, grant: (id) => grantBroker.get(id), draft: (id) => store.outward.latest(id), shorten: (id) => store.amend.offer(id) });
+// 0.5.8 54a (bots/table-wire.ts): 원탁 — two or three experts in their own read-only conversations, the person chairs,
+// the gateway carries the words between the seats of one room and counts the turns between experts; its messenger
+// module puts a room in one Telegram topic / Slack thread.
+const tableWire = attachTable({ bots, store, manager, experts, grants: grantBroker, bus, scrub: peerScrub(credentials.scrubber, () => channelCore), talk: talkWire.talk,
+  channel: channels ? { addExtension: (extension) => channels.addExtension(extension), level: (kind) => channels.commandLevel(kind) } : null });
+const devicePcCheck = pcSideDeviceCheck({ manager, bots: () => phoneRecords, devices: () => devices?.registry });
 const servicePreviews = new ServicePreviews({ store, services: manager.services, localOrigin: () => applicationOrigin, remote: () => devices?.previewEndpointState() ?? { enabled: false, appOrigin: null } });
 const devices: DeviceService | undefined = env.WORKBENCH_CLI_INPUT ? undefined : new DeviceService({ dataDir, manager, bus, localOrigin: () => applicationOrigin, localToken: token, webDir,
-  voice, servicePreviews, push: () => push, eventIngress: (req, res) => hub.handleIngress(req, res) });
+  voice, servicePreviews, push: () => push, eventIngress: (req, res) => hub.handleIngress(req, res),
+  // 0.5.8 54c: the phone screen's teams, cards and hands — whose project a run, a proposal or a card is (gateway records).
+  bots: () => phoneRecords });
 const push: PushDevices | undefined = devices ? new PushDevices({ dataDir, registry: devices.registry, notifications: manager.notifications, hostId: manager.snapshot().hostId }) : undefined;
 const browserOutputs = new BrowserOutputs({ store, browser: manager.sharedBrowser, workspaces: manager.workspaces, documents: manager.documents, attachments: manager.attachments, hostId: env.WORKBENCH_HOST_ID ?? hostname(), session: id => manager.view.sessions.get(id) });
 const autostart = new HostAutostart(dataDir);
@@ -558,9 +672,11 @@ const server = createHttpServer(manager, bus, {
   calendar: new CalendarFeeds({ dataDir }),
   pkm: (req, res, url) => handlePkm(pkm, req, res, url),
   projects: (req, res, url) => handleProject(projects, req, res, url),
-  bots: bots.http,
-  grants: (req, res, url) => handleGrants(grantBroker, (grantId) => store.grants.sessionsOf(grantId), req, res, url, grantRig),
-  experts: (req, res, url) => handleExperts(experts, req, res, url, { missions, missionsRig: env.WORKBENCH_MISSIONS_RIG === "1" }),
+  // 0.5.8 54c (review F6): a device's request (marked by the device gateway) is admitted AGAIN here before every handler of
+  // these families (ask, talk and table routes included): the same route list and the device's own projects (devices/phone-pc.ts).
+  bots: async (req, res, url) => { devicePcCheck(req, url); return (await askWire.http(req, res, url)) || (await sheetWire.http(req, res, url)) || bots.http(req, res, url); },
+  grants: (req, res, url) => (devicePcCheck(req, url), handleGrants(grantBroker, (grantId) => store.grants.sessionsOf(grantId), req, res, url, grantRig)),
+  experts: async (req, res, url) => { devicePcCheck(req, url); return (await askWire.expertsHttp(req, res, url)) || (await talkWire.http(req, res, url)) || (await tableWire.http(req, res, url)) || handleExperts(experts, req, res, url, { missions, missionsRig: env.WORKBENCH_MISSIONS_RIG === "1" }); },
   entry: (req, res, url) => handleEntry({ view: () => manager.view, worksDir }, req, res, url),
   // The app's own web bookmarks: one small file beside the state database; a browser's are read only when asked.
   bookmarks: (req, res, url) => handleBookmarks({ store: bookmarks, places: thisPc(), tempDir: tmpdir(), icons: bookmarkIcons }, req, res, url),
@@ -621,6 +737,8 @@ listen(editors, env.WORKBENCH_EDITORS_PORT, editorsPortFile, (editorsPort) => {
       void bots.provisions.resumeAll().catch(() => undefined);
       // 0.5.7 B5: steps that were in flight are marked 결과 확인 필요 (never sent again); dated waits looked at; the journal catches up.
       void bots.runs.resumeAll().catch(() => undefined);
+      // 0.5.8 55a: an amended plan approved but not yet applied when the gateway stopped is applied now (one transition).
+      void bots.amend.resumeAll().catch(() => undefined);
       // 0.5.7 F1 / F3: mission wakes kept for later go when their time comes (once, also one that was being sent at the
       // stop); watched folders are watched.
       void missions.firePending().catch(() => undefined);
@@ -668,6 +786,7 @@ async function stop() {
   await hub.close();
   folderWatch.close();
   missions.close();
+  sheetWire.close();
   // Not waiting for the channel's start (engines, answers owed from before): close cancels it.
   await channels?.close();
   voice.close();
@@ -687,12 +806,18 @@ async function stop() {
   credentialTool.close();
   remoteTool.close();
   peerTool.close();
+  talkWire.close();
+  askWire.close();
+  tableWire.close();
   bots.tool.close();
   bots.provisions.close();
   bots.runs.close();
+  bots.cards.close();
+  bots.amend.close();
   bots.team.close();
   caseWire.close();
   offerWire.close();
+  mobile?.close();
   credentials.close();
   desktop.close();
   find.close();

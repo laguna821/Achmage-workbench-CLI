@@ -333,7 +333,14 @@ export class TelegramAdapter implements ChannelAdapter {
       if (secret) return [secret];
       // An edit of a message sent before is not a new request.
       if (!update.message) return [];
-      return [{ type: "message", eventId, chat: this.chat(chat), from: this.sender(from), text: String(message.text ?? message.caption ?? ""), files, at: Number(message.date ?? 0) * 1000 }];
+      // 0.5.8 51c: the private-chat topic (Bot API 9.3 `message_thread_id` with `is_topic_message`), the message it answers,
+      // and whether it was forwarded (a forwarded line is never the person's own decision).
+      const thread = message.is_topic_message === true && Number(message.message_thread_id) > 0 ? String(message.message_thread_id) : null;
+      const answered = Number((message.reply_to_message as Json | undefined)?.message_id);
+      const replyTo = answered > 0 && String(answered) !== thread ? String(answered) : null;
+      const forwarded = message.forward_origin !== undefined || message.forward_date !== undefined || message.forward_from !== undefined;
+      return [{ type: "message", eventId, chat: this.chat(chat), from: this.sender(from), text: String(message.text ?? message.caption ?? ""), files, at: Number(message.date ?? 0) * 1000,
+        ...(thread ? { thread } : {}), ...(replyTo ? { replyTo } : {}), ...(forwarded ? { forwarded: true } : {}) }];
     }
     const press = update.callback_query as Json | undefined;
     if (press) {
@@ -438,6 +445,8 @@ export class TelegramAdapter implements ChannelAdapter {
             chat_id: chatId, text: formatted ? part.text : plain(part), link_preview_options: { is_disabled: true },
             ...(formatted && part.marks.length ? { entities: entities(part.marks) } : {}),
             ...(out.silent ? { disable_notification: true } : {}),
+            ...(out.thread ? { message_thread_id: Number(out.thread) } : {}),
+            ...(index === 0 && out.replyTo ? { reply_parameters: { message_id: Number(out.replyTo), allow_sending_without_reply: true } } : {}),
             ...(last && (out.buttons?.length || out.webApp) ? { reply_markup: this.keyboard(out) } : {}),
           } });
           let sent: Json;
@@ -471,6 +480,7 @@ export class TelegramAdapter implements ChannelAdapter {
           const sent = await this.deliver(photo ? "sendPhoto" : "sendDocument", () => {
             const form = new FormData();
             form.set("chat_id", String(chatId));
+            if (out.thread) form.set("message_thread_id", out.thread);
             if (file.caption) form.set("caption", cutAt(file.caption, CAPTION_LIMIT));
             if (out.silent) form.set("disable_notification", "true");
             form.set(photo ? "photo" : "document", new Blob([bytes], { type: file.mime }), file.name);
@@ -511,6 +521,8 @@ export class TelegramAdapter implements ChannelAdapter {
       await call(true);
     } catch (error) {
       if (unchanged(error)) return;
+      // 0.5.8 51c: a message Telegram no longer lets the bot change: said as Slack's closed window (a new message instead).
+      if (error instanceof TelegramRefusal && error.status === 400 && /can't be edited|message to edit not found/i.test(error.message)) throw new ChannelSendError("no", "edit_window_closed", error.message, { permanent: true });
       if (!part?.marks.length || !(error instanceof TelegramRefusal && error.status === 400)) throw error;
       this.options.log.note("format_refused", error);
       try {
@@ -518,6 +530,36 @@ export class TelegramAdapter implements ChannelAdapter {
       } catch (again) {
         if (!unchanged(again)) throw again;
       }
+    }
+  }
+
+  /** 0.5.8 51c: pin a message in a private chat (all non-service messages can be pinned there), without a notification. */
+  async pin(chat: ChatRef, messageId: string): Promise<boolean> {
+    return (await this.call("pinChatMessage", { chat_id: Number(chat.chatId), message_id: Number(messageId), disable_notification: true }).catch((error: unknown) => { this.options.log.note("pin_failed", error); return false; })) === true;
+  }
+
+  /**
+   * 0.5.8 51c: topics in the bot's private chats (Bot API 10.5 `setMySettings` with `has_topics_enabled`); the person
+   * makes none (`allows_users_to_create_topics` false: every topic is a project's or an expert's). False when refused.
+   */
+  async enableTopics(): Promise<boolean> {
+    try {
+      return (await this.call("setMySettings", { has_topics_enabled: true, allows_users_to_create_topics: false })) === true;
+    } catch (error) {
+      this.options.log.note("topics_refused", error);
+      return false;
+    }
+  }
+
+  /** 0.5.8 51c: a topic in a private chat (Bot API 9.4 `createForumTopic`): its `message_thread_id`, or null. */
+  async createTopic(chat: ChatRef, name: string): Promise<string | null> {
+    try {
+      const made = (await this.call("createForumTopic", { chat_id: Number(chat.chatId), name: cutAt(name.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim(), 128) || "Workbench" })) as Json;
+      const id = Number(made.message_thread_id);
+      return id > 0 ? String(id) : null;
+    } catch (error) {
+      this.options.log.note("topic_refused", error);
+      return null;
     }
   }
 

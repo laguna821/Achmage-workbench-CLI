@@ -11,7 +11,7 @@ import { cleanText } from "./draft.ts";
 // creator's first request for entrance D. No model writes any of it: every line is made from the records.
 
 export const OFFER_LABEL = {
-  view: "계획 보기", narrow: "범위 수정", make: "프로젝트 만들기", snooze: "보류", recheck: "준비 다시 확인",
+  view: "계획 보기", narrow: "범위 수정", make: "프로젝트 만들기", snooze: "보류", recheck: "준비 다시 확인", accept: "이대로 받기",
   casePlan: "계획 세우기", caseSnooze: "보류",
 } as const;
 
@@ -120,7 +120,8 @@ export function grantLine(grant: GrantDraft): string {
   if (tools.credentials.length) parts.push(`비밀 보관함 항목 ${tools.credentials.length}개(${named(tools.credentials)})`);
   if (tools.outside.length) parts.push(`바깥에 쓸 수 있는 도구 ${tools.outside.length}개(${named(tools.outside.map(toolName))})`);
   const asked = (Object.keys(grant.effects) as OutsideEffect[]).filter((effect) => grant.effects[effect] === "ask");
-  parts.push(asked.length ? `바깥으로 보내기는 할 때마다 물어봄(${asked.map((effect) => EFFECT_WORD[effect]).join(", ")})` : "바깥으로 보내기 없음");
+  // 0.5.8 53b (C4): "ask" no longer asks — a member never runs an outside effect; it drafts and the person sends.
+  parts.push(asked.length ? `바깥으로 보내는 일: 팀원은 초안만 올리고, 보내는 것은 사람(${asked.map((effect) => EFFECT_WORD[effect]).join(", ")})` : "바깥으로 보내기 없음");
   return parts.join(" · ");
 }
 
@@ -155,6 +156,11 @@ export function narrowGrant(grant: GrantDraft, choice: NarrowChoice): GrantDraft
     for (const effect of Object.keys(next.effects) as OutsideEffect[]) next.effects[effect] = "deny";
   }
   return next;
+}
+
+/** Every readiness item that fails with its fix, one line each (the answer to 프로젝트 만들기 before it is ready). */
+export function readinessFixes(items: ReadinessItem[]): string {
+  return items.filter((item) => !item.ok).map((item) => `- ${item.label}${item.detail ? ` — ${item.detail}` : ""}${item.fix ? ` → ${item.fix}` : ""}`).join("\n");
 }
 
 /** The first readiness item that fails, in one line (null: ready). */
@@ -202,7 +208,9 @@ export function offerText(input: OfferTextInput): string {
   const outside = outsideLine(revision.grant);
   if (outside) lines.push(outside);
   const ready = readinessLine(input.readiness);
-  if (ready) lines.push(ready, "PC에서 고친 뒤 [준비 다시 확인]을 눌러 주세요. 준비되기 전에는 만들 수 없습니다.");
+  // 0.5.8 51c (inventory D4): the person is not sent to the PC — what is missing and how to fix it is here, and
+  // [프로젝트 만들기] stays: pressed before it is ready, it answers with the same line (nothing is made until it is).
+  if (ready) lines.push(ready, "고친 뒤 [프로젝트 만들기]를 누르면 준비를 다시 확인하고 만듭니다. 준비되기 전에는 만들지 않습니다.");
   lines.push(`판 ${input.number}${input.finders.length ? ` · 전문가 ${withParticle(input.finders.map((name) => `「${one(name, 40)}」`).join(", "), "이/가")} 찾은 사안에서` : ""}`);
   const text = lines.join("\n");
   return text.length > OFFER_LIMITS.total ? `${cutAt(text, OFFER_LIMITS.total - 1)}…` : text;

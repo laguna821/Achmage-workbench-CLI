@@ -82,6 +82,8 @@ export function normalised(text: string): string {
   return text.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+/** 0.5.8 rule 10: a question as compared with the ones already answered (case, spaces and the closing marks folded). One rule for members' questions (run-service) and the creator's (plan-guard). */
+export const questionKey = (text: string) => normalised(text).replace(/[\s?？.!。…]+$/u, "");
 export const textKey = (text: string) => createHash("sha256").update(normalised(text)).digest("hex").slice(0, 32);
 
 /** A request already in a conversation (its user item or its place in the queue), as the guard counts it. */

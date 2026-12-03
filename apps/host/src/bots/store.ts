@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ProjectProposal, ProposalDraft, ProposalEntrance, ProposalRevision, ProposalState, ReadinessItem, RequestActor } from "@workbench/contracts";
+import type { ProjectProposal, ProposalDraft, ProposalEntrance, ProposalRevision, ProposalState, ReadinessItem, ReentryRef, RequestActor } from "@workbench/contracts";
 import { CaseStore } from "./case-store.ts";
 import { OfferStore } from "./offer-store.ts";
 import { revisionHash } from "./hash.ts";
@@ -51,9 +51,15 @@ export class BotStore {
         PRIMARY KEY (proposal_id, seq)
       );
     `);
+    // 0.5.8 51d: what a re-entry was started from (JSON, null otherwise). A column added, nothing rewritten: a 0.5.7
+    // gateway reads the table as before (it names its columns in SELECT * rows and ignores this one).
+    const columns = (db.prepare(`PRAGMA table_info(project_proposals)`).all() as Row[]).map((row) => String(row.name));
+    if (!columns.includes("reentry")) db.exec(`ALTER TABLE project_proposals ADD COLUMN reentry TEXT`);
   }
 
   private transaction<T>(run: () => T): T {
+    // 0.5.8 55a: inside the caller's transaction (an amended plan applied as one transition) — part of it.
+    if (this.db.isTransaction) return run();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = run();
@@ -72,6 +78,7 @@ export class BotStore {
       createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
       workId: text(row.work_id), entrance: (text(row.entrance) as ProposalEntrance | null) ?? undefined, fromSessionId: text(row.from_session_id),
       snoozedUntil: number(row.snoozed_until), revisionCount: Number(row.revisions ?? 0),
+      ...(row.reentry ? { reentry: JSON.parse(String(row.reentry)) as ReentryRef } : {}),
     };
   }
 
@@ -80,9 +87,9 @@ export class BotStore {
     return { hash: String(row.hash), at: Number(row.at), by: JSON.parse(String(row.by)) as RequestActor, ...content, readiness: JSON.parse(String(row.readiness)) as ReadinessItem[] };
   }
 
-  create(input: { id: string; workId: string | null; entrance: ProposalEntrance | null; caseId?: string | null; creatorSessionId?: string | null; fromSessionId?: string | null; state: ProposalState; at: number }): ProjectProposal {
-    this.db.prepare(`INSERT INTO project_proposals (id, work_id, entrance, case_id, creator_session_id, from_session_id, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(input.id, input.workId, input.entrance, input.caseId ?? null, input.creatorSessionId ?? null, input.fromSessionId ?? null, input.state, input.at, input.at);
+  create(input: { id: string; workId: string | null; entrance: ProposalEntrance | null; caseId?: string | null; creatorSessionId?: string | null; fromSessionId?: string | null; state: ProposalState; at: number; reentry?: ReentryRef | null }): ProjectProposal {
+    this.db.prepare(`INSERT INTO project_proposals (id, work_id, entrance, case_id, creator_session_id, from_session_id, state, created_at, updated_at, reentry) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(input.id, input.workId, input.entrance, input.caseId ?? null, input.creatorSessionId ?? null, input.fromSessionId ?? null, input.state, input.at, input.at, input.reentry ? JSON.stringify(input.reentry) : null);
     return this.get(input.id)!;
   }
 
@@ -151,8 +158,8 @@ export class BotStore {
     });
   }
 
-  /** Approves with `hash` once: the first approval is kept (a second call reads it back). */
-  approve(id: string, hash: string, provisionId: string, at: number, check: (record: ProposalRecord, current: string | null) => void): ProposalRecord {
+  /** Approves with `hash` once: the first approval is kept (a second call reads it back). `provisionId` null: a no-team answer taken (0.5.8 51d). */
+  approve(id: string, hash: string, provisionId: string | null, at: number, check: (record: ProposalRecord, current: string | null) => void): ProposalRecord {
     return this.transaction(() => {
       const record = this.record(id);
       if (!record) throw new Error("proposal missing");

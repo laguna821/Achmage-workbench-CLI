@@ -1,0 +1,312 @@
+
+
+/* ── 2. Type: titles 600 with a touch of tracking (≥ 19 px only, Hangul-safe), captions quieter, figures tabular ─────── */
+:root[data-finish="hig"] :is(.nav-project-name, .note-title, .start-view h1, .now-home h1, .settings-sheet h2, .settings-pane h2, .pn-title, .expert-page .note-title, dialog h2, .nav-dialog h2) {
+  font-weight: 600;
+  letter-spacing: -0.012em;
+}
+:root[data-finish="hig"] :is(.rail-count, .nav-pill, .side-row-trail, .side-kind-count, .count, .tab-count, .badge, .usage-card, .group-tab, .footer-line, .now-table, time) {
+  font-variant-numeric: tabular-nums;
+}
+/* Meta at the end of a row and under a title: regular weight, the skin's muted ink (still 4.5:1 — the skin's value). */
+:root[data-finish="hig"] :is(.side-row-trail, .nav-project-path, .side-row-rev) { font-weight: 400; }
+
+/* ── 3. The rail: the skin's rail colour unchanged; the current place a tinted squircle, its icon filled ─────────────── */
+:root[data-finish="hig"] .nav-rail .rail-icon {
+  border-radius: 9px;
+  transition: background-color var(--fin-dur) var(--fin-ease), color var(--fin-dur) var(--fin-ease);
+}
+:root[data-finish="hig"] .rail-key.current .rail-icon {
+  background-color: color-mix(in oklab, var(--color-rail-mark) 18%, var(--color-rail));
+  /* The mark pulled a fifth toward the rail's own ink: darker on a light rail, lighter on a dark one — 3:1+ on the tile
+     in every skin (contrast.mjs; the plain mark was 2.8:1 on Atlas Light's tile). */
+  color: color-mix(in oklab, var(--color-rail-mark) 75%, var(--color-rail-ink));
+  box-shadow: none;
+}
+:root[data-finish="hig"] .rail-key.current .rail-icon svg { fill: color-mix(in oklab, currentColor 24%, transparent); stroke-width: 2; }
+:root[data-finish="hig"] .rail-key:is(.pressed, [aria-expanded="true"]):not(.current) .rail-icon { background-color: var(--color-rail-hover); }
+:root[data-finish="hig"] .nav-rail .rail-label { font-weight: 500; }
+:root[data-finish="hig"] .nav-rail .rail-key.current .rail-label { font-weight: 600; color: var(--color-rail-ink); }
+:root[data-finish="hig"] .rail-key:active:where(:not(:disabled, [aria-disabled="true"])) { transform: none; }
+:root[data-finish="hig"] .rail-key:active:where(:not(:disabled, [aria-disabled="true"])) .rail-icon { background-color: color-mix(in oklab, var(--color-rail-mark) 14%, var(--color-rail)); }
+:root[data-finish="hig"] .rail-key:focus-visible { outline-offset: -3px; border-radius: 12px; }
+:root[data-finish="hig"] .sidebar .side-row:is(.current, .selected) :is(.side-row-label, .nav-project-title) { font-weight: 500; }
+:root[data-finish="hig"] .sidebar :is(.row-more, .row-web-close, .row-add) { border-radius: var(--fin-r-cell); }
+/* Section heads: the quiet label, no extra weight (HIG sidebar headers). */
+:root[data-finish="hig"] .sidebar :is(.side-section-title, .side-section-label, .nav-folders-title) { color: var(--muted); }
+:root[data-finish="hig"] .group-tab.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--color-current);
+  pointer-events: none;
+}
+:root[data-finish="hig"] .panes .pane:has(> .pane-head):not(.focused) .group-tab.active::before { background: var(--line-strong); }
+:root[data-finish="hig"] .group-tab.active svg { stroke-width: 2; }
+:root[data-finish="hig"] .group-tab-close { border-radius: var(--fin-r-cell); }
+/* Pressing darkens; nothing travels (HIG press state, no 1 px sink). */
+:root[data-finish="hig"] :is(.button, .ghost-button, .text-button, .hk-btn, .icon-button, .hig-icon-button, .hk-bar-btn, .select-button, .plain-select, .ui-select, .ui-stat-button, .pn-prop-button, .attention-button, .composer-tools > summary, .filter-chip, .work-chip, .attach-file-button, .doc-card, button.ui-card, .session-card, .segmented button, .hk-seg > button):active { transform: none; }
+/* The filled key: the skin's key colour; its label 600; its icon matched. */
+:root[data-finish="hig"] :is(.button.primary, .hk-btn--filled) { font-weight: 600; }
+:root[data-finish="hig"] :is(.button.primary, .icon-button.primary, .hk-btn--filled) svg { stroke-width: 2; }
+/* The HIG focus ring: the skin's focus colour hugging the shape with a gap (inset where the shape is a row or field). */
+:root[data-finish="hig"] :is(.button, .ghost-button, .text-button, .hk-btn, .icon-button, .hig-icon-button, .hk-bar-btn, .select-button, .attention-button, .filter-chip, .work-chip):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The top bar's search: a HIG search field — a tinted capsule well, no drawn edge (the 1 px border stays, transparent). */
+:root[data-finish="hig"] .top-search { border-color: transparent; border-radius: var(--fin-r-cap); background: var(--fin-tray); transition: background-color var(--fin-dur) var(--fin-ease); }
+:root[data-finish="hig"] .top-search:hover { border-color: transparent; background: var(--fin-key-hover); }
+:root[data-finish="hig"] .top-search:focus-within { border-color: var(--focus); background: var(--surface); box-shadow: 0 0 0 3px color-mix(in oklab, var(--focus) 22%, transparent); }
+:root[data-finish="hig"] .top-search kbd { border-color: transparent; background: var(--surface); border-radius: var(--fin-r-mark); }
+:root[data-finish="hig"] .segmented button { transition: background-color var(--fin-dur-move) var(--fin-ease), box-shadow var(--fin-dur-move) var(--fin-ease), color var(--fin-dur) var(--fin-ease); }
+:root[data-finish="hig"] .hk-seg[data-ready] .hk-seg__indicator { transition: transform var(--fin-dur-move) var(--fin-ease); }
+:root[data-finish="hig"] .home-mode-nav .home-mode-bar { background-color: var(--fin-tray); box-shadow: none; }
+:root[data-finish="hig"] .home-mode-nav .home-mode-bar > button[aria-checked="true"] { color: var(--text); }
+
+/* ── 8. Switches: an iOS-like track; the knob is a lifted disc that slides ──────────────────────────────────────── */
+:root[data-finish="hig"] :is(.check-row.switch-row input, .browser-switch, .draw-switch-track) {
+  background-color: color-mix(in oklab, var(--fin-ink) 12%, var(--surface));
+  /* Off: the track's edge is the skin's field edge (3:1 on the sheet), so the control's outline still reads (the
+     brief's 3:1 for indicators); on, the fill carries it. */
+  box-shadow: inset 0 0 0 1px var(--field-line);
+  transition: background-color var(--fin-dur-move) var(--fin-ease), box-shadow var(--fin-dur-move) var(--fin-ease);
+}
+:root[data-finish="hig"] :is(.check-row.switch-row input:checked, .browser-switch:is(.on, [aria-checked="true"]), .draw-switch.on .draw-switch-track) {
+  background-color: var(--switch-on);
+  box-shadow: none;
+}
+:root[data-finish="hig"] .check-row.switch-row input::before,
+:root[data-finish="hig"] .browser-switch > span,
+:root[data-finish="hig"] .draw-switch-track::after {
+  background-color: var(--fin-lit-1);
+  box-shadow: 0 0 0 0.5px var(--fin-lit-2), 0 1px 3px var(--fin-lit-3);
+  transition: transform var(--fin-dur-move) var(--fin-ease);
+}
+:root[data-finish="hig"] .check-row.switch-row input:disabled::before { background-color: color-mix(in oklab, var(--fin-lit-1) 70%, var(--surface)); }
+
+/* ── 9. Cards in content stay opaque (no glass on content); their frame recedes to a hairline, corners join the system ── */
+:root[data-finish="hig"] .entry:not(.entry-line) {
+  --entry-ring: color-mix(in oklab, var(--color-rule) 86%, var(--color-ink));
+  border-radius: var(--fin-r-menu);
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--color-ink) 5%, transparent);
+}
+:root[data-finish="hig"][data-theme="dark"] .entry:not(.entry-line) { box-shadow: none; }
+:root[data-finish="hig"] .entry :is(.entry-cells, .entry-cell, .entry-head, .entry-foot) { border-color: color-mix(in oklab, var(--color-rule) 80%, var(--surface)); }
+:root[data-finish="hig"] .hig-composer {
+  --composer-border: color-mix(in oklab, var(--field-line) 55%, var(--surface));
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--color-ink) 6%, transparent), 0 8px 24px -14px color-mix(in oklab, var(--color-ink) 30%, transparent);
+}
+:root[data-finish="hig"] .hig-composer { border-radius: var(--fin-r-sheet); }
+:root[data-finish="hig"] .hig-composer:focus-within { box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-focus) 22%, transparent); }
+
+/* ── 10. What floats over content: menus, popovers, the palette, the composer's panels, toasts ─────────────────── */
+:root[data-finish="hig"] :is(.ui-layer, .popover, .context-menu, .palette.fast-find, .hig-composer .composer-tools[open] .composer-tools-panel, .hig-composer .voice-panel) {
+  border-color: transparent;
+  border-radius: var(--fin-r-menu);
+  box-shadow: var(--fin-float);
+  background: var(--fin-material);
+  -webkit-backdrop-filter: var(--fin-material-filter);
+  backdrop-filter: var(--fin-material-filter);
+}
+:root[data-finish="hig"] .palette.fast-find { border-radius: var(--fin-r-sheet); }
+:root[data-finish="hig"] :is(.context-menu-separator, .ui-menu-separator) { opacity: 0.7; }
+/* Sheets and dialogs are opaque (they hold forms and body text) with the layered shadow and the sheet radius. */
+:root[data-finish="hig"] :is(.nav-dialog, dialog.feature-dialog, dialog.new-document-dialog, dialog.host-connections-dialog, .schedule-dialog, .settings-sheet, .settings-dialog) {
+  border-color: transparent;
+  border-radius: var(--fin-r-sheet);
+  box-shadow: var(--fin-float);
+}
+
+/* Solid fallback: the person's "투명 효과 끄기", the system's reduced transparency, more contrast. */
+:root[data-finish="hig"][data-finish-glass="off"] :is(.ui-layer, .popover, .context-menu, .palette.fast-find, .hig-composer .composer-tools[open] .composer-tools-panel, .hig-composer .voice-panel) {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-finish="hig"] :is(.ui-layer, .popover, .context-menu, .palette.fast-find, .hig-composer .composer-tools[open] .composer-tools-panel, .hig-composer .voice-panel) { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  :root[data-finish="hig"] :is(.ui-layer, .popover, .context-menu, .palette.fast-find, .hig-composer .composer-tools[open] .composer-tools-panel, .hig-composer .voice-panel) { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; border-color: var(--text); }
+  :root[data-finish="hig"] :is(.button, .select-button):not(.primary) { --c-edge: var(--field-line); }
+}
+
+/* ── 11. Motion: reduced motion keeps every state, drops the travel ───────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-finish="hig"] .hk-seg[data-ready] .hk-seg__indicator,
+  :root[data-finish="hig"] .check-row.switch-row input::before,
+  :root[data-finish="hig"] .browser-switch > span,
+  :root[data-finish="hig"] .draw-switch-track::after { transition: none; }
+}
+/* Where the engine has relative colours (Chromium; WebKit 18+), the neighbour and the complement are true hue turns of
+   the skin's accent; elsewhere the mixes above (accent with the skin's own "done" and "attention"/"error" colours) stand. */
+@supports (color: oklch(from red l c h)) {
+  :root[data-finish="hig"][data-finish="hig"][data-finish] {
+    --fin-b2: color-mix(in oklab, oklch(from var(--color-teal) 0.82 0.09 calc(h - 50)) 80%, var(--color-paper));
+    --fin-b4: color-mix(in oklab, oklch(from var(--color-teal) 0.9 0.06 calc(h + 180)) 85%, var(--color-paper));
+  }
+  :root[data-finish="hig"][data-finish="hig"][data-theme="dark"] {
+    --fin-b2: color-mix(in oklab, oklch(from var(--color-teal) 0.45 0.1 calc(h - 50)) 80%, var(--color-paper));
+    --fin-b4: color-mix(in oklab, oklch(from var(--color-teal) 0.38 0.08 calc(h + 150)) 80%, var(--color-paper));
+  }
+}
+/* The system asks for less transparency or more contrast: flat backdrop, opaque glass. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-finish="hig"][data-finish="hig"] {
+    --fin-wallpaper: linear-gradient(var(--fin-wall), var(--fin-wall));
+    --fin-glass-tint: var(--color-paper); --fin-rail-tint: var(--color-rail);
+    --fin-capsule: var(--surface); --fin-row-glass: var(--color-current-soft);
+  }
+}
+:root[data-finish="hig"][data-finish="hig"] .rail-key.current .rail-icon {
+  background-color: color-mix(in oklab, var(--fin-lit-1) 16%, transparent);
+  box-shadow: inset 0 1px 0 var(--fin-lit-4), inset 0 0 0 0.5px var(--fin-lit-5);
+}
+:root[data-finish="hig"][data-finish="hig"] .rail-key.current .rail-icon svg { fill: color-mix(in oklab, currentColor 34%, transparent); }
+/* Fewer hard lines. */
+:root[data-finish="hig"][data-finish="hig"] .sidebar .side-scroll > .side-section ~ :is(.side-section, .side-tree-section),
+:root[data-finish="hig"][data-finish="hig"] :is(.sidebar, .nav-column) .side-foot { border-top-color: transparent; }
+
+/* The tab strip on the work sheet: a pill row; the current tab a filled glass pill. */
+:root[data-finish="hig"][data-finish="hig"] .group-tabs { align-items: center; }
+:root[data-finish="hig"][data-finish="hig"] .group-tabs [role="tablist"] { align-items: center; gap: 2px; padding-inline: 4px; }
+:root[data-finish="hig"][data-finish="hig"] .group-tab.active::before { content: none; }
+/* Cards: large radius, hairline; the composer a floating rounded bar. */
+:root[data-finish="hig"][data-finish="hig"] .entry:not(.entry-line) { border-radius: var(--fin-r-menu); }
+:root[data-finish="hig"][data-finish="hig"] .hig-composer {
+  border-radius: 22px;
+  --composer-border: color-mix(in oklab, var(--field-line) 35%, var(--surface));
+  box-shadow: inset 0 1px 0 var(--fin-lit-6), 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 8%, transparent), 0 4px 10px -4px color-mix(in oklab, var(--color-ink) 12%, transparent), 0 18px 40px -18px color-mix(in oklab, var(--color-ink) 40%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .hig-composer { box-shadow: inset 0 1px 0 var(--fin-lit-7), 0 0 0 1px var(--fin-lit-7), 0 18px 40px -16px var(--fin-lit-8); }
+@supports (color: oklch(from red l c h)) {
+  /* True hues, each held at a lightness white words read on (L ≤ 0.40, chroma ≤ 0.13). */
+  :root[data-finish="hig"][data-finish="hig"][data-theme="dark"][data-finish] {
+    --fin-b1: oklch(from var(--color-teal) 0.40 min(c, 0.13) h);
+    --fin-b2: oklch(from var(--color-teal) 0.38 min(c, 0.10) calc(h - 50));
+    --fin-b3: oklch(from color-mix(in oklab, var(--color-rail) 50%, var(--color-teal)) 0.30 min(c, 0.10) h);
+    --fin-b4: oklch(from var(--color-teal) 0.30 min(c, 0.08) calc(h + 150));
+  }
+}
+
+/* Margins like the liked picture: 16 px around the window, 10 px between the sheets; the backdrop shows at the foot. */
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"] .app.with-rail { padding-left: calc(var(--rail-width) + 26px); }
+  :root[data-finish="hig"][data-finish="hig"] .nav-rail { inset: 16px auto 16px 16px; }
+  :root[data-finish="hig"][data-finish="hig"] .topbar { padding-right: 16px; }
+  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { margin: 0 10px 10px 0; }
+  :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { margin: 0 16px 10px 0; }
+  :root[data-finish="hig"][data-finish="hig"] .usage-line { margin-bottom: 6px; }
+}
+
+/* The composer: a floating glass bar — a lighter translucent face with the rim, on the sheet. */
+:root[data-finish="hig"][data-finish="hig"] .hig-composer {
+  /* No backdrop-filter: nothing scrolls under the composer in this layout, so a blur would cost and show nothing. */
+  background: color-mix(in oklab, var(--surface) 86%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .hig-composer { background: color-mix(in oklab, color-mix(in oklab, var(--surface) 88%, var(--color-ink)) 88%, transparent); }
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] .hig-composer { background: var(--surface); }
+
+/* ── Weight (measured in WebKitGTK, software painting): a gradient field UNDER the work sheet is repainted on every
+   scroll of the transcript (×4 frame time: 24 → 106 ms). So the field is painted only where nothing scrolls over it —
+   the top bar, the rail, the list column, the foot line and the window's right edge (each with the field fixed to the
+   window, so they line up as one picture); under the work sheet the window is the field's flat ground colour, which
+   is never seen. Measured: 31 ms. 투명 효과 끔 makes the whole frame flat (the cheapest state). ── */
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"] .app { background: var(--fin-wall); }
+  :root[data-finish="hig"][data-finish="hig"] :is(.topbar, .usage-line) { background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed; }
+  :root[data-finish="hig"][data-finish="hig"] .body { position: relative; }
+  :root[data-finish="hig"][data-finish="hig"] .body::after {
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 16px; pointer-events: none;
+    background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed;
+  }
+}
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"] .app,
+  :root[data-finish="hig"][data-finish="hig"] .app.with-rail {
+    padding: var(--fin-M) var(--fin-M) var(--fin-M) calc(var(--fin-M) + var(--rail-width) + var(--fin-G));
+    background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed;
+  }
+  /* The top row: from the rail's left edge to the work's right edge; no ground, no line; one centre line. */
+  :root[data-finish="hig"][data-finish="hig"] .topbar {
+    height: var(--fin-H); min-height: var(--fin-H); margin: 0 0 var(--fin-G) calc(-1 * (var(--rail-width) + var(--fin-G)));
+    padding: 0; background: none; box-shadow: none; align-items: center;
+  }
+  :root[data-finish="hig"][data-finish="hig"] .topbar > * { align-self: center; }
+  :root[data-finish="hig"][data-finish="hig"] :is(.topbar .top-search, .topbar .topbar-right, .topbar-left > :is(.icon-button, .hig-icon-button)) { height: 32px; min-height: 32px; }
+  :root[data-finish="hig"][data-finish="hig"] .topbar .topbar-right { padding: 0 2px; display: flex; align-items: center; }
+  :root[data-finish="hig"][data-finish="hig"] .topbar .topbar-right > * { margin-block: 0; }
+  /* The rail sheet: same top and bottom as the other sheets, at the outer margin. */
+  :root[data-finish="hig"][data-finish="hig"] .nav-rail {
+    inset: calc(var(--fin-M) + var(--fin-H) + var(--fin-G)) auto calc(var(--fin-M) + var(--fin-foot)) var(--fin-M);
+    border-radius: var(--fin-R); padding-block: var(--fin-G);
+  }
+  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { margin: 0 var(--fin-G) 0 0; border-radius: var(--fin-R); }
+  :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { margin: 0; border-radius: var(--fin-R); }
+  :root[data-finish="hig"][data-finish="hig"] .body::after { content: none; }
+  /* The foot line: words on the backdrop, no band; its own height, under the sheets. */
+  :root[data-finish="hig"][data-finish="hig"] .usage-line { flex-basis: var(--fin-foot); margin: 0; padding-inline: 4px; background: none; border-top: 0; box-shadow: none; }
+  /* Inside the work sheet: one inset for the tab row. */
+  :root[data-finish="hig"][data-finish="hig"] .group-tabs { padding-inline: 4px; min-height: 40px; }
+}
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"] .nav-rail { background: var(--fin-sheen), linear-gradient(var(--fin-rail-tint), var(--fin-rail-tint)); background-attachment: scroll; box-shadow: var(--fin-spec), var(--fin-drop); }
+  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { background: var(--fin-sheen), linear-gradient(var(--fin-glass-tint), var(--fin-glass-tint)); background-attachment: scroll; box-shadow: var(--fin-spec), var(--fin-drop); }
+  :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { box-shadow: var(--fin-drop); }
+}
+:root[data-finish="hig"][data-finish="hig"] .check-row.switch-row input::before { box-shadow: inset 0 1px 0 var(--fin-lit-1), 0 0 0 0.5px var(--fin-lit-9), 0 2px 5px var(--fin-lit-10); }
+/* Press: a capsule brightens and grows 2 % (120 ms); reduced motion keeps the brightening only. */
+:root[data-finish="hig"][data-finish="hig"] :is(.button, .icon-button, .ghost-button, .topbar .top-search, .hk-seg > button, .segmented button) { transition: transform 120ms var(--fin-ease), background-color var(--fin-dur) var(--fin-ease), box-shadow var(--fin-dur) var(--fin-ease), color var(--fin-dur) var(--fin-ease); }
+:root[data-finish="hig"][data-finish="hig"] :is(.button, .icon-button, .ghost-button, .hk-seg > button, .segmented button):active:where(:not(:disabled, [aria-disabled="true"])) { transform: scale(1.02); filter: brightness(1.06); }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-finish="hig"][data-finish="hig"] :is(.button, .icon-button, .ghost-button, .hk-seg > button, .segmented button):active { transform: none; }
+}
+
+/* ── Icons: one family (under HIG: Rune through finish-icons.ts, the one table).
+   Every navigation, row, tab and toolbar mark a line glyph in the text colour; the accent only on the current one;
+   engine marks and document-kind letters quiet and neutral; colour left to state (확인 필요, 새 답). ── */
+:root[data-finish="hig"] .item-icon.item-line { display: inline-grid; place-items: center; background: none; -webkit-mask: none; mask: none; color: inherit; }
+:root[data-finish="hig"] .item-icon.item-line > svg { width: 100%; height: 100%; }
+:root[data-finish="hig"] .engine-mark[data-provider] { color: currentColor; }
+:root[data-finish="hig"] .format-badge { background: color-mix(in oklab, var(--text) 7%, transparent); color: var(--muted); font-weight: 600; letter-spacing: 0.02em; }
+/* Rune: its own markup carries stroke-width 2; normalised to the text weight like the line set (1.75, 2 when current). */
+:root[data-finish="hig"] svg[data-family="rune"] * { stroke-width: inherit; }
+/* (round 6) The rail's quiet labels through a NEW name: redefining --color-rail-muted from itself on .nav-rail was a
+   cycle (invalid at computed time), so the labels fell back to the inherited page ink — dark words on the navy glass. */
+:root[data-finish="hig"][data-finish="hig"] .nav-rail { color: var(--fin-rail-label, var(--color-rail-muted)); }
+:root[data-finish="hig"][data-finish="hig"] .nav-rail .rail-key:not(.current, .pressed, [aria-expanded="true"], :hover, :disabled, [aria-disabled="true"]) { color: var(--fin-rail-label, var(--color-rail-muted)); }
+
+/* (round 6) Dark: the tab strip is the work sheet itself — no own ground, no band; its rule a hairline. */
+:root[data-finish="hig"][data-finish="hig"] .group-tabs { background: transparent; box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--line) 60%, transparent); }
+
+/* (round 6, measured in software-painted WebKitGTK) The bitmap is the window's own size and is not attached "fixed" (the
+   window does not scroll); the sheets' wide shadows (a 40 px blur re-rendered on every repaint of the sheet) become one
+   short soft shadow: tab switch 210 → 122 ms with no shadow at all; the hairline ring and the short shadow keep the lift. */
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"][style*="--fin-wallpaper-img"] .app { background-attachment: scroll; }
+}
+
+/* (round 6) The composer's lift short too (its 40 px blur repainted with the sheet). */
+:root[data-finish="hig"][data-finish="hig"] .hig-composer { box-shadow: inset 0 1px 0 var(--fin-lit-6), 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 3px 8px -3px color-mix(in oklab, var(--color-ink) 18%, transparent); }
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .hig-composer { box-shadow: inset 0 1px 0 var(--fin-lit-7), 0 0 0 1px var(--fin-lit-7), 0 3px 10px -3px var(--fin-lit-11); }
+/* The frame probe (finish-backdrop.ts) repaints the window background each frame by a 0/1 px nudge. */
+:root[data-finish="hig"][data-finish="hig"][style*="--fin-probe"] .app { background-position: var(--fin-probe) 0; }
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] .hig-composer { box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 12%, transparent); }
+/* Lite, measured: without any soft or inset shadow the software webview is within a few ms of 클래식 (scroll 29 vs 22,
+   tab switch 73 vs 58), so lite drops them all; the sheets keep a 1 px hairline as an outline (cheap). */
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] *:not(:focus-visible) { box-shadow: none !important; }
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] :is(.nav-rail, .body > .sidebar, .body > .panes, .body > main, .hig-composer) { outline: 1px solid color-mix(in oklab, var(--color-ink) 12%, transparent); outline-offset: -1px; }
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] .hig-composer { background: var(--surface); }
+
+/* ── G4: the editors (unit G; the owner 2026-12-03: an editor's inside stays the 이음오피스 / 한글 편집기's own). HIG stops at
+   the editor's surface; the seam is made to look intended: the editor sits in the work sheet as an inset surface — a
+   hairline above it, the sheet's radius at its outer (bottom) corners, for the in-place frame and the pooled one alike.
+   The editors are iframes (separate documents): nothing of this sheet reaches inside them. ── */
+:root[data-finish="hig"] .office-slot { box-shadow: inset 0 1px 0 color-mix(in oklab, var(--line) 80%, transparent); }
+:root[data-finish="hig"] :is(.design-frame.office-frame, .design-frame.office-frame.pooled) { border-radius: 0 0 var(--fin-R, 16px) var(--fin-R, 16px); }

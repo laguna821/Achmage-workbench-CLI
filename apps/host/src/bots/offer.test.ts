@@ -152,15 +152,40 @@ describe("the message", () => {
     expect(kit.store.bots.record(result.proposal.id)!.state).toBe("interviewing");
   });
 
-  it("readiness that fails: one line, and no 프로젝트 만들기 until it is ready (준비 다시 확인)", async () => {
-    const { kit, creator } = await started();
+  it("readiness that fails: what is missing and how to fix it in the message; 프로젝트 만들기 stays and answers that line (0.5.8 51c, inventory D4)", async () => {
+    const { kit, creator, result } = await started();
     await creatorProposes(kit, creator.id, { roles: (readyDraft().roles as Record<string, unknown>[]).map((role, index) => (index === 0 ? { ...role, skills: ["paper-curation"] } : role)) });
     const message = proposalMessages(kit)[0]!;
-    expect(labels(message)).toEqual([OFFER_LABEL.view, OFFER_LABEL.narrow, OFFER_LABEL.recheck, OFFER_LABEL.snooze]);
+    expect(labels(message)).toEqual([OFFER_LABEL.view, OFFER_LABEL.narrow, OFFER_LABEL.make, OFFER_LABEL.snooze]);
     expect(message.out.text).toMatch(/준비 안 됨: 「자료 점검」의 스킬 paper-curation — .+ → /);
-    await pressOn(kit, kit.telegram, OFFER_LABEL.recheck);
-    expect(kit.telegram.texts().at(-1)).toMatch(/^아직 준비가 안 됐습니다\. /);
+    expect(message.out.text).toContain("고친 뒤 [프로젝트 만들기]를 누르면 준비를 다시 확인하고 만듭니다");
+    expect(message.out.text).not.toContain("PC에서 고친 뒤");
+    await pressOn(kit, kit.telegram, OFFER_LABEL.make);
+    expect(kit.telegram.texts().at(-1)).toMatch(/^아직 준비가 안 됐습니다\. 고칠 것:\n- 「자료 점검」의 스킬 paper-curation/);
+    expect(kit.store.bots.record(result.proposal.id)!.state).toBe("interviewing");
     expect(proposalMessages(kit)).toHaveLength(1);
+  });
+
+  it("a no-team answer (unit 51d) is offered with 「이대로 받기」, never 「프로젝트 만들기」; the press takes it bound to that hash (0.5.8 51c STEP 2e)", async () => {
+    const { kit, creator, result } = await started();
+    await creatorProposes(kit, creator.id, { roles: [], steps: [], openQuestions: [], way: { rung: "remove", why: "정할 것이 없습니다", instead: "결정 메모 한 장을 올립니다" } });
+    const message = proposalMessages(kit)[0]!;
+    expect(labels(message)).toContain(OFFER_LABEL.accept);
+    expect(labels(message)).not.toContain(OFFER_LABEL.make);
+    await pressOn(kit, kit.telegram, OFFER_LABEL.accept);
+    const record = kit.store.bots.record(result.proposal.id)!;
+    expect(record.state).toBe("approved");
+    expect(record.provisionId ?? null).toBeNull();
+    expect(kit.telegram.shown(message.messageId)!.text).toContain("받았습니다(팀 없이) · 텔레그램에서: ");
+  });
+
+  it("one message per plan: the offers module owns a case-born plan (the card module sends no second one)", async () => {
+    const { kit, creator, result } = await started();
+    await creatorProposes(kit, creator.id);
+    expect(kit.offers.ownsPlan(result.proposal.id)).toBe(true);
+    // The setting off: the card module sends the plan as a card instead (still one message).
+    kit.offers.setSetting({ messenger: false });
+    expect(kit.offers.ownsPlan(result.proposal.id)).toBe(false);
   });
 
   it("보류: the proposal and its case put off a day; the message says when; after it, one new message", async () => {

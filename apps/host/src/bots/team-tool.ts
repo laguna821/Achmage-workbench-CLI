@@ -1,5 +1,6 @@
 import type { Session } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
+import { toolLineWords } from "./policy-command.ts";
 import { DONE_LESSON, RUN_LIMITS, ToolRefusal, type RunService } from "./run-service.ts";
 import { TEAM_INSTRUCTIONS, TEAM_USAGE } from "./run-text.ts";
 import type { ToolAnswer } from "./service.ts";
@@ -15,6 +16,25 @@ const MAX_ARGS = 48, MAX_ARG = 1_000;
 
 /** The wrapper's own part: the command line passes its arguments through; the MCP tools are turned into the same arguments. */
 const TEAM_TAIL = String.raw`
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+
+/** At most MAX_INPUT + 1 bytes from a file descriptor (null: more than that); waits on a pipe that is not ready yet. */
+function readBounded(fd) {
+  const chunks = [];
+  const buffer = Buffer.alloc(65536);
+  let total = 0;
+  for (;;) {
+    let read;
+    try { read = readSync(fd, buffer, 0, buffer.length, null); }
+    catch (error) { if (error && error.code === "EAGAIN") { Atomics.wait(sleeper, 0, 0, 20); continue; } if (error && error.code === "EOF") break; throw error; }
+    if (!read) break;
+    total += read;
+    if (total > MAX_INPUT) return null;
+    chunks.push(Buffer.from(buffer.subarray(0, read)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 const TOOLS = [
   { name: "team_status", description: "내 단계: 목표, 할 일, 넘길 것, 넘겨받은 인계 문서, 기다리는 것.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: "team_done", description: "작업 단계를 끝냈다고 알립니다. outputs: 프로젝트 폴더 안 결과 파일 경로들, handover: 인계 문서(Markdown) 경로. Workbench가 파일이 있는지 확인하고 해시를 뜹니다.", inputSchema: { type: "object", properties: { summary: { type: "string" }, outputs: { type: "array", items: { type: "string" } }, handover: { type: "string" }, lesson: { type: "string", description: "다음에도 쓸모 있을 교훈 한 줄(300자까지, 선택). 빌려온 전문가라면 일감이 끝나고 이 단계가 확인된 뒤 그 전문가의 기억 후보가 됩니다." } }, required: ["summary"], additionalProperties: false } },
@@ -48,7 +68,34 @@ else if (!argv.length || argv.includes("--help") || argv.includes("-h")) {
   say(argv.length ? 1 : 2, USAGE + "\n");
   process.exitCode = argv.length ? 0 : 2;
 } else {
-  const result = ask(argv, "");
+  // 0.5.8 53b: \`draft --file <초안.json>\` (or the JSON on standard input): read here, in the engine's own process, sent as
+  // the request's input; nothing of the draft is on the command line.
+  let result;
+  if (argv[0] === "draft") {
+    const rest = argv.slice(1);
+    let input = null, error = null;
+    if (rest.length === 2 && rest[0] === "--file") {
+      // 0.5.8 53b (review F9): a regular file inside the working folder (the project), read at most MAX_INPUT + 1 bytes.
+      let fd = null;
+      try {
+        const root = realpathSync(process.cwd());
+        const real = realpathSync(rest[1]);
+        if (!real.startsWith(root + "/")) error = "초안은 프로젝트 폴더 안의 보통 파일이어야 합니다: " + String(rest[1]).slice(0, 200);
+        else {
+          fd = openSync(real, "r");
+          if (!fstatSync(fd).isFile()) error = "초안은 프로젝트 폴더 안의 보통 파일이어야 합니다: " + String(rest[1]).slice(0, 200);
+          else { input = readBounded(fd); if (input === null) error = "초안 파일이 너무 큽니다(" + Math.floor(MAX_INPUT / 1024) + " KB까지)."; }
+        }
+      } catch { error = error ?? "초안은 프로젝트 폴더 안의 보통 파일이어야 합니다: " + String(rest[1]).slice(0, 200); }
+      if (fd !== null) try { closeSync(fd); } catch {}
+    } else if (rest.length) error = "알 수 없는 인자입니다. workbench-team draft --file <초안.json>";
+    else if (process.stdin.isTTY) error = "초안 JSON을 --file 이나 표준 입력으로 주세요.";
+    else {
+      try { input = readBounded(0); if (input === null) error = "초안이 너무 큽니다."; } catch { error = "표준 입력을 읽지 못했습니다. --file 로 주세요."; }
+    }
+    if (error) input = null;
+    result = error ? { code: 1, stdout: "", stderr: "workbench-team: " + error + "\n" } : ask(["draft"], input);
+  } else result = ask(argv, "");
   say(1, result.stdout);
   say(2, result.stderr);
   process.exitCode = result.code;
@@ -59,21 +106,11 @@ else if (!argv.length || argv.includes("--help") || argv.includes("-h")) {
  * A plain `workbench-team <command> …` line (no shell syntax: words, or quoted text without `$`, backquotes or
  * backslashes in double quotes): the gateway lets it run without a card, as `workbench-bot status`.
  */
-export function isPlainTeamCommand(line: string): boolean {
-  let text = line.trim();
-  const wrapped = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+'([^']*)'$/.exec(text) ?? /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+"([^"$`\\]*)"$/.exec(text);
-  if (wrapped) text = wrapped[1]!.trim();
-  if (/[\n\r]/.test(text)) return false;
-  const token = /\s*(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"`$;&|<>\\(){}*?!#~]+))(?=\s|$)/y;
-  const words: string[] = [];
-  for (let at = 0; at < text.length;) {
-    token.lastIndex = at;
-    const match = token.exec(text);
-    if (!match) return /^\s*$/.test(text.slice(at));
-    words.push(match[1] ?? match[2] ?? match[3] ?? "");
-    at = token.lastIndex;
-  }
-  return words[0] === "workbench-team" && ["status", "done", "ask", "wait", "lesson", "verdict"].includes(words[1] ?? "");
+export function isPlainTeamCommand(line: string, platform: NodeJS.Platform = process.platform): boolean {
+  // (0.5.8 51g fix round, finding 3) The same character rule as the grant path (policy-command.ts `toolLineWords`).
+  const words = toolLineWords(line, platform);
+  if (!words) return false;
+  return words[0] === "workbench-team" && ["status", "done", "ask", "wait", "lesson", "verdict", "draft"].includes(words[1] ?? "");
 }
 
 /** The tool's spec: member conversations of a team that is not disbanded. `released` says why one may not (null: it may). */
@@ -116,8 +153,8 @@ export function parseFlags(args: readonly string[], table: Record<string, FlagKi
 
 const numbers = (values: readonly string[] | undefined) => (values ?? []).map((value) => (/^\d{1,3}$/.test(value) ? Number(value) : Number.NaN));
 
-/** The commands of `workbench-team`: parse, then the run service decides. */
-export function teamCommands(runs: RunService): Record<string, BotCommand> {
+/** The commands of `workbench-team`: parse, then the run service decides. 0.5.8 53b: `draft` through the outward service. */
+export function teamCommands(runs: RunService, outward: { draft(sessionId: string, input: string): Promise<string> } | null = null): Record<string, BotCommand> {
   const wrap = (run: (sessionId: string, args: string[]) => string | Promise<string>): BotCommand["run"] => async ({ sessionId, args }): Promise<ToolAnswer> => {
     try {
       return { code: 0, stdout: `${await run(sessionId, args)}\n`, stderr: "" };
@@ -147,6 +184,10 @@ export function teamCommands(runs: RunService): Record<string, BotCommand> {
       if ((flags.one.text ?? "").length > RUN_LIMITS.lesson * 2) throw new ToolRefusal(`교훈은 ${RUN_LIMITS.lesson}자 안으로 적어 주세요.`);
       return runs.lesson(sessionId, { text: flags.one.text ?? "" });
     }) },
+    ...(outward ? { draft: { usage: "workbench-team draft --file <초안.json>", input: true, run: async ({ sessionId, args, input }: { sessionId: string; args: string[]; input: string }) => {
+      if (args.length) return { code: 1, stdout: "", stderr: "workbench-team: 초안은 --file 이나 표준 입력으로 주세요(명령 줄에는 아무것도 넣지 않습니다).\n" };
+      return wrap((sessionId_) => outward.draft(sessionId_, input))({ sessionId, args, input });
+    } } satisfies BotCommand } : {}),
     verdict: { usage: "workbench-team verdict --pass | --rework --note …", input: false, run: wrap((sessionId, args) => {
       const flags = parseFlags(args, { pass: "bool", rework: "bool", note: "one", met: "many", unmet: "many", evidence: "many" });
       if (flags.bool.has("pass") === flags.bool.has("rework")) throw new ToolRefusal("--pass 와 --rework 중 하나만 주세요.");

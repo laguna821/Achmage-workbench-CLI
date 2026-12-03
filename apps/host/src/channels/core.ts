@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { ACCESS_LABEL, PROVIDER_LABEL, isOfficeFormat, type Artifact, type Schedule, type Attachment, type AttentionEvent, type ChannelAuditRow, type ChannelKind, type ChannelPairing, type Provider, type RequestActor, type RequestOrigin, type SearchPage, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
+import { ACCESS_LABEL, MESSENGER_COMMAND_LABEL, PROVIDER_LABEL, isOfficeFormat, messengerMay, type MessengerCommand, type Artifact, type Schedule, type Attachment, type AttentionEvent, type ChannelAuditRow, type ChannelKind, type ChannelPairing, type Provider, type RequestActor, type RequestOrigin, type SearchPage, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
 import type { EventBus } from "../bus.ts";
 import { HttpError } from "../errors.ts";
 import { MAX_ATTACHMENT, attachmentsDir } from "../attachments.ts";
@@ -105,6 +105,14 @@ const TEXT = {
   contested: "이 연결은 취소되었습니다. 같은 연결 링크를 다른 계정도 열었습니다. PC에서 다시 시작해 주세요.",
 };
 
+/** A press the messenger's command level does not allow (security round, finding 2). */
+const levelLine = (level: MessengerCommand, kind: ChannelKind) => {
+  const name = kind === "slack" ? "Slack" : "텔레그램";
+  return level === "off"
+    ? `${name}의 메신저 지휘가 꺼져 있습니다. PC(또는 설정 › 메신저에서 지휘를 켠 뒤 여기)에서 정해 주세요.`
+    : `이 선택은 넓히거나 보내는 것이라 PC에서 정해 주세요. ${name}는 「${MESSENGER_COMMAND_LABEL[level]}」로 두셨습니다(설정 › 메신저).`;
+};
+
 /** What the chat is told when it is locked: from where, and whether work was stopped. */
 const lockText = (from: "chat" | "pc", result: "stopped" | "idle" | "failed", schedules = 0) => {
   const who = from === "pc" ? "PC에서 " : "";
@@ -132,7 +140,14 @@ type PairingState = {
 type ButtonSpec = { label: string; kind: string; data?: unknown; set?: string; itemId?: string; ttl?: number };
 /** `group.itemId`: all buttons belong to this one question (an approval: 허용 and 거절 end together). */
 /** `markdown`: the text is an engine's markdown (shown formatted); `tail`: the channel's own words under it, always plain. */
-type Message = { text: string; buttons?: ButtonSpec[][]; group?: { sessionId: string; itemId?: string }; silent?: boolean; webApp?: Out["webApp"]; files?: OutFile[]; markdown?: boolean; tail?: string; head?: string; tablesInFile?: boolean };
+/**
+ * `to` (0.5.8 51c): a place inside the binding's own chat (Telegram topic / Slack thread, a reply) or a channel the
+ * mobile module made for this binding (Slack, `chatId`); absent: the binding's DM, as before.
+ */
+type Message = { text: string; buttons?: ButtonSpec[][]; group?: { sessionId: string; itemId?: string }; silent?: boolean; webApp?: Out["webApp"]; files?: OutFile[]; markdown?: boolean; tail?: string; head?: string; tablesInFile?: boolean; to?: MessagePlace;
+  /** Security round (findings 5, 6): the module's own marks over plain text (Telegram code / pre) and Slack's plain_text. */
+  marks?: Mark[]; plain?: boolean };
+export type MessagePlace = { chatId?: string; thread?: string; replyTo?: string; broadcast?: boolean };
 export type ChannelMessage = Message;
 
 /**
@@ -166,6 +181,33 @@ export type ChannelExtension = {
   paired?(binding: Binding): Promise<void>;
   /** The menu's [비밀 보관함]: the module's list, under a key made from the press. */
   vault?(binding: Binding, eventId: string): Promise<void>;
+  /**
+   * 0.5.8 51c: a chat that is not a direct one but a place a module made for a binding (a Slack project channel): the
+   * binding it belongs to, or null (then the chat is refused and left, as before).
+   */
+  placeOf?(chat: ChatRef): Binding | null;
+  /**
+   * 0.5.8 51c: a line of a paired, open chat said inside a place (a topic / thread, a reply, or a module's channel),
+   * before the core's own words: true when it was the module's. Never called for a line of the DM's main line.
+   */
+  placed?(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, reply: (text: string, part?: string) => Promise<unknown>): Promise<boolean>;
+  /**
+   * Security round, finding 1: the stop word said inside a place — stop what lives there (pause the place's run,
+   * interrupt the expert's conversation). The line said, or null when the place is not the module's (the chat's own
+   * stop answers alone). Called at every command level and in every gate state: stopping is never switched off.
+   */
+  stopIn?(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>): Promise<string | null>;
+  /**
+   * Security round, finding 7: a press of a button of the module's that was already used (a gateway restarted between
+   * the press and its decision, a decision that threw): true when the module answered it (re-showed the card).
+   */
+  pressedBefore?(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "button" }>, row: ButtonRow): Promise<boolean>;
+  /** 0.5.8 51c: the paired person opened the app's Home tab (Slack). */
+  home?(adapter: ChannelAdapter, binding: Binding): Promise<void>;
+  /** 0.5.8 51c: where something of this conversation's work goes in the chat (an expert's topic), or null (the DM). */
+  placeFor?(binding: Binding, sessionId: string): MessagePlace | null;
+  /** 0.5.8 54b: where the owed ANSWER of this conversation's request goes in the chat (an ask about a run), or null (the main line). */
+  answerPlace?(binding: Binding, sessionId: string): MessagePlace | null;
 };
 export type ChannelReach = {
   readonly running: boolean;
@@ -178,6 +220,12 @@ export type ChannelReach = {
   /** An answer to what the person just did (also to a paused or locked chat), once under its key. */
   reply(bindingId: string, key: string, text: string): Promise<string | null>;
   edit(bindingId: string, messageId: string, text: string): Promise<void>;
+  /**
+   * 0.5.8 51c: a message of the chat shown anew (its place in `to`; new buttons bound to it, none: its buttons are
+   * gone): "ok", "closed" when the messenger no longer lets it be changed (Slack `edit_window_closed`, an old Telegram
+   * message), "failed" otherwise or when the gate is not open.
+   */
+  update(bindingId: string, messageId: string, message: Message): Promise<"ok" | "closed" | "failed">;
   /** A line of the record (what happened, never what was said). */
   audit(binding: Binding, action: string, extra?: { sessionId?: string | null; target?: string | null; result?: string | null }): void;
   /** A request of the chat into a conversation, in queued mode, through every gate a line passes. */
@@ -239,6 +287,8 @@ export class ChannelCore {
   private order = 0;
   private closed = true;
   private extension: ChannelExtension | null = null;
+  /** Security round, finding 2: the command level of a messenger (channels/service.ts); absent: 전부. */
+  commandLevel: ((kind: ChannelKind) => MessengerCommand) | null = null;
   private release: (() => void) | null = null;
   private releaseDelivery: (() => void) | null = null;
   private readonly menu: ChannelMenu;
@@ -493,6 +543,19 @@ export class ChannelCore {
       edit: async (bindingId, messageId, text) => {
         const found = binding(bindingId), adapter = found ? adapterOf(found) : null;
         if (found && adapter) await this.edit(adapter, found.id, this.chatOf(found), messageId, { text });
+      },
+      update: async (bindingId, messageId, message) => {
+        const found = binding(bindingId), adapter = found ? adapterOf(found) : null;
+        if (!found || !adapter || this.gateOf(found.id) !== "open") return "failed";
+        const { rows, tokens } = this.makeButtons(found, message);
+        if (tokens.length) this.channels.setButtonMessage(tokens, messageId);
+        try {
+          await adapter.edit(this.chatOf(found, message.to), messageId, this.scrubbed({ text: message.text, buttons: rows, ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}) }, adapter));
+          return "ok";
+        } catch (error) {
+          this.log.note("edit_failed", error);
+          return error instanceof ChannelSendError && error.code === "edit_window_closed" ? "closed" : "failed";
+        }
       },
       continueWith: async (bindingId, sessionId, requestId, text) => {
         const found = binding(bindingId), adapter = found ? adapterOf(found) : null;
@@ -968,13 +1031,27 @@ export class ChannelCore {
   /** Returns the hand-off when the event became a request for the engine (it runs behind the others of its chat). */
   private async handle(adapter: ChannelAdapter, event: Inbound): Promise<Later | null> {
     const { chat, from } = event;
-    // Direct chats only.
-    if (chat.chatType !== "dm") {
+    // Direct chats only — and (0.5.8 51c) a place a module made for a binding (a Slack project channel), for that
+    // binding's own person alone: anyone else there is refused without a word and recorded; the bot stays.
+    let binding: Binding | null;
+    const owner = chat.chatType !== "dm" ? this.extension?.placeOf?.(chat) ?? null : null;
+    if (chat.chatType !== "dm" && !owner) {
       if (event.type === "button") await this.ack(adapter, event.ackHandle, TEXT.deadButton);
       await this.refuseGroup(adapter, chat);
       return null;
     }
-    const binding = this.channels.activeBinding(chat.kind, chat.botId, chat.chatId, from.userId);
+    if (owner) {
+      if (owner.userId !== from.userId || owner.revokedAt) {
+        this.audit(owner, chat.kind, "refused", { target: `user:${from.userId}`, result: "place_other" });
+        if (event.type === "button") await this.ack(adapter, event.ackHandle, TEXT.deadButton);
+        return null;
+      }
+      binding = owner;
+    } else binding = this.channels.activeBinding(chat.kind, chat.botId, chat.chatId, from.userId);
+    if (event.type === "home") {
+      if (binding && !binding.lockedAt && !binding.pausedAt) await this.extension?.home?.(adapter, binding);
+      return null;
+    }
     if (event.type === "button") return this.onButton(adapter, event, binding);
     if (event.type === "secret") {
       await this.extension?.secret?.(adapter, binding, event);
@@ -982,22 +1059,45 @@ export class ChannelCore {
     }
     if (event.type !== "message") return null;
     const command = parseCommand(event.text);
-    const reply = (text: string, part = "0") => this.post(adapter, chat, `ack:${chat.kind}:${chat.botId}:${event.eventId}:${part}`, binding?.id ?? `chat:${chat.chatId}`, { text });
+    const reply = (text: string, part = "0") => this.post(adapter, chat, `ack:${chat.kind}:${chat.botId}:${event.eventId}:${part}`, binding?.id ?? `chat:${chat.chatId}`, { text, ...(event.thread ? { thread: event.thread } : {}) });
     if (!binding) {
       // Default deny: nothing runs for anyone who is not paired.
-      if (command?.command === "start" && command.value) await this.onStart(adapter, event, command.value);
+      if (command?.command === "start" && command.value && !owner) await this.onStart(adapter, event, command.value);
       else await this.refuseStranger(adapter, event);
       return null;
     }
+    const inPlace = Boolean(owner || event.thread || event.replyTo);
     // Any command, 멈춰 included, closes the one-line input a menu opened (and one the credential module waited for).
     if (command) {
       this.menu.clear(binding);
       await this.extension?.command?.(binding, command.command);
     }
-    // A stop is heard in every state, ahead of everything else.
+    // A stop is heard in every state and in every place, ahead of everything else (security round, finding 1). Said in a
+    // place (a run's topic / thread, an expert's topic, a project channel), the module also stops what lives there (it
+    // pauses the run, interrupts the expert's conversation) and says so; the chat's own work stops either way.
     if (command?.command === "stop") {
-      await this.onStop(binding, reply);
+      // A forwarded stop word in a place is not the person's own word for that place: recorded, the chat's own stop only.
+      if (inPlace && event.forwarded) this.audit(binding, chat.kind, "refused", { result: "forwarded" });
+      const line = inPlace && !event.forwarded && this.extension?.stopIn ? await this.extension.stopIn(adapter, binding, event).catch((error: unknown) => { this.log.note("stop_in_failed", error); return null; }) : null;
+      if (line === null) await this.onStop(binding, reply);
+      else {
+        const result = await this.stopWork(binding);
+        this.audit(binding, binding.kind, "stop", { sessionId: binding.pointerSessionId, result: result === "idle" ? "place" : "stopped" });
+        await reply(result === "failed" ? `${line}\n멈추지 못한 일이 있습니다. PC에서 멈춰 주세요.` : line);
+      }
       return null;
+    }
+    // 0.5.8 51c: a line inside a place (a topic, a thread, a reply, a module's channel) goes to the module next, after
+    // the chat's own gates; a line the module does not take goes on as any line does (never from a module's channel
+    // unless it is one of the chat's own words).
+    if (inPlace) {
+      if (binding.lockedAt || binding.pausedAt) {
+        this.audit(binding, chat.kind, "refused", { result: binding.lockedAt ? "locked" : "paused" });
+        await reply(binding.lockedAt ? TEXT.locked : TEXT.paused);
+        return null;
+      }
+      if (!command && this.extension?.placed && await this.extension.placed(adapter, binding, event, reply)) return null;
+      if (owner && !command) return null;
     }
     // What waited at the messenger and is not run is recorded whatever the chat's state (said only to an open one, below).
     if (event.skipped) this.audit(binding, chat.kind, "history.skipped", { result: `${event.skipped.count}${event.skipped.more ? "+" : ""}` });
@@ -1827,7 +1927,9 @@ export class ChannelCore {
 
   // Sending
 
-  private chatOf(binding: Binding): ChatRef {
+  /** The binding's DM, or (0.5.8 51c) a channel the mobile module made for it (`to.chatId`). */
+  private chatOf(binding: Binding, to?: MessagePlace): ChatRef {
+    if (to?.chatId && to.chatId !== binding.chatId) return { kind: binding.kind, botId: binding.botId, chatId: to.chatId, chatType: "group" };
     return { kind: binding.kind, botId: binding.botId, chatId: binding.chatId, chatType: "dm" };
   }
 
@@ -1871,7 +1973,7 @@ export class ChannelCore {
     const rows = (message.buttons ?? []).map((row) => row.map((spec) => {
       const token = randomBytes(16).toString("base64url");
       tokens.push(token);
-      this.channels.addButton({ token, bindingId: binding.id, chatId: binding.chatId, userId: binding.userId, sessionId, itemId: spec.itemId ?? message.group?.itemId ?? `${base}:${spec.set ?? spec.kind}`, kind: spec.kind, data: spec.data === undefined ? null : JSON.stringify(spec.data), createdAt: this.now(), expiresAt: this.now() + (spec.ttl ?? BUTTON_TTL) });
+      this.channels.addButton({ token, bindingId: binding.id, chatId: message.to?.chatId ?? binding.chatId, userId: binding.userId, sessionId, itemId: spec.itemId ?? message.group?.itemId ?? `${base}:${spec.set ?? spec.kind}`, kind: spec.kind, data: spec.data === undefined ? null : JSON.stringify(spec.data), createdAt: this.now(), expiresAt: this.now() + (spec.ttl ?? BUTTON_TTL) });
       return { label: spec.label, token };
     }));
     return { rows, tokens };
@@ -1884,8 +1986,14 @@ export class ChannelCore {
   private async say(adapter: ChannelAdapter, binding: Binding, key: string, message: Message, owner: { sessionId?: string | null; requestId?: string | null } = {}): Promise<string | null> {
     if (this.gateOf(binding.id) !== "open") return null;
     if (!this.channels.owe(key, { bindingId: binding.id, ...owner }) && this.channels.outbox(key)?.state !== "pending") return null;
+    // 0.5.8 51c: something of a conversation the mobile module placed (an expert's topic) goes to that place.
+    if (!message.to && owner.sessionId) {
+      const to = this.extension?.placeFor?.(binding, owner.sessionId) ?? null;
+      if (to) message = { ...message, to };
+    }
     const { rows, tokens } = this.buttons(binding, message, key);
-    const messageId = await this.attempt(adapter, this.chatOf(binding), key, { text: message.text, ...(rows.length ? { buttons: rows } : {}), ...(message.silent ? { silent: true } : {}), ...(message.webApp ? { webApp: message.webApp } : {}), ...(message.files?.length ? { files: message.files } : {}), ...(message.markdown ? { markdown: true } : {}), ...(message.tail ? { tail: message.tail } : {}), ...(message.head ? { head: message.head } : {}), ...(message.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
+    const to = message.to;
+    const messageId = await this.attempt(adapter, this.chatOf(binding, to), key, { ...(to?.thread ? { thread: to.thread } : {}), ...(to?.replyTo ? { replyTo: to.replyTo } : {}), ...(to?.broadcast ? { broadcast: true } : {}), text: message.text, ...(message.marks?.length ? { marks: message.marks } : {}), ...(message.plain ? { plain: true } : {}), ...(rows.length ? { buttons: rows } : {}), ...(message.silent ? { silent: true } : {}), ...(message.webApp ? { webApp: message.webApp } : {}), ...(message.files?.length ? { files: message.files } : {}), ...(message.markdown ? { markdown: true } : {}), ...(message.tail ? { tail: message.tail } : {}), ...(message.head ? { head: message.head } : {}), ...(message.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
     if (messageId && tokens.length) this.channels.setButtonMessage(tokens, messageId);
     return messageId;
   }
@@ -1902,6 +2010,8 @@ export class ChannelCore {
 
   /** What leaves the PC: text and button labels with the secrets hidden. */
   private scrubbed(out: Out, adapter?: ChannelAdapter): Out {
+    // The module's own marks (cards) hold only while the scrubber changes nothing (their offsets would move otherwise).
+    if (!out.markdown && out.marks?.length && this.log.scrub(`${out.text}${out.tail ?? ""}`) !== out.text) { const { marks: _dropped, ...unmarked } = out; out = unmarked; }
     const { markdown, tail = "", head, tablesInFile, ...rest } = out;
     // Redacted first, then made readable; formatted() reads the readable text again (comfort of unit 14).
     // The channel's own lines go after it as plain text: never inside the answer's code block.
@@ -2173,7 +2283,9 @@ export class ChannelCore {
         const footer = final.label === "끝남" && final.turn && footerOn(binding, this.footer) ? footerWords(this.manager, session, final.endId, final.turn.startedAt) : "";
         const lines = [...going.notes, ...(footer ? (going.notes.length ? ["", footer] : [footer]) : [])];
         const tail = `${final.message.tail ?? ""}${lines.length ? `\n\n${lines.join("\n")}` : ""}`;
-        messageId = await this.attempt(adapter, this.chatOf(binding), row.key, { text: final.message.text, ...(final.message.head ? { head: final.message.head } : {}), ...(tail ? { tail } : {}), ...(rows.length ? { buttons: rows } : {}), ...(going.files.length ? { files: going.files } : {}), ...(final.message.markdown ? { markdown: true } : {}), ...(going.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
+        // 0.5.8 54b: an answer a module places (an ask about a run: that run's topic / thread); none: the main line, as before.
+        const to = this.extension?.answerPlace?.(binding, session.id) ?? null;
+        messageId = await this.attempt(adapter, this.chatOf(binding, to ?? undefined), row.key, { ...(to?.thread ? { thread: to.thread } : {}), ...(to?.replyTo ? { replyTo: to.replyTo } : {}), text: final.message.text, ...(final.message.head ? { head: final.message.head } : {}), ...(tail ? { tail } : {}), ...(rows.length ? { buttons: rows } : {}), ...(going.files.length ? { files: going.files } : {}), ...(final.message.markdown ? { markdown: true } : {}), ...(going.tablesInFile ? { tablesInFile: true } : {}) }, { bindingId: binding.id, kind: "work" });
       } finally {
         for (const path of going.temp) rmSync(path, { recursive: true, force: true });
       }
@@ -2287,9 +2399,21 @@ export class ChannelCore {
       await this.ack(adapter, event.ackHandle, binding.lockedAt ? "채널이 잠겨 있습니다" : "채널이 멈춰 있습니다");
       return null;
     }
+    // Security round, finding 2: the messenger's command level, for EVERY button kind (cards, approvals, offers, talks),
+    // before the press is used — a refused press stays live for when the level allows it.
+    const level = this.commandLevel?.(binding.kind) ?? "all";
+    let pressed: Record<string, unknown> = {};
+    try { pressed = row.data ? (JSON.parse(row.data) as Record<string, unknown>) : {}; } catch { pressed = {}; }
+    if (!messengerMay(level, row.kind, typeof pressed.o === "string" ? pressed.o : null)) {
+      this.audit(binding, chat.kind, "refused", { target: row.kind, result: `level:${level}` });
+      await this.ack(adapter, event.ackHandle, level === "off" ? "메신저 지휘가 꺼져 있습니다" : "PC에서 정해 주세요");
+      await this.post(adapter, chat, `ack:${chat.kind}:${chat.botId}:${event.eventId}:level`, binding.id, { text: levelLine(level, binding.kind) });
+      return null;
+    }
     // One press, before it expires. Taken first, so two presses cannot both act.
     const now = this.now();
     if (!this.channels.useButton(event.token, now)) {
+      if (row.usedAt !== null && this.extension?.pressedBefore && await this.extension.pressedBefore(adapter, binding, event, row)) return null;
       await this.ack(adapter, event.ackHandle, row.usedAt !== null ? TEXT.handled : TEXT.expired);
       return null;
     }

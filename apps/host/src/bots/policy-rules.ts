@@ -303,12 +303,36 @@ export function urlHosts(words: string[]): string[] {
   return hosts;
 }
 
+/**
+ * 0.5.8 53b, review F3: global options that take a value BEFORE the sub-command (`git -C . push`, `gh -R o/r issue
+ * create`, `npm --tag beta publish`). Their values are not sub-commands; every other word starting with `-` is an option
+ * on its own, as before.
+ */
+const VALUED_OPTIONS: Record<string, Set<string>> = {
+  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"]),
+  gh: new Set(["-R", "--repo"]),
+  npm: new Set(["--registry", "--tag", "--prefix", "--access", "--otp", "--userconfig", "--cache", "-C", "--workspace", "-w"]),
+  pnpm: new Set(["--registry", "--tag", "--prefix", "--access", "--otp", "--filter", "-F", "-C", "--dir"]),
+  yarn: new Set(["--registry", "--tag", "--cwd", "--access", "--otp"]),
+  bun: new Set(["--registry", "--tag", "--cwd", "--access"]),
+};
+function subcommands(program: string, args: readonly string[]): string[] {
+  const valued = VALUED_OPTIONS[program];
+  const out: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word.startsWith("-")) { if (valued?.has(word)) index += 1; continue; }
+    out.push(word);
+  }
+  return out;
+}
+
 /** The outside effect of one simple command, by the table below, or null. */
 function commandEffect(command: SimpleCommand): OutsideEffect | null {
   const { programs, words } = programChain(command);
   const program = programs.at(-1) ?? "";
   const args = words.slice(1);
-  const sub = args.filter((word) => !word.startsWith("-"));
+  const sub = subcommands(program, args);
   if (["sendmail", "mail", "mailx", "mutt", "neomutt", "msmtp", "swaks", "s-nail", "ssmtp", "mpack"].includes(program)) return "send_email";
   if (program === "git" && sub[0] === "send-email") return "send_email";
   if (program === "workbench-remote") return "send_message";
@@ -332,7 +356,9 @@ function commandEffect(command: SimpleCommand): OutsideEffect | null {
     const method = (() => {
       for (let index = 0; index < args.length; index += 1) {
         const word = args[index]!;
-        const value = /^(-X|--request|--method)$/.test(word) ? args[index + 1] : /^(--request|--method)=(.+)$/.exec(word)?.[2] ?? /^-X(.+)$/.exec(word)?.[1];
+        // review F3: also a short cluster ending in X (`-sX POST`) or holding it (`-sXPOST`, `-XPOST`).
+        const value = /^(-X|--request|--method)$/.test(word) || /^-[a-zA-WYZ]+X$/.test(word) ? args[index + 1]
+          : /^(--request|--method)=(.+)$/.exec(word)?.[2] ?? /^-[a-zA-WYZ]*X(.+)$/.exec(word)?.[1];
         if (value) return value.toUpperCase();
       }
       if (/^(http|https|xh|httpie)$/.test(program) && /^(POST|PUT|PATCH|DELETE)$/i.test(sub[0] ?? "")) return sub[0]!.toUpperCase();

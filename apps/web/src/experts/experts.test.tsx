@@ -231,17 +231,13 @@ describe("the expert plan on the creator's surface (PlanPanel)", () => {
 });
 
 describe("지금 and the badges", () => {
-  it("one card per offered case and one quiet line per expert's candidates; folds once seen", async () => {
+  it("0.5.8: the cases and memory candidates are cards of the one list now — none of the 0.5.7 case cards or memory lines here", async () => {
     const api = fakeApi(gateway());
-    const onOpenExpert = vi.fn();
-    const view = render(<NowExperts api={api} state={stateWith()} onOpenExpert={onOpenExpert} />);
-    expect(await screen.findByText("새 K-MFQ 타당도 논문 2편")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "「MFT 연구 전문가」 기억 후보 1개" }));
-    expect(onOpenExpert).toHaveBeenCalledWith(home);
+    const view = render(<NowExperts api={api} state={stateWith()} />);
+    await waitFor(() => expect(api.calls.some((call) => call.path.startsWith("/api/experts"))).toBe(true));
+    expect(screen.queryByText("새 K-MFQ 타당도 논문 2편")).toBeNull();
+    expect(screen.queryByRole("button", { name: "「MFT 연구 전문가」 기억 후보 1개" })).toBeNull();
     view.unmount();
-    forgetExpertReads();
-    render(<NowExperts api={api} state={stateWith()} onOpenExpert={onOpenExpert} />);
-    expect(await screen.findByText("전문가가 알린 것: 사안 1, 기억 후보 1")).toBeTruthy();
   });
   it("an expert's conversation carries the badge; the sender line names the expert and the mission", () => {
     render(<RoleBadge session={{ id: "s", expert: { expertId: "e1", missionId: "m1" } } as Session} />);

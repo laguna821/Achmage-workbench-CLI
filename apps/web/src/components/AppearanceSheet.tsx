@@ -1,5 +1,6 @@
 import { WINDOW_KEYS_PREFS, type WindowKeysPref } from "./WindowKeys.tsx";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, useSyncExternalStore } from "react";
+import { paintLine, readPaint, subscribePaint } from "../finish-backdrop.ts";
 import { PROVIDER_LABEL, type Provider } from "@workbench/contracts";
 import {
   FONT_PRESETS,
@@ -129,7 +130,7 @@ function UiFontRow({ value, onChange }: { value: string; onChange: (font: string
     </> : null} />;
 }
 
-export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, onPalette, uiFont = "pretendard", onUiFont, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "normal", onChatWidth }: {
+export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, onPalette, uiFont = "pretendard", onUiFont, finish = "classic", onFinish, reduceTransparency = false, onReduceTransparency, finishPaint = "auto", onFinishPaint, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "normal", onChatWidth }: {
   target: SheetTarget;
   onTarget: (target: SheetTarget) => void;
   themePref: ThemePref;
@@ -140,6 +141,14 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
   onPalette?: (set: PaletteSet) => void;
   uiFont?: string;
   onUiFont?: (font: string) => void;
+  /** 마감 (unit G): 클래식 (today's look) or HIG; 투명 효과 줄이기 makes HIG's glass opaque. */
+  finish?: "classic" | "hig";
+  onFinish?: (finish: "classic" | "hig") => void;
+  reduceTransparency?: boolean;
+  onReduceTransparency?: (reduce: boolean) => void;
+  /** 그리기 (under HIG): 자동 (the start-up check decides; its result is said in a line), 전체 효과, 가볍게. */
+  finishPaint?: "auto" | "full" | "light";
+  onFinishPaint?: (paint: "auto" | "full" | "light") => void;
   usagePlace?: UsagePlace;
   onUsagePlace?: (place: UsagePlace) => void;
   /** 메모리 표시: the app's memory at the right end of the window's bottom line. */
@@ -173,6 +182,11 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
           {SET_GROUPS.map(({ mode, label }) => <SetSwatches key={mode} mode={mode} label={label} value={palette[mode]} onPick={onPalette} />)}
           <p className="palette-credit">{PALETTE_CREDIT}</p>
         </>} /> : null}
+      {onFinish ? <SettingsRow label="마감" hint="클래식은 지금까지의 모습입니다. HIG는 색 조합은 그대로 두고, 은은한 빛이 도는 바탕 위에 유리 같은 목록 칸과 둥근 판, 선 아이콘으로 보입니다. 메뉴와 칸의 자리는 같습니다."
+        control={<Segmented label="마감" value={finish} onChange={onFinish} options={[{ value: "classic", label: "클래식" }, { value: "hig", label: "HIG" }]} />} /> : null}
+      {onReduceTransparency && finish === "hig" ? <SettingsRow label="투명 효과 줄이기" hint="HIG의 유리처럼 비치는 칸과 메뉴를 불투명하게, 바탕을 한 가지 색으로 바꿉니다. 글이 더 또렷하고 느린 컴퓨터에서 가볍습니다. 클래식에는 처음부터 투명 효과가 없습니다."
+        control={<Segmented label="투명 효과 줄이기" value={reduceTransparency ? "on" : "off"} onChange={(next) => onReduceTransparency(next === "on")} options={[{ value: "off", label: "끄기" }, { value: "on", label: "켜기" }]} />} /> : null}
+      {onFinishPaint && finish === "hig" ? <FinishPaintRow value={finishPaint} onChange={onFinishPaint} /> : null}
       <SettingsRow label="화면 모양" hint="시스템 따라는 컴퓨터의 밝게, 어둡게 설정을 따릅니다."
         control={<Segmented label="화면" className="theme-choice" value={themePref} onChange={onThemePref} options={THEME_PREFS.map(({ id, label }) => ({ value: id, label }))} />} />
       {onUiFont ? <UiFontRow value={uiFont} onChange={onUiFont} /> : null}
@@ -241,3 +255,10 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
   </div>;
 }
 
+
+/** 그리기 (unit G): never silent — under 자동 one plain line says what the start-up check chose and why. */
+export function FinishPaintRow({ value, onChange }: { value: "auto" | "full" | "light"; onChange: (paint: "auto" | "full" | "light") => void }) {
+  const state = useSyncExternalStore(subscribePaint, readPaint, readPaint);
+  return <SettingsRow label="그리기" hint={value === "auto" ? paintLine(state) : value === "full" ? "그림자와 빛을 모두 그립니다. 느린 컴퓨터에서는 스크롤이 무거울 수 있습니다." : "그림자를 빼고 가볍게 그립니다. 바탕의 빛과 유리 같은 칸은 그대로입니다."}
+    control={<Segmented label="그리기" value={value} onChange={onChange} options={[{ value: "auto", label: "자동" }, { value: "full", label: "전체 효과" }, { value: "light", label: "가볍게" }]} />} />;
+}

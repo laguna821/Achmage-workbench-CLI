@@ -1,0 +1,101 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import { HttpError } from "../errors.ts";
+import { readDraft } from "./draft.ts";
+import { expertPlanMarkdown, starterDraft, TALK_RECOMMENDED } from "./expert-draft.ts";
+import { handleExperts } from "./expert-http.ts";
+import { talkCommands } from "./talk-tool.ts";
+import { cleanTalkKits, expertWithDesk, settleTalk, talkKit, type TalkKit } from "./talk-kit.ts";
+
+// The routes the screens call (inside /api/experts, as main.ts mounts them before the experts' own), and the expert
+// creator's question "how often does it speak first" with its recommended answer.
+
+const servers: Server[] = [];
+afterEach(async () => { for (const server of servers.splice(0)) await new Promise<void>((done) => server.close(() => done())); await cleanTalkKits(); });
+
+async function serve(kit: TalkKit) {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    try {
+      if (!((await kit.wire.http(req, res, url)) || (await handleExperts(kit.experts, req, res, url)))) { res.writeHead(404); res.end("{}"); }
+    } catch (error) {
+      res.writeHead(error instanceof HttpError ? error.status : 500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: error instanceof HttpError ? error.code : "error", message: (error as Error).message }));
+    }
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  servers.push(server);
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(base + path, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, body: await response.json() as Record<string, any> };
+  };
+}
+
+describe("/api/experts … talk routes", () => {
+  it("frequency, the home list, take, the 줄거리 with its revision, keep, 해 보자, the attention number — and the experts' routes still answer", async () => {
+    const kit = await talkKit();
+    const call = await serve(kit);
+    const { expert, desk } = expertWithDesk(kit);
+    expect((await call("GET", `/api/experts/${expert.id}`)).body.expert.id).toBe(expert.id);
+    expect((await call("PUT", `/api/experts/${expert.id}/talk/frequency`, { frequency: "daily_short" })).body.frequency).toBe("daily_short");
+    expect((await call("PUT", `/api/experts/${expert.id}/talk/frequency`, { frequency: "always" })).status).toBe(400);
+    await talkCommands(() => kit.wire.talk).talk!.run({ sessionId: desk.id, args: ["offer", "--kind", "link", "--title", "연결", "--body", "두 문장. 입니다."], input: "" });
+    const list = await call("GET", "/api/experts/talk/topics");
+    expect(list.body.topics).toHaveLength(1);
+    const taken = await call("POST", `/api/experts/talk/topics/${list.body.topics[0].id}/take`, {});
+    expect(taken.status).toBe(200);
+    await settleTalk(kit);
+    const talkId = taken.body.talk.id as string;
+    const thread = await call("GET", `/api/experts/talk/talks/${talkId}/thread`);
+    expect(thread.body.text).toContain("우리가 어디까지 이야기했나");
+    expect((await call("PUT", `/api/experts/talk/talks/${talkId}/thread`, { text: "내가 다시 씀\n", expectedRevision: thread.body.revision })).body.revision).toBe(thread.body.revision + 1);
+    expect((await call("PUT", `/api/experts/talk/talks/${talkId}/thread`, { text: "옛 판", expectedRevision: thread.body.revision })).status).toBe(409);
+    kit.claude.finish(taken.body.talk.sessionId);
+    await kit.manager.send(taken.body.talk.sessionId, "p1", "내 말 하나", [], null, null, "queue");
+    await settleTalk(kit);
+    const kept = await call("POST", `/api/experts/talk/talks/${talkId}/keep`);
+    expect(kept.body).toMatchObject({ where: "expert", mine: 1 });
+    expect((await call("GET", `/api/experts/${expert.id}/talks`)).body.talks).toHaveLength(1);
+    expect((await call("GET", `/api/experts/${expert.id}/talk`)).body.settings.frequency).toBe("daily_short");
+    expect((await call("GET", "/api/experts/talk/attention")).body).toMatchObject({ daily: 3, said: 1, line: "오늘 먼저 꺼낸 말 1 / 3" });
+    expect((await call("PUT", "/api/experts/talk/attention", { daily: 5 })).body.line).toBe("오늘 먼저 꺼낸 말 1 / 5");
+    const coffee = await call("POST", `/api/experts/${expert.id}/talks`, { subject: "그냥 이야기" });
+    expect(coffee.status).toBe(201);
+    expect(coffee.body.subject).toBe("그냥 이야기");
+    expect((await call("GET", "/api/experts/talk/template")).body.own).toBe(false);
+    expect((await call("PUT", "/api/experts/talk/template", { text: "앞머리 없음" })).status).toBe(400);
+  });
+
+  it("a paired device reads, and writes nothing here (its screens are a later unit)", async () => {
+    const kit = await talkKit();
+    const call = await serve(kit);
+    const { expert } = expertWithDesk(kit);
+    const device = { "x-workbench-device": "phone-1" };
+    expect((await call("GET", `/api/experts/${expert.id}/talk`, undefined, device)).status).toBe(200);
+    expect((await call("POST", `/api/experts/${expert.id}/talks`, {}, device)).status).toBe(403);
+    expect((await call("PUT", "/api/experts/talk/attention", { daily: 9 }, device)).status).toBe(403);
+    expect((await call("POST", `/api/experts/${expert.id}/talk/topic-now`, {}, device)).status).toBe(403);
+  });
+});
+
+describe("the expert creator asks how often it speaks first (recommended: 주 1회)", () => {
+  const scrub = (text: string) => text;
+  it("every starter carries the recommended answer; the plan says it and the choices; a wrong word is refused with the field named", () => {
+    expect(TALK_RECOMMENDED).toBe("weekly");
+    const draft = starterDraft("research");
+    expect(draft.expert!.talkFrequency).toBe("weekly");
+    const read = readDraft(JSON.parse(JSON.stringify(draft)), { workId: null, scrub, entrance: "expert" });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.draft.expert!.talkFrequency).toBe("weekly");
+    const plan = expertPlanMarkdown({ ...read.draft, readiness: [], hash: "h", at: 0, by: { kind: "person" } } as never);
+    expect(plan).toContain("- 먼저 말 거는 빈도(이야깃거리): 주 1회 (고를 수 있는 것: 부를 때만 / 주 1회 / 주 3회 / 매일 짧게).");
+    const none = readDraft(JSON.parse(JSON.stringify({ ...draft, expert: { ...draft.expert, talkFrequency: null } })), { workId: null, scrub, entrance: "expert" });
+    expect(none.ok && expertPlanMarkdown({ ...none.draft, readiness: [], hash: "h", at: 0, by: { kind: "person" } } as never)).toContain("부를 때만 — 권장: 주 1회");
+    const bad = readDraft(JSON.parse(JSON.stringify({ ...draft, expert: { ...draft.expert, talkFrequency: "hourly" } })), { workId: null, scrub, entrance: "expert" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.errors.join(" ")).toContain("expert.talkFrequency");
+  });
+});

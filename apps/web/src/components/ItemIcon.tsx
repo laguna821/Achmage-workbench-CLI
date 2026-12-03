@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Artifact } from "@workbench/contracts";
-import type { IconName } from "./Icon.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
+import { ITEM_GLYPH, useHigFinish } from "../finish-icons.ts";
 import chat from "../vendor/icons8-liquid-glass/chat.png";
 import document from "../vendor/icons8-liquid-glass/document.png";
 import file from "../vendor/icons8-liquid-glass/file.png";
@@ -30,6 +31,8 @@ const ART: Record<ItemKind, string> = {
 };
 
 export function ItemIcon({ kind, size = 16, className }: { kind: ItemKind; size?: number; className?: string }) {
+  // HIG 마감 (unit G): the kind as a line glyph in the text colour (finish-icons.ts); 클래식 keeps the tinted picture.
+  if (useHigFinish()) return <span className={`item-icon item-line item-${kind}${className ? ` ${className}` : ""}`} style={{ width: size, height: size }} aria-hidden="true"><Icon name={ITEM_GLYPH[kind]} size={size} /></span>;
   const style = { width: size, height: size, "--item-art": `url("${ART[kind]}")` } as CSSProperties;
   return <span className={`item-icon item-${kind}${className ? ` ${className}` : ""}`} style={style} aria-hidden="true" />;
 }

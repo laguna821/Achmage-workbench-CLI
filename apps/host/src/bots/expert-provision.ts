@@ -30,6 +30,8 @@ export type ExpertMakerHooks = {
     setEnabled(scheduleId: string, enabled: boolean): void;
     attachGrant?(missionId: string, grantId: string): void;
   };
+  /** (0.5.8 52a) The plan's 먼저 말 거는 빈도 applied to the expert it made (talk-wire.ts sets it; absent: 부를 때만). */
+  talkFrequency?: (expertId: string, frequency: import("@workbench/contracts").TalkFrequency) => void;
   /** The broker's grant for a within-grant mission (idempotent on subject and hash). */
   createGrant?: (draft: GrantDraft, subject: GrantSubject, workId: string, revisionHash: string) => string;
 };
@@ -52,6 +54,9 @@ export class ExpertMaker {
   private readonly options: ExpertMakerOptions;
   private readonly driving = new Map<string, Promise<ProvisionOperation>>();
   constructor(options: ExpertMakerOptions) { this.options = options; }
+
+  /** (0.5.8 52a, talk-wire.ts) How the plan's 먼저 말 거는 빈도 is applied to the expert made. */
+  setTalkFrequency(apply: ExpertMakerHooks["talkFrequency"]) { this.options.hooks.talkFrequency = apply; }
 
   private get store() { return this.options.bots.provisions; }
   private get hooks() { return this.options.hooks; }
@@ -149,7 +154,9 @@ export class ExpertMaker {
     const expertId = this.expertIdOf(operation);
     const expert = revision.expert;
     this.options.transaction(() => {
-      const made = this.hooks.experts.exists(expertId) ? this.hooks.experts.get(expertId)! : this.hooks.experts.create({ name: expert.name, provider: expert.provider, model: expert.model ?? null, effort: expert.effort ?? null, role: expert.role, skills: expert.skills }, expertId);
+      const existed = this.hooks.experts.exists(expertId);
+      const made = existed ? this.hooks.experts.get(expertId)! : this.hooks.experts.create({ name: expert.name, provider: expert.provider, model: expert.model ?? null, effort: expert.effort ?? null, role: expert.role, skills: expert.skills }, expertId);
+      if (!existed && expert.talkFrequency && !expert.expertId) this.hooks.talkFrequency?.(made.id, expert.talkFrequency);
       this.fault("expert", "between");
       this.store.step(operation.id, "expert", { state: "done", made: { expertId: made.id, homeWorkId: made.homeWorkId } }, this.now());
     });

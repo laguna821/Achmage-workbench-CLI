@@ -19,9 +19,13 @@ import "./styles/chat-note.css";
 import "./styles/motion.css";
 // Last: the control family (Hallmark U2) paints every key, row, tab, item, chip, card and field.
 import "./styles/controls.css";
+// HIG 마감 (unit G): inert unless <html data-finish="hig"> (설정 › 화면 › 마감).
+import "./styles/finish-hig.css";
+import { watchFinishBackdrop } from "./finish-backdrop.ts";
 
 readToken();
 applyFirstPaintTheme();
+watchFinishBackdrop();
 
 // Report UI errors to the local gateway log so failures in the desktop webview are visible.
 function report(message: string) {

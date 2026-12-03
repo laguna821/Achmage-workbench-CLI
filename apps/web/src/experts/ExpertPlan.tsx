@@ -1,4 +1,4 @@
-import { PROVIDER_LABEL, type ExpertDraft, type ProposalRevision } from "@workbench/contracts";
+import { PROVIDER_LABEL, TALK_FREQUENCY_LABEL, type ExpertDraft, type ProposalRevision } from "@workbench/contracts";
 import type { State } from "../state.ts";
 import { SectionLabel } from "../components/ui/SectionLabel.tsx";
 import { when } from "../team/team-words.ts";
@@ -26,6 +26,7 @@ export function ExpertPlanSections({ revision, state, expertName }: { revision: 
             <dt>맡는 일</dt><dd>{expert.keeps}</dd>
             <dt>엔진</dt><dd>{expert.provider ? PROVIDER_LABEL[expert.provider] : "기본 엔진"}{expert.model ? ` · ${expert.model}` : ""}</dd>
             <dt>스킬</dt><dd>{expert.skills.length ? expert.skills.join(", ") : "없음"}</dd>
+            <dt>먼저 말 거는 빈도</dt><dd data-plan-talk-frequency="">{TALK_FREQUENCY_LABEL[expert.talkFrequency ?? "on_call"]}{expert.talkFrequency ? "" : " (정하지 않으면 부를 때만)"} · 답하지 않은 이야깃거리는 사흘 뒤 사라집니다</dd>
           </dl>
         )}
       </div>

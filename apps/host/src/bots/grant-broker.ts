@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
-import { OUTSIDE_EFFECTS, type ApprovalGrant, type GrantDraft, type GrantHold, type GrantSubject, type GrantUsage, type OutsideEffect, type PermissionRequest, type PolicyDecision, type Provider, type RequestActor } from "@workbench/contracts";
+import { OUTSIDE_EFFECTS, OUTWARD_DRAFT_FIRST, type ApprovalGrant, type GrantDraft, type GrantHold, type GrantSubject, type GrantUsage, type OutsideEffect, type PermissionRequest, type PolicyDecision, type Provider, type RequestActor } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import { realTarget } from "../providers/gemini-map.ts";
 import { readGrant } from "./draft.ts";
 import { GrantStore } from "./grant-store.ts";
-import { decide, denyResolve, plainResolve, type PolicyContext } from "./policy-decide.ts";
+import { decide, denyResolve, effectOf, plainResolve, type PolicyContext } from "./policy-decide.ts";
 import { effectOfTool, inside, type FixedDeny } from "./policy-rules.ts";
 import { parseCommandLine, plainLine, programChain } from "./policy-command.ts";
 import { isCoveredFetchProgram, readFetch } from "./policy-net.ts";
@@ -43,6 +43,17 @@ export type GrantBrokerOptions = {
   /** Grants changed (screens listen). */
   changed?: (grant: ApprovalGrant) => void;
   now?: () => number;
+  /**
+   * 0.5.8 53b: the line a conversation under a grant gets when its engine tries an outside effect itself — the draft
+   * that waits on the person's card, or "make a draft", or (no draft tool there) "this conversation does not send".
+   * Absent: OUTWARD_DRAFT_FIRST.
+   */
+  outward?: (sessionId: string, request: PermissionRequest) => string;
+  /**
+   * 0.5.8 53b (review F2): whether a conversation is a project team member's (its session carries `teamMember`, set by
+   * provisioning). Such a conversation gets the draft rule whatever its grant is — revoked, expired or none at all.
+   */
+  member?: (sessionId: string) => boolean;
 };
 
 /** The ready-made read-only grant: reads anywhere outside the deny list, reading the project's other conversations, safe fetches; nothing written, run or sent. */
@@ -441,18 +452,10 @@ export class GrantBroker {
       const view = this.options.view(sessionId);
       if (!grant || grant.state === "revoked" || !view) for (const request of requests) notAdded.push({ request, why: "넓힐 허락 범위가 없습니다(거둔 범위이거나 원본 확인 턴)." });
       else {
-        let draft = draftOf(grant);
-        for (const request of requests) {
-          const candidate = widenFor(draft, request, view);
-          if (typeof candidate === "string") { notAdded.push({ request, why: candidate }); continue; }
-          try { this.read(candidate); } catch (error) { notAdded.push({ request, why: error instanceof Error ? error.message : String(error) }); continue; }
-          const probe: ApprovalGrant = { ...grant, ...candidate };
-          const decision = decide(this.contextFor({ ...view, requestId: null }, probe, false), hold.actor ?? { kind: "team", runId: "", stepId: "" }, request);
-          if (decision.decision !== "allow") { notAdded.push({ request, why: decision.decision === "deny" ? decision.message : decision.decision === "hold" ? decision.message : "사람이 확인해야 하는 일(바깥으로 보내는 일)이라 넣지 않습니다." }); continue; }
-          draft = candidate;
-          added.push(request);
-        }
-        if (added.length) grant = this.widen(grant.id, draft);
+        const plan = this.additions(grant, view, requests, hold.actor);
+        added.push(...plan.added);
+        notAdded.push(...plan.notAdded);
+        if (added.length) grant = this.widen(grant.id, plan.draft);
       }
     }
     this.clearHold(sessionId, requestId);
@@ -462,6 +465,95 @@ export class GrantBroker {
       decision: { decision: "ask" }, rule: `person:${choice}`, grantId: hold.grantId,
     });
     return { grant, requests, added, notAdded };
+  }
+
+  /**
+   * What 「범위에 추가」 adds for these requests to this grant (the same rule the hold card uses): the widened draft, and per
+   * request whether it went in or why not. Nothing is written here.
+   */
+  private additions(grant: ApprovalGrant, view: GrantSessionView, requests: PermissionRequest[], actor: RequestActor | null): { draft: GrantDraft; added: PermissionRequest[]; notAdded: { request: PermissionRequest; why: string }[] } {
+    let draft = draftOf(grant);
+    const added: PermissionRequest[] = [];
+    const notAdded: { request: PermissionRequest; why: string }[] = [];
+    for (const request of requests) {
+      const candidate = widenFor(draft, request, view);
+      if (typeof candidate === "string") { notAdded.push({ request, why: candidate }); continue; }
+      try { this.read(candidate); } catch (error) { notAdded.push({ request, why: error instanceof Error ? error.message : String(error) }); continue; }
+      const probe: ApprovalGrant = { ...grant, ...candidate };
+      const decision = decide(this.contextFor({ ...view, requestId: null }, probe, false), actor ?? { kind: "team", runId: "", stepId: "" }, request);
+      if (decision.decision !== "allow") { notAdded.push({ request, why: decision.decision === "deny" ? decision.message : decision.decision === "hold" ? decision.message : "사람이 확인해야 하는 일(바깥으로 보내는 일)이라 넣지 않습니다." }); continue; }
+      draft = candidate;
+      added.push(request);
+    }
+    return { draft, added, notAdded };
+  }
+
+  /**
+   * 0.5.8 Z2 (the record suggests, the person widens): whether ONE request of a conversation under `grantId` could go into
+   * the grant by the 「범위에 추가」 rule, and whether the grant already allows it. Nothing is written.
+   */
+  additionFor(grantId: string, sessionId: string, request: PermissionRequest): { ok: true } | { ok: false; why: string; covered?: boolean } {
+    const grant = this.get(grantId);
+    const view = this.options.view(sessionId);
+    if (!grant || grant.state === "revoked" || !view) return { ok: false, why: "넓힐 허락 범위나 그 대화가 없습니다." };
+    const now = decide(this.contextFor({ ...view, requestId: null }, grant, false), { kind: "team", runId: "", stepId: "" }, request);
+    if (now.decision === "allow") return { ok: false, why: "이미 허락 범위 안입니다.", covered: true };
+    const plan = this.additions(grant, view, [request], null);
+    return plan.added.length ? { ok: true } : { ok: false, why: plan.notAdded[0]?.why ?? "넣을 수 없습니다." };
+  }
+
+  /**
+   * 0.5.8 Z2: the person pressed 「범위에 넣기」 on a suggestion — a new grant revision exactly as 「범위에 추가」 makes it
+   * (same rule, same checks), and one record row of the person's choice and place.
+   */
+  addFromRecord(grantId: string, sessionId: string, request: PermissionRequest, place: string): { grant: ApprovalGrant; added: boolean; why: string | null } {
+    const grant = this.require(grantId);
+    const view = this.options.view(sessionId);
+    if (grant.state === "revoked" || !view) throw new HttpError(409, "grant_revoked", "넓힐 허락 범위나 그 대화가 없습니다.");
+    const plan = this.additions(grant, view, [request], null);
+    const next = plan.added.length ? this.widen(grant.id, plan.draft) : grant;
+    this.options.store.audit({
+      at: this.now(), sessionId, requestId: null, actor: { kind: "person" },
+      request: { kind: "other", targets: [], title: "기록을 보고 범위에 넣음(사람)", detail: `${place} · ${plan.added.length ? "넣음" : `넣지 못함: ${plan.notAdded[0]?.why ?? ""}`}`, tool: "suggest:add" },
+      decision: { decision: "ask" }, rule: "person:suggest-add", grantId,
+    });
+    return { grant: next, added: plan.added.length > 0, why: plan.added.length ? null : plan.notAdded[0]?.why ?? null };
+  }
+
+  /** 0.5.8 Z2: 「거두기」 on a suggestion — a new revision without that one line (nothing else changes). */
+  withdrawLine(grantId: string, field: "commands" | "tools" | "write" | "readPaths" | "hosts", entry: string, place: string): ApprovalGrant {
+    const grant = this.require(grantId);
+    const draft = draftOf(grant);
+    const drop = (list: string[]) => list.filter((value) => value !== entry);
+    if (field === "commands") draft.commands.allow = drop(draft.commands.allow);
+    else if (field === "tools") draft.tools = drop(draft.tools);
+    else if (field === "write") draft.files.write = Array.isArray(draft.files.write) ? drop(draft.files.write) : draft.files.write;
+    else if (field === "readPaths") draft.files.readPaths = drop(draft.files.readPaths ?? []);
+    else draft.network = { fetch: Array.isArray(draft.network.fetch) ? drop(draft.network.fetch) : draft.network.fetch };
+    const next = this.widen(grantId, draft);
+    this.options.store.audit({
+      at: this.now(), sessionId: "-", requestId: null, actor: { kind: "person" },
+      request: { kind: "other", targets: [], title: "쓰지 않는 허락 한 줄을 거둠(사람)", detail: `${place} · ${field}: ${this.options.scrub(entry)}`, tool: "suggest:withdraw" },
+      decision: { decision: "ask" }, rule: "person:suggest-withdraw", grantId,
+    });
+    return next;
+  }
+
+  /** A grant's every revision (the suggestions read when a line first appeared). */
+  revisionRows(grantId: string) { return this.options.store.revisions(grantId); }
+
+  /** The record of one grant, newest first, as far back as `since` (bounded). */
+  auditSince(grantId: string, since: number, cap = 5_000) {
+    const rows: ReturnType<GrantStore["auditRows"]> = [];
+    let before: number | null = null;
+    while (rows.length < cap) {
+      const page = this.options.store.auditRows({ grantId, limit: 500, before });
+      if (!page.length) break;
+      rows.push(...page);
+      before = page.at(-1)!.id;
+      if (page.at(-1)!.at < since || page.length < 500) break;
+    }
+    return rows.filter((row) => row.at >= since);
   }
 
   private scrubRequest(request: PermissionRequest): PermissionRequest {
@@ -501,10 +593,67 @@ export class GrantBroker {
     return this.options.store.auditRows(filter);
   }
 
-  /** What the adapters are handed (providers/types.ts `PolicyHook`). */
+  // ── 0.5.8 53b: what an engine under a grant may never do itself ──
+
+  /**
+   * An outside effect the rules recognise (send_message, send_email, publish, delete_outside, purchase), asked by an
+   * engine of a conversation under a grant (or under the read-only rules of a 원본 확인 턴): never run, whatever the
+   * grant's word for it is — "ask" too, and whoever runs the turn (a member, an unattended run, the person typing in a
+   * member's conversation). 0.5.7 answered "ask" here, which put the engine's own 허용 card in front of the person (PC or
+   * messenger) and ran the effect on 허용; 0.5.8 refuses it with ONE line that points to the draft waiting on the
+   * person's card, or asks the member for one (`workbench-team draft`). What goes outside is sent by the person, from
+   * their own mail program or messenger (bots/outward-service.ts). The fixed deny list keeps its own rule and line.
+   * Null: not an outside effect, or no grant concerns the conversation (0.5.6 / the unattended rule decide as before).
+   * `decide` (policy-decide.ts) and `decideFor` are unchanged (the 0.5.7 suites pin them); the adapters call `hook.decide`.
+   */
+  private outwardFor(sessionId: string, request: PermissionRequest): PolicyDecision | null {
+    const view = this.options.view(sessionId);
+    if (!view) return null;
+    // Review F2: the rule does not need a LIVE grant. A member's conversation, or one ever bound to a grant (the binding
+    // row stays when the grant is revoked), is under the draft rule; its effect is judged against the deny-all rules when
+    // no grant of its own is in force (the fixed deny list still first).
+    const grant = this.effectiveGrant(sessionId, view.requestId) ?? (this.drafting(sessionId) ? this.denyAllFor(view) : null);
+    if (!grant) return null;
+    const effect = request.effect ?? effectOf(request);
+    if (!effect) return null;
+    const unattended = Boolean(view.requestId && this.options.store.unattended(view.requestId));
+    // The fixed deny list first, as everywhere (its rule and line stay).
+    const plain = decide(this.contextFor(view, grant, unattended), view.actor, request);
+    if (plain.decision === "deny" && !plain.rule.startsWith("effect:")) return this.recorded(sessionId, view, request, plain);
+    let line = OUTWARD_DRAFT_FIRST;
+    try { line = this.options.outward?.(sessionId, request) ?? OUTWARD_DRAFT_FIRST; } catch { /* the default line */ }
+    return this.recorded(sessionId, view, request, { decision: "deny", rule: `effect:${effect}:draft`, message: line });
+  }
+
+  /**
+   * 53b (review F2) — THE rule that separates a member's conversation from the person's own: a conversation is under the
+   * draft rule when its session carries `teamMember` (provisioning marks every member conversation; it stays after the
+   * team is disbanded) OR the broker has a binding row for it (`grant_sessions`; a revoked grant keeps its rows). A
+   * conversation with neither — the person's own, never part of a team, never bound — keeps the 0.5.6 behaviour.
+   */
+  drafting(sessionId: string): boolean {
+    return Boolean(this.options.member?.(sessionId)) || this.options.store.grantOfSession(sessionId) !== null;
+  }
+
+  /** The deny-all rules (READ_ONLY_DRAFT's effects: every one "deny") for a member conversation with no grant in force. */
+  private denyAllFor(view: GrantSessionView): ApprovalGrant {
+    return { ...READ_ONLY_DRAFT, id: "draft-rule", revision: 1, state: "active", subject: { teamId: "draft-rule" }, workId: view.workId, approvedRevisionHash: "draft-rule:v1", createdAt: 0, updatedAt: 0 };
+  }
+
+  /** A refusal recorded and said, as `decideFor` records and says its own. */
+  private recorded(sessionId: string, view: GrantSessionView, request: PermissionRequest, decision: PolicyDecision): PolicyDecision {
+    this.options.store.audit({ at: this.now(), sessionId, requestId: view.requestId, actor: view.actor, request: this.scrubRequest(request), decision });
+    if (decision.decision === "deny" || decision.decision === "hold") this.say(sessionId, view.requestId, decision.decision, this.options.scrub(decision.message));
+    return decision;
+  }
+
+  /** What the adapters are handed (providers/types.ts `PolicyHook`). 0.5.8 53b: outside effects first (`outwardFor`). */
   readonly hook = {
-    governed: (sessionId: string) => this.governed(sessionId),
-    concerns: (sessionId: string) => this.concerns(sessionId),
-    decide: (sessionId: string, request: PermissionRequest) => this.decideFor(sessionId, request),
+    // 53b (review F2): a conversation ever bound to a grant stays strict after a revoke (its engine asks the broker about
+    // every action); a member's conversation of a team made without a grant asks the broker too (`concerns`), so an
+    // effect is refused there while everything else is asked as in 0.5.6.
+    governed: (sessionId: string) => this.governed(sessionId) || this.options.store.grantOfSession(sessionId) !== null,
+    concerns: (sessionId: string) => this.concerns(sessionId) || this.drafting(sessionId),
+    decide: (sessionId: string, request: PermissionRequest): PolicyDecision => this.outwardFor(sessionId, request) ?? this.decideFor(sessionId, request),
   };
 }

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ItemIcon } from "./ItemIcon.tsx";
-import { NowTeam } from "../team/NowTeam.tsx";
+import { NowCards } from "../cards/NowCards.tsx";
 import { NowExperts } from "../experts/NowExperts.tsx";
+import { NowTalk } from "../talk/NowTalk.tsx";
+import { NowWeekly } from "../sheets/Sheets.tsx";
 import { isKeptUnread } from "../kept-unread.ts";
 import { failure } from "../top-notice.ts";
 import Markdown from "react-markdown";
@@ -963,10 +965,18 @@ function NowHome({ api, state, open, onMode, grouped, onGrouped }: { api: Api; s
   const emptyLine = filter === "attention" ? "확인이 필요한 작업이 없습니다." : filter === "running" ? "지금 진행 중인 작업이 없습니다." : filter === "done" ? "아직 끝난 작업이 없습니다." : null;
   return (
     <div className="now-home">
-      {/* 0.5.7: what the project teams wait for (사람 / 회신) and 결과 확인 필요; the 제안 card (unit D2) goes in its `before`. */}
-      <NowTeam api={api} state={state} onOpenSession={(session) => open.session(session)}
-        // 0.5.7 C4: the cases experts offered (one card each) and memory candidates (one line per expert), folded once seen.
-        before={<NowExperts api={api} state={state} onOpenExpert={(work) => open.work(work)} onOpenProject={(work) => open.work(work)} onOpenSession={(session) => open.session(session)} />} />
+      {/* 0.5.8 51b: what waits for the person, from the ONE list (teams and experts): the cards, then the passages as
+          quiet rows; folded once seen. The 제안 cards whose plan is not yet a card go in its `before`. */}
+      <NowCards api={api} state={state} onOpenSession={(session) => open.session(session)} onOpenWork={(work) => open.work(work)}
+        before={<NowExperts api={api} state={state} onOpenSession={(session) => open.session(session)} />} />
+      {/* 0.5.8 52b: an expert's invitation (이야깃거리), a quiet row under the cards and passages; never counted. */}
+      <NowTalk api={api} state={state} onOpenSession={(session) => open.session(session)} />
+      {/* 0.5.8 55c: the weekly page (주간 돌아보기) as ONE quiet row while offered; never a card, never counted. */}
+      <NowWeekly api={api} state={state} open={{
+        onOpenWork: (workId) => { const work = state.works[workId]; if (work) open.work(work); },
+        onOpenSession: (sessionId) => { const session = state.sessions[sessionId]; if (session) open.session(session); },
+        onOpenDocument: (artifactId) => open.doc(artifactId),
+      }} />
       <NowFilterRow grouped={grouped} onGrouped={onGrouped}>
         <div className="now-tabs" role="tablist" aria-label="지금 거르기" ref={tabs} onKeyDown={moveTab}>
           {NOW_FILTERS.map((entry) => (

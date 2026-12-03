@@ -1,0 +1,2 @@
+Rune icons — runeicons 0.1.0 (npm package "runeicons"), Apache License 2.0; see LICENSE.
+Modified: only the 62 icons listed in apps/web/src/finish-icons.generated.ts are included, as their "normal" variant; the stroke width is normalised to the adjacent text weight when drawn (apps/web/src/styles/finish-hig.css).

@@ -1,0 +1,33 @@
+/* 0.5.8 results where they will be used (results/): four facts side by side, each with ITS OWN mark — never one shared
+   check mark for what an AI / Workbench did and what I opened (HC-05). Existing tokens only (styles/tokens.css). */
+
+.result-run { display: flex; flex-direction: column; gap: var(--space-2xs); padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+.result-title { color: var(--text-soft); font: 500 var(--text-sm)/20px var(--font-ui); }
+.result-row { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2xs) 0; }
+.result-row + .result-row { border-top: 1px dashed var(--line); }
+.result-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); font: 400 var(--text-sm)/20px var(--font-ui); }
+.result-made, .result-final { color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.result-facts { display: grid; grid-template-columns: minmax(150px, max-content) minmax(0, 1fr); column-gap: var(--space-sm); row-gap: 1px; margin: 0 0 0 1em; font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.result-facts dt { grid-column: 1; display: inline-flex; align-items: center; gap: 6px; color: var(--text-soft); }
+.result-facts dd { grid-column: 2; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.result-facts dd[data-fact-state="yes"] { color: var(--text); }
+
+/* One mark shape per fact kind; filled when it happened, hollow when not yet, dashed when it does not apply. */
+.result-mark { display: inline-block; width: 9px; height: 9px; flex: none; border: 1.5px solid var(--muted); box-sizing: border-box; }
+.result-mark[data-mark-kind="claimed"] { border-radius: 50%; }
+.result-mark[data-mark-kind="file"] { border-radius: 1px; }
+.result-mark[data-mark-kind="review"] { transform: rotate(45deg) scale(0.85); }
+.result-mark[data-mark-kind="opened"] { width: 12px; height: 7px; border-radius: 50% / 60%; border-color: var(--text-soft); }
+.result-mark[data-mark-state="yes"] { background: var(--muted); }
+.result-mark[data-mark-kind="opened"][data-mark-state="yes"] { background: var(--text-soft); }
+.result-mark[data-mark-state="none"] { border-style: dashed; }
+
+.result-handover { margin: var(--space-2xs) 0 0 1em; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-well); display: flex; flex-direction: column; gap: 2px; font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.result-handover-head { color: var(--text); font-weight: 500; }
+.result-handover-why { color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.result-handover dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--space-sm); margin: 0; }
+.result-handover dt { color: var(--text-soft); }
+.result-handover dd { margin: 0; color: var(--muted); }
+.result-handover-keys { display: flex; flex-wrap: wrap; gap: var(--space-xs); align-items: baseline; margin-top: var(--space-2xs); }
+.result-basis { margin: 0 0 0 1em; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.result-open { margin-left: var(--space-xs); }

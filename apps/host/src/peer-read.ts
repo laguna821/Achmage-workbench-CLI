@@ -87,6 +87,8 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
  * broken, after the invisible characters that could split one are removed (the one list: bots/text-guard.ts).
  */
 export const unframe = (text: string) => breakFrames(text.replace(INVISIBLE, ""));
+/** (0.5.8 54a) A seat of a 원탁 (bots/table-service.ts). */
+const sealed = (session: Session) => Boolean(session.expert?.tableId);
 /** Cut to a length, saying so. */
 const clip = (text: string, limit: number) => (text.length > limit ? `${cutAt(text, limit)}…(줄임)` : text);
 const fail = (message: string): ToolAnswer => ({ code: 1, stdout: "", stderr: `workbench-peers: ${message}\n` });
@@ -120,7 +122,10 @@ export class PeerDesk {
 
   /** The project's other live conversations, latest first. */
   private others(caller: Session) {
-    return [...this.options.sessions().values()].filter((session) => session.workId === caller.workId && session.id !== caller.id);
+    // (0.5.8 54a) A 원탁 seat is sealed both ways: nobody lists or reads it, and it lists or reads nobody (the gateway is
+    // the only carrier of a room's words, and only between that room's seats).
+    if (sealed(caller)) return [];
+    return [...this.options.sessions().values()].filter((session) => session.workId === caller.workId && session.id !== caller.id && !sealed(session));
   }
 
   private kindOf(session: Session) {
@@ -164,7 +169,7 @@ export class PeerDesk {
 
   private read(caller: Session, _work: Work, id: string, flags: Flags): ToolAnswer {
     const target = this.options.sessions().get(id);
-    if (!target || target.workId !== caller.workId) return fail(NOT_HERE);
+    if (!target || target.workId !== caller.workId || sealed(target) || sealed(caller)) return fail(NOT_HERE);
     if (target.id === caller.id) return fail("이 대화 자신입니다. 다른 대화의 id를 주세요(workbench-peers list).");
     const count = clamp(flags.turns, PEER_LIMITS.turns, 1, PEER_LIMITS.maxTurns);
     const cap = clamp(flags.chars, PEER_LIMITS.chars, 1_000, PEER_LIMITS.maxChars);

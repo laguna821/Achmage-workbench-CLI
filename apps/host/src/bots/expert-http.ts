@@ -8,7 +8,8 @@ import type { MissionService } from "./missions.ts";
 
 // `/api/experts/*` (0.5.7): experts as the screens and a paired phone reach them. Mounted by http.ts behind the same
 // token check as every other management route (no engine holds that token). A paired phone may read experts and take
-// or drop candidates (devices/scope.ts); it never creates, retires or edits the role. There is no route that offers a
+// or drop candidates (devices/scope.ts); it never creates or retires one. Since 0.5.8 (54c) a phone that holds EVERY project,
+// with 「AI 요청 승인」, may edit the role note (the same revision check as the PC); any other phone reads it only. There is no route that offers a
 // memory candidate: that is the engine tool's way in (`ExpertService.offer`), and nothing an engine sends over HTTP
 // writes the memory.
 //

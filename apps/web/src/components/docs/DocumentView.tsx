@@ -2,7 +2,8 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { ensureEditorAiShown, hasEditorAi } from "../../editor-ai.ts";
 import { failure, type Notify } from "../../top-notice.ts";
 import { diagramComponents } from "../Diagram.tsx";
-import { ObsidianMarkdown, obsidianComponents } from "../../markdown/obsidian.tsx";
+import { obsidianComponents } from "../../markdown/obsidian.tsx";
+import { NotePreview } from "../../markdown/front-matter.tsx";
 
 const DRAWN = diagramComponents();
 import { PROVIDER_LABEL, isLegacyFormat, isOfficeFormat, type CreateTarget, type Artifact, type ArtifactRevision, type Attachment, type DocRef, type DocRefInput, type LegacyFormat, type Proposal, type Provider, type Session, type Work } from "@workbench/contracts";
@@ -55,6 +56,7 @@ import { registerDocumentCommands } from "../../document-commands.ts";
 import { useDocumentReferences } from "../../document-references.ts";
 import { DocMenu, type DocMenuAction, type DocView } from "./DocMenu.tsx";
 import { DocNoticeLine } from "./DocNotice.tsx";
+import { HandoverBar } from "../../team/StepHands.tsx";
 import { DocProposalBand } from "./DocProposalBand.tsx";
 import { TONE_OF, orderNotices, revisionWord, type DocNotice } from "./doc-notices.ts";
 import "../../styles/doc-head.css";
@@ -1236,7 +1238,7 @@ export default function DocumentView({
       return (
         <div className="doc-preview">
           <div className="markdown">
-            <ObsidianMarkdown components={previewComponents}>{text}</ObsidianMarkdown>
+            <NotePreview components={previewComponents} text={text} />
           </div>
         </div>
       );
@@ -1247,7 +1249,7 @@ export default function DocumentView({
           {editor}
           <div className="doc-preview">
             <div className="markdown">
-              <ObsidianMarkdown components={previewComponents}>{text}</ObsidianMarkdown>
+              <NotePreview components={previewComponents} text={text} />
             </div>
           </div>
         </div>
@@ -1472,6 +1474,8 @@ export default function DocumentView({
       </header>
 
       <DocNoticeLine notices={notices} />
+      {/* 0.5.8 53a (B2): a live run's hand-over document — 「고친 판을 넘기기」 once a correction is saved. */}
+      {!remoteReader ? <HandoverBar api={rootApi} state={state} artifactId={artifactId} revision={artifact.revision} /> : null}
 
       {waitingProposals.length && !compare ? (
         <DocProposalBand proposals={waitingProposals} sessions={state.sessions} revision={artifact.revision} pictured={design || office || hangul} primary={!noticeHoldsKey}

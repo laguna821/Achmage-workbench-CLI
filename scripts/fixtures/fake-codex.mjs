@@ -139,7 +139,9 @@ function findCommand(text) {
 }
 
 const waiting = new Map(); // server request id -> resolve
-let counter = 0;
+// FAKE_CODEX_UNIQUE_ITEMS=1 (scripts/ledger-check.ts): item ids that differ from those of an earlier stand-in process, so a
+// restarted app-server never repeats an id the gateway already saw (which the gateway reads as "asked again").
+let counter = process.env.FAKE_CODEX_UNIQUE_ITEMS === "1" ? process.pid * 10_000 : 0;
 let serverRequestId = 1000;
 let rateUsed = Number(process.env.FAKE_CODEX_RATE_USED) || 23;
 
@@ -147,7 +149,8 @@ const rateLimits = () => ({
   limitId: "codex",
   limitName: null,
   normalModelSlug: null,
-  primary: { usedPercent: rateUsed, windowDurationMins: 300, resetsAt: now() + 2 * 3600 },
+  // FAKE_CODEX_RATE_RESET_AT (epoch seconds; scripts/ledger-check.ts): the 5-hour window resets at that fixed time.
+  primary: { usedPercent: rateUsed, windowDurationMins: 300, resetsAt: Number(process.env.FAKE_CODEX_RATE_RESET_AT) || now() + 2 * 3600 },
   secondary: { usedPercent: Math.round(rateUsed / 3), windowDurationMins: 10080, resetsAt: now() + 4 * 86400 },
   credits: null,
   individualLimit: null,

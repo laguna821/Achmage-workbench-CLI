@@ -5,6 +5,7 @@ import { PROVIDER_LABEL, type ChannelAuditRow, type ChannelBinding, type Channel
 import { ApiRequestError, type Api } from "../api.ts";
 import { FeatureDialog, featureError } from "./FeatureDialog.tsx";
 import { SlackPairingLine, SlackTokenForm, SlackWizard, messengerName, slackPlace } from "./PhoneMessengerSlack.tsx";
+import { MessengerCommand } from "./PhoneMessengerCommand.tsx";
 import { Segmented } from "./ui/Hig.tsx";
 import { VaultPanel } from "./VaultPanel.tsx";
 import { NoteBanner } from "../conversation/NoteBanner.tsx";
@@ -377,6 +378,8 @@ function Registered({ api, bot, autostart, notice, setNotice, setError, setState
             control={<SettingsSwitch label={CONFIRM} checked={Boolean(binding.confirm)} disabled={busy} onChange={(next) => void patch({ confirm: next }, next
               ? "확인 받기를 켰습니다. 이 채팅이 새로 만드는 대화는 '자동' 모드로, 묻는 일은 휴대폰에 [허용] [거절]로 갑니다."
               : "확인 받기를 껐습니다. 새 대화는 전처럼 묻지 않고 끝까지 합니다.")} />} /> : null}</SettingsGroup>
+        {/* 0.5.8 51c: how much command this messenger has; Slack's optional scopes and the three steps. */}
+        <MessengerCommand api={api} bot={bot} copy={copy} onReplaceToken={() => { setReplacing(true); setRemoving(false); }} />
         <section className="pm-section" aria-label="토큰 보관">
           <dl className="pm-facts"><div><dt>{bot.kind === "slack" ? "토큰 두 개" : "봇 토큰"}</dt><dd>{bot.token === "sealed" ? "보안 저장소에 봉인해 두었습니다." : bot.token === "memory" ? "이번 실행 동안만 기억합니다. PC를 다시 켜면 다시 넣어야 합니다." : "없습니다. 다시 넣어 주세요."}</dd></div></dl>
           {replacing ? (bot.kind === "slack" ? <SlackTokenForm api={api} fresh readClipboard={readClipboard} onCancel={() => setReplacing(false)}

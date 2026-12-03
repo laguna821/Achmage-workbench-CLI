@@ -1,7 +1,7 @@
 import type { CommandReceipt, RequestActor, TranscriptItem } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import { approved, personProject, rig, type Fault, type Rig } from "./provision-kit.ts";
-import { RunService, type RunHooks, type RunNotes } from "./run-service.ts";
+import { RunService, type RunHooks, type RunNotes, type RunOptions } from "./run-service.ts";
 
 // A real gateway's records for run tests (0.5.7 B5–B7), on top of the provisioning rig: the state database, the session
 // manager, the project layer, the provisioning service with `startRun` wired to a RunService. The engine is played by
@@ -12,7 +12,7 @@ export type SubmitMode = "turn" | "queued" | "lost" | "refuse";
 
 export type Sent = { sessionId: string; commandId: string; text: string; actor: RequestActor };
 
-export function runRig(dir: string, options: { fault?: Fault; hooks?: RunHooks; notes?: (base: RunNotes) => RunNotes; clock?: { now: number } } = {}) {
+export function runRig(dir: string, options: { fault?: Fault; hooks?: RunHooks; notes?: (base: RunNotes) => RunNotes; clock?: { now: number }; /** 0.5.8 53a: more service options (documents, kept files). */ run?: Partial<RunOptions> } = {}) {
   const r = rig(dir, { fault: options.fault ?? null });
   const sent: Sent[] = [];
   const mode: { next: SubmitMode } = { next: "turn" };
@@ -46,6 +46,7 @@ export function runRig(dir: string, options: { fault?: Fault; hooks?: RunHooks; 
     now: () => clock.now,
     retryMs: 20,
     tickMs: 0,
+    ...options.run,
   });
   r.provisions.hooks.startRun = (team, revision) => runs.startRun(team, revision);
   const settle = async () => {

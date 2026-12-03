@@ -30,6 +30,18 @@ export * from "./channels.ts";
 export * from "./credentials.ts";
 export * from "./actors.ts";
 export * from "./bots.ts";
+export * from "./cards.ts";
+export * from "./mobile.ts";
+export * from "./outward.ts";
+export * from "./plan-shape.ts";
+export * from "./talk.ts";
+export * from "./table.ts";
+export * from "./ledger.ts";
+export * from "./result.ts";
+export * from "./hands.ts";
+export * from "./ask.ts";
+export * from "./sheets.ts";
+export * from "./phone.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -115,9 +127,11 @@ export type Session = {
   /** A project team member's conversation (0.5.7): made by provisioning, driven by the team's workflow run. */
   teamMember?: { teamId: string; memberId: string };
   /** An expert's conversation (0.5.7): its desk, a mission's run, or the creator's interview. */
-  expert?: { expertId: string; missionId?: string };
+  expert?: { expertId: string; missionId?: string; /** (0.5.8 52a) A talk (커피챗) at the expert's place: bots/talk-service.ts. */ talkId?: string; /** (0.5.8 54a) A seat of a 원탁 (bots/table-service.ts): sealed from workbench-peers. */ tableId?: string };
   /** The bot creator's interview (0.5.7 B1): the conversation that writes this proposal's plan (「팀 꾸리기」 / 「다음에도 맡기기」). */
   creator?: { proposalId: string };
+  /** 0.5.8 54b: an ask (이 일에 대해 묻기): a read-only conversation about one run, case or expert (bots/ask-service.ts). */
+  ask?: { askId: string };
   /** Fixed when the session is created; switching tabs never changes its cwd. */
   workspaceId?: string;
   provider: Provider;
@@ -649,7 +663,7 @@ export type WorkbenchEvent =
   /** The messenger channel changed (pairing, a paired chat, a bot's connection): the screen fetches it again. */
   | { type: "channels.changed" }
   /** An expert changed (record, role note, memory, candidates; 0.5.7): the screen fetches it again (null: the list). */
-  | { type: "experts.changed"; expertId: string | null; /** (C3) a mission of it changed (record, state, a run). */ missionId?: string }
+  | { type: "experts.changed"; expertId: string | null; /** (C3) a mission of it changed (record, state, a run). */ missionId?: string; /** (0.5.8 52a) a topic or a talk of it changed; the attention count moved. */ topicId?: string; talkId?: string; attention?: boolean; /** (0.5.8 54a) a 원탁 changed. */ tableId?: string }
   /** The resource manager's line or limit changed (0.5.3). */
   | { type: "resources.changed"; state: import("./resources.ts").ResourceState }
   | { type: "office.note.ready"; artifactId: string }
@@ -684,7 +698,12 @@ export type WorkbenchEvent =
   /** A project proposal (작전지도) was started, revised, answered, approved, declined or put off (0.5.7 B1); the screen fetches it again. */
   | { type: "bots.changed"; proposalId: string | null; workId: string | null; /** 0.5.7 B3/B4: the team that changed, if any. */ teamId?: string | null;
       /** 0.5.7 B5: the workflow run that changed, if any. */ runId?: string | null;
-      /** 0.5.7 D1: the case (사안) that changed, if any. */ caseId?: string | null };
+      /** 0.5.7 D1: the case (사안) that changed, if any. */ caseId?: string | null;
+      /** 0.5.8 B5: the run was paused (true) or resumed (false) by this change. */ paused?: boolean | null;
+      /** 0.5.8 51a: the person's cards may have changed (GET /api/bots/cards again). */ cards?: boolean | null;
+      /** 0.5.8 51e: the run's ledger (사람의 장부) changed — it ended, the outside row was answered (GET …/ledger again). */ ledger?: boolean | null;
+      /** 0.5.8 54b: an ask (이 일에 대해 묻기) of this thing was opened or kept (GET /api/bots/asks again). */ askId?: string | null;
+      /** 0.5.8 55c: a page made by rule (넘겨주는 글 · 보여 줄 한 장 · 주간 돌아보기) was made, opened, kept or lapsed. */ sheets?: boolean | null };
 
 /**
  * Screen preferences (theme, sidebar, per-engine look). Owned by the UI; the gateway only stores
@@ -1202,3 +1221,4 @@ export * from "./terminal-runtime.ts";
 
 export * from "./push.ts";
 export * from "./memory.ts";
+export * from "./amend.ts";

@@ -2,6 +2,8 @@ import { breakFrames, INVISIBLE, LINE_BREAKERS_BUT_NEWLINE } from "./text-guard.
 import type { DoneCriterion, WorkflowStep } from "@workbench/contracts";
 import { cutAt } from "../channels/shape.ts";
 import { cleanText } from "./draft.ts";
+import { basisInstruction } from "./result-basis.ts";
+import { crossExamineStep } from "./table-text.ts";
 
 // What a project team member's conversation is told (0.5.7 B5 / B6): the step's request, the one nudge, the person's
 // answer, what arrived after a wait, the 원본 확인 턴, and the instructions every member conversation carries. Product
@@ -21,12 +23,14 @@ workbench-team ask --question "<질문>" [--choice <보기> --choice <보기>…
 workbench-team wait --for "<무엇을 기다리는지>" [--until YYYY-MM-DD] [--key <회신 열쇠>] [--folder <프로젝트 안 폴더>]
 workbench-team lesson --text "<다음에도 쓸모 있을 교훈>"
 workbench-team verdict --pass | --rework --note "<고칠 점>"   (검토 · 확인 단계만; 확인 단계는 --met <번호> --evidence <경로> 도)
+workbench-team draft --file <초안.json>   (바깥으로 보낼 글: {"kind":"메일|메시지|게시|그 밖","to":["받는 사람"],"subject":"제목","body":"본문","attachments":["프로젝트 안 경로"],"reply":true|false})
 프로젝트 팀원 대화에서만 쓸 수 있습니다. 경로는 프로젝트 폴더 기준입니다.`;
 
 /** Lines every member conversation carries (its engine's instructions). */
 export const TEAM_INSTRUCTIONS = `[프로젝트 팀 도구 v${STEP_REQUEST_VERSION}] 이 대화는 프로젝트 팀원의 대화입니다. 단계 요청은 Workbench가 보냅니다.
 단계를 끝내면 반드시 workbench-team done 으로 알리세요. 말로 "끝났다"고만 하면 Workbench는 끝난 것으로 보지 않습니다.
 사람에게 물을 것이 있으면 workbench-team ask, 바깥 회신을 기다려야 하면 workbench-team wait 를 쓰고 이 턴을 마치세요.
+바깥으로 나가는 것(메일 · 메시지 · 게시 등)은 직접 보내지 마세요. workbench-team draft 로 초안을 올리고 이 턴을 마치면, 사람이 읽고 직접 보냅니다. 메일 프로그램, git push, 보내기 도구 같은 바깥으로 나가는 일은 허락 범위와 상관없이 실행되지 않습니다.
 ${TEAM_USAGE}`;
 
 export const KIND_LABEL: Record<WorkflowStep["kind"], string> = { work: "작업", review: "검토", verify: "확인" };
@@ -49,7 +53,20 @@ export function handoverPath(step: Pick<WorkflowStep, "seq" | "role">): string {
   return `인계/${step.seq}-${name}.md`;
 }
 
-export type HandoverRef = { path: string; sha256: string | null; from: string; summary: string | null };
+export type HandoverRef = { path: string; sha256: string | null; from: string; summary: string | null;
+  /** 0.5.8 53a: the document's revision (판) the step reads, named in the request when the person corrected it or wrote it. */
+  revision?: number | null;
+  /** 0.5.8 53a (B1): the person made it (took the step over). */
+  by?: "member" | "person";
+  /** 0.5.8 53a (B2): the person corrected it (the revision before). */
+  edited?: { from: number | null } | null };
+
+/** 0.5.8 53a: how a hand-over is named in a request — its revision when the person corrected or wrote it (HC-03). */
+export function handoverName(entry: HandoverRef): string {
+  if (entry.edited) return `${entry.path} (${entry.revision ?? "?"}판 — 사람이 고친 판${entry.edited.from !== null ? `, ${entry.edited.from}판에서` : ""})`;
+  if (entry.by === "person") return `${entry.path} (${entry.revision !== null && entry.revision !== undefined ? `${entry.revision}판 — ` : ""}사람이 이 단계를 직접 하고 남긴 것)`;
+  return entry.path;
+}
 
 export type StepRequestInput = {
   projectTitle: string;
@@ -65,6 +82,10 @@ export type StepRequestInput = {
   /** A review's note when this is a rework attempt (the reviewer's words: material). */
   reworkNote: string | null;
   scrub: (text: string) => string;
+  /** 0.5.8 53c (A2 by Z4): the run's 쓰임 — how the hand-over's basis is written (absent: as 0.5.7). */
+  use?: import("@workbench/contracts").PlanUse | null;
+  /** 0.5.8 53a (B4): the person's sentence for this attempt — the person's instruction, not material. */
+  personNote?: string | null;
 };
 
 /** The request of a step (Korean, versioned): goal, instruction, what to hand over, where to read, how to finish / ask / wait. */
@@ -76,12 +97,14 @@ export function stepRequest(input: StepRequestInput): string {
   lines.push(`${step.seq}단계(${input.stepsTotal}단계 중, ${KIND_LABEL[step.kind]}) · 맡은 역할: ${keep(step.role ?? "팀원", 40)} · 시도 ${step.attempt}`);
   lines.push(`목표: ${keep(input.goal, 600)}`);
   lines.push(`이번 단계에서 할 일: ${keep(step.instruction, 600)}`);
+  if (input.personNote) lines.push(`사람의 지시(이번 시도에 사람이 붙인 말): ${keep(input.personNote, 500)} — 앞 시도의 결과는 프로젝트에 남아 있습니다. 이 말을 따라 이 단계를 다시 하세요.`);
   lines.push(`넘길 것: ${step.handsOver.length ? step.handsOver.map((entry) => keep(entry, 200)).join(", ") : "따로 정한 것 없음"}`);
   if (step.kind === "work") {
     lines.push(`인계 문서: ${handoverPath(step)} (Markdown. 주장, 근거, 읽은 자료의 판, 확인하지 못한 것을 적습니다. 다른 경로면 --handover 로 알려 주세요.)`);
+    lines.push(...basisInstruction(input.use));
   }
   if (input.handovers.length) {
-    lines.push(`읽을 인계 문서: ${input.handovers.map((entry) => entry.path).join(", ")} (프로젝트 폴더 기준. 대화 전체가 아니라 이 문서로 넘겨받습니다.)`);
+    lines.push(`읽을 인계 문서: ${input.handovers.map((entry) => handoverName(entry)).join(", ")} (프로젝트 폴더 기준. 대화 전체가 아니라 이 문서로 넘겨받습니다.)`);
   } else lines.push("읽을 인계 문서: 없음(첫 단계이거나 앞 단계가 인계 문서를 남기지 않았습니다).");
   if (input.reviewed) lines.push(`검토할 것: 「${keep(input.reviewed.role, 40)}」의 결과물 ${input.reviewed.outputs.length ? input.reviewed.outputs.join(", ") : "(선언된 결과물 없음)"}`);
   if (step.kind === "verify" && input.criteria.length) {
@@ -97,6 +120,8 @@ export function stepRequest(input: StepRequestInput): string {
     lines.push("끝내는 법: 검토가 끝나면");
     lines.push(`  workbench-team verdict --pass   또는   workbench-team verdict --rework --note "<고칠 점>"`);
     if (step.kind === "verify") lines.push("  기준을 확인했으면 --met <번호> --evidence <근거 파일 경로>, 맞지 않으면 --unmet <번호> 를 덧붙입니다. 읽지 못한 것은 확인했다고 하지 마세요.");
+    // 0.5.8 54a (C3): the plan gave this review / verify step the 반대 심문 stance.
+    if (step.stance === "cross_examine") lines.push(...crossExamineStep());
   }
   lines.push(`사람에게 물을 것이 있으면: workbench-team ask --question "<질문>" [--choice <보기>…] 를 쓰고 이 턴을 마치세요.`);
   lines.push(`바깥 회신을 기다려야 하면: workbench-team wait --for "<무엇>" [--until YYYY-MM-DD] 를 쓰고 이 턴을 마치세요.`);
@@ -104,8 +129,8 @@ export function stepRequest(input: StepRequestInput): string {
   const material: string[] = [];
   for (const entry of input.handovers) {
     const hash = entry.sha256 ? ` · sha256 ${entry.sha256.slice(0, 12)}` : "";
-    material.push(`- 인계 문서 ${entry.path} (「${keep(entry.from, 40)}」이 남김${hash})`);
-    if (entry.summary) material.push(`  그 팀원이 done 으로 남긴 요약: ${keep(entry.summary, 400)}`);
+    material.push(entry.by === "person" ? `- 인계 문서 ${entry.path} (사람이 「${keep(entry.from, 40)}」 단계를 직접 하고 남김${hash})` : `- 인계 문서 ${entry.path} (「${keep(entry.from, 40)}」이 남김${entry.edited ? ", 사람이 고침" : ""}${hash})`);
+    if (entry.summary) material.push(entry.by === "person" ? `  사람이 남긴 요약: ${keep(entry.summary, 400)}` : `  그 팀원이 done 으로 남긴 요약: ${keep(entry.summary, 400)}`);
   }
   if (input.reworkNote) material.push(`- 검토에서 돌려받은 의견: ${block(input.reworkNote, 1_200, input.scrub)}`);
   if (material.length) lines.push("", TEAM_MATERIAL, OPEN, ...material, CLOSE);

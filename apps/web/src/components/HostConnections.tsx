@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DeviceGrant, DevicePermission, PairingRequest } from "../../../../packages/contracts/src/devices.ts";
+import { DEVICE_COMMAND_LINE, deviceCommand } from "../../../../packages/contracts/src/phone.ts";
 import {
   DEVICE_PERMISSION_LABELS, pairingHostPreview, rememberLimit,
   type DeviceApprovalInput, type DeviceManagementState, type HostConnectionsController,
@@ -349,7 +350,8 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
     <fieldset disabled={busy || expired}>
       <label className="host-connection-check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다</label>
       <fieldset><legend>접근할 프로젝트</legend>{projects.length ? projects.map(project => <label key={project.workId} className="host-connection-check"><input type="checkbox" checked={workIds.includes(project.workId)} onChange={event => setWorkIds(current => event.target.checked ? [...current, project.workId] : current.filter(id => id !== project.workId))} />{project.label}</label>) : <p className="muted">먼저 이 PC에 프로젝트를 만들어 주세요.</p>}</fieldset>
-      <fieldset><legend>허용할 동작</legend>{(Object.keys(DEVICE_PERMISSION_LABELS) as DevicePermission[]).map(permission => <label key={permission} className="host-connection-check"><input type="checkbox" checked={permissions.includes(permission)} onChange={event => setPermissions(current => event.target.checked ? [...current, permission] : current.filter(item => item !== permission))} />{PERMISSION_WORDS[permission]}</label>)}</fieldset>
+      <fieldset><legend>허용할 동작</legend>{(Object.keys(DEVICE_PERMISSION_LABELS) as DevicePermission[]).map(permission => <label key={permission} className="host-connection-check"><input type="checkbox" checked={permissions.includes(permission)} onChange={event => setPermissions(current => event.target.checked ? [...current, permission] : current.filter(item => item !== permission))} />{PERMISSION_WORDS[permission]}</label>)}
+        <small className="host-connection-level" data-device-command-preview={deviceCommand(permissions)}>{DEVICE_COMMAND_LINE[deviceCommand(permissions)]}</small></fieldset>
       {earlier.length ? <fieldset><legend>같은 기기의 이전 승인 정리</legend>
         {earlier.map(device => <label key={device.deviceId} className="host-connection-check"><input type="checkbox" checked={removing.includes(device.deviceId)} onChange={event => setReplaces(event.target.checked ? [...removing, device.deviceId] : removing.filter(id => id !== device.deviceId))} />{device.name} ({time(device.approvedAt)} 승인{device.revokedAt !== null ? ", 연결 끊김" : device.expiresAt !== null && device.expiresAt <= now ? ", 권한 끝남" : ""})</label>)}
         <p className="muted">{named && agrees ? "이 기기가 전에 받은 승인이라고 알려 온 항목을 골라 두었습니다. 기기가 알려 온 것일 뿐 확인된 사실은 아닙니다. "
@@ -372,6 +374,8 @@ function DeviceRow({ device, projects, now, busy, onRevoke, onRotate, onRemove }
     <div className="host-connection-main"><strong>{device.name}</strong>
       <span>{state}{device.platform ? `, ${device.platform}` : ""}{revoked ? "" : `, ${device.activatedAt ? "처음 연결" : "승인"} ${time(seen)}`}</span>
       <small>할 수 있는 일: {device.permissions.map(permission => PERMISSION_WORDS[permission]).join(", ")}</small>
+      {/* 0.5.8 54c: the phone screen's command comes from these permissions (one concept with the messengers' level). */}
+      {!revoked ? <small className="host-connection-level" data-device-command={deviceCommand(device.permissions)}>{DEVICE_COMMAND_LINE[deviceCommand(device.permissions)]}</small> : null}
       <small>프로젝트: {device.workIds.map(id => projects.find(project => project.workId === id)?.label ?? id).join(", ") || "없음"}</small>
       {device.expiresAt !== null && !revoked ? <small>권한 끝나는 날 {time(device.expiresAt)}</small> : null}
       {device.rememberedAt && !revoked && !expired ? <small>연결을 기억하겠다고 알린 기기 ({time(device.rememberedAt)} 승인)</small> : null}

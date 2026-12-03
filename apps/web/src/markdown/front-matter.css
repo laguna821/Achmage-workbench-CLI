@@ -1,0 +1,20 @@
+/* 0.5.8 51g: a note's properties (its YAML front matter) above the document viewer's 미리보기, verbatim and quiet. */
+.doc-front-matter {
+  margin: 0 0 var(--space-s, 12px);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s, 6px);
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+.doc-front-matter pre {
+  margin: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.82em;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+  padding: 0;
+}

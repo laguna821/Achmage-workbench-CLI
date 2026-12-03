@@ -140,18 +140,21 @@ describe("lending an expert (파견)", () => {
     expect(kit.manager.view.sessions.get(lent.id)).toMatchObject({ workId: work.id, archivedAt: null });
   });
 
-  it("a retired expert: the message offers no 프로젝트 만들기; provisioning would make an ordinary member", async () => {
+  it("a retired expert: the message says so and 프로젝트 만들기 answers what is missing instead of making (0.5.8 51c, inventory D4)", async () => {
     const kit = await offerKit();
     await pairOn(kit, kit.telegram);
     const { expert, entry } = expertWithCase(kit);
     await settleOffers(kit);
-    const { session: creator } = await kit.offers.propose(entry.id, { into: "new" });
+    const { session: creator, proposal } = await kit.offers.propose(entry.id, { into: "new" });
     kit.experts.retire(expert.id, kit.experts.get(expert.id).revision);
     const roles = (readyDraft().roles as Record<string, unknown>[]).map((role, index) => (index === 0 ? { ...role, expertId: expert.id } : role));
     await creatorProposes(kit, creator!.id, { roles });
     const message = kit.telegram.sent.filter((sent) => sent.out.text.startsWith("이런 프로젝트를 만들까요?")).at(-1)!;
-    expect(message.out.buttons!.flat().map((button) => button.label)).not.toContain(OFFER_LABEL.make);
     expect(message.out.text).toContain("퇴역한 전문가입니다");
+    expect(message.out.buttons!.flat().map((button) => button.label)).toContain(OFFER_LABEL.make);
+    await pressOn(kit, kit.telegram, OFFER_LABEL.make);
+    expect(kit.telegram.texts().at(-1)).toMatch(/^아직 준비가 안 됐습니다\. 고칠 것:\n.*퇴역한 전문가입니다/s);
+    expect(kit.store.bots.record(proposal.id)!.state).toBe("interviewing");
   });
 });
 

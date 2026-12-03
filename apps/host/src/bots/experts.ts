@@ -324,8 +324,17 @@ export class ExpertService {
 
   /** The paths an expert's conversation must not write: every expert's role note, memory and memory folder. */
   protectedRoots(): GuardRoot[] {
-    return this.store.list().flatMap(({ expert }) => [this.rolePath(expert), this.memoryPath(expert), join(this.dir(expert), MEMORY_DIR)].map((path) => ({ path, reason: EXPERT_FILES_GUARDED })));
+    return [
+      ...this.store.list().flatMap(({ expert }) => [this.rolePath(expert), this.memoryPath(expert), join(this.dir(expert), MEMORY_DIR)].map((path) => ({ path, reason: EXPERT_FILES_GUARDED }))),
+      ...(this.extraRoots?.() ?? []),
+    ];
   }
+
+  /** (0.5.8 52a, bots/talk-wire.ts) More of an expert's files guarded exactly like the role note: every expert's 이야기/ (줄거리). */
+  extraRoots: (() => GuardRoot[]) | null = null;
+
+  /** (0.5.8 52a) The expert's folder `<data>/experts/<slug>`. */
+  folder(expert: Expert): string { return this.dir(expert); }
 
   sessionRoots(session: Session | undefined): GuardRoot[] {
     return session?.expert ? this.protectedRoots() : [];

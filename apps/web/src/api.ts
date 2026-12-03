@@ -336,6 +336,8 @@ export class Api {
   cancelWorktreeCreation = (id: string) => this.request<WorktreeCreation>("DELETE", `/api/worktree-creations/${id}`);
   terminals = (workspaceId: string) => this.request<TerminalList>("GET", `/api/workspaces/${workspaceId}/terminals`);
   createTerminal = (workspaceId: string, request: CreateTerminalRequest) => this.request<TerminalSession>("POST", `/api/workspaces/${workspaceId}/terminals`, request);
+  /** 0.5.8 54c: what the person allowed this paired device (null on the PC itself: everything). */
+  devicePermissions = async (): Promise<import("@workbench/contracts").DevicePermission[] | null> => this.remote ? [...((await this.remote.peer.connect())?.grant.permissions ?? [])] : null;
   terminalCanWrite = async () => this.remote ? !!(await this.remote.peer.connect())?.grant.permissions.includes("terminal") : true;
   terminalOutput = (id: string, cursor = 0, signal?: AbortSignal) => this.request<TerminalOutput>("GET", `/api/terminals/${id}?cursor=${cursor}`, undefined, { signal });
   terminalReplay = (id: string, signal?: AbortSignal) => this.request<import("../../../packages/contracts/src/terminal-runtime.ts").TerminalReplay>("GET", `/api/terminals/${id}/replay`, undefined, { signal });

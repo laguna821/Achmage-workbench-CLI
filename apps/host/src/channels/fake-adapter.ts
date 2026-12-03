@@ -102,6 +102,7 @@ export class FakeAdapter implements ChannelAdapter {
 
   async edit(chat: ChatRef, messageId: string, out: Out) {
     if (this.failEdits) throw new ChannelSendError("unknown", "no_answer", "the messenger did not answer the edit");
+    if (this.editClosed.has(messageId)) throw new ChannelSendError("no", "edit_window_closed", "the edit window is closed", { permanent: true });
     this.edits.push({ chat, messageId, out });
     this.history.push({ chat, out, messageId });
   }
@@ -115,6 +116,44 @@ export class FakeAdapter implements ChannelAdapter {
   }
   async leave(chat: ChatRef) { this.left.push(chat); }
   status() { return this.state; }
+
+  // 0.5.8 51c: places and the board, in memory. Off unless a test turns them on (0.5.7 tests never call them).
+  /** Telegram: whether setMySettings would turn topics on; the topics made. */
+  topicsAllowed = false;
+  readonly topics: { chatId: string; thread: string; name: string }[] = [];
+  readonly pins: { chatId: string; messageId: string }[] = [];
+  /** Slack: the scopes auth.test would report (null: not known), the Home tabs published, the channels made and who is in them. */
+  held: string[] | null = null;
+  readonly homes = new Map<string, Record<string, unknown>[]>();
+  readonly channels: { id: string; name: string; members: string[] }[] = [];
+  /** Edits of these messages answer that the messenger no longer allows them (Slack edit_window_closed). */
+  readonly editClosed = new Set<string>();
+  private nextThread = 900;
+  async enableTopics() { return this.topicsAllowed; }
+  async createTopic(chat: ChatRef, name: string) {
+    if (!this.topicsAllowed) return null;
+    const thread = String(this.nextThread++);
+    this.topics.push({ chatId: chat.chatId, thread, name });
+    return thread;
+  }
+  async pin(chat: ChatRef, messageId: string) { this.pins.push({ chatId: chat.chatId, messageId }); return true; }
+  scopes() { return this.held; }
+  async readScopes() { return this.held; }
+  async publishHome(userId: string, blocks: Record<string, unknown>[]) { if (blocks.length > 100) return false; this.homes.set(userId, blocks); return true; }
+  async createChannel(name: string) {
+    if (!this.held?.includes("groups:write")) return null;
+    const id = `C0PRIV${this.channels.length + 1}`;
+    this.channels.push({ id, name, members: [] });
+    return id;
+  }
+  async invite(channelId: string, userId: string) {
+    const made = this.channels.find((entry) => entry.id === channelId);
+    if (!made || !this.held?.includes("groups:write.invites")) return false;
+    made.members.push(userId);
+    return true;
+  }
+  /** Every text the chat (and its places) got, in order: what a person scrolling the whole chat reads. */
+  allTexts() { return this.sent.map((entry) => entry.out.text); }
 
   /** Texts sent to a chat, in order. */
   texts(chatId = "555") { return this.sent.filter((entry) => entry.chat.chatId === chatId).map((entry) => entry.out.text); }

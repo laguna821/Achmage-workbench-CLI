@@ -12,7 +12,10 @@ import type { StepState } from "@workbench/contracts";
 //   follows, or the review / verify step passed it) → `verified`.
 // - A turn that ended without `done`: one nudge (same attempt), then `needs_check`. A lost answer or a restart while
 //   `dispatched` / `running` → `needs_check`; nothing here ever dispatches again by itself.
-// - The attempt rises only by a person's 「다시 실행」 or a review's verdict (`rework` / `reset`).
+// - The attempt rises only by a person's 「다시 실행」 or a review's verdict (`rework` / `reset`) — and, 0.5.8 (53a), by the
+//   person's hands: taking a step over, giving it back, 「이 단계 다시」, restoring an earlier attempt, and a later step set
+//   back because an earlier one was done again. `taken_over` is the person's: nothing is in flight; only the person's
+//   result (`hand_in`), 「팀원에게 다시 맡기기」 (`give_back`), a restore or 「건너뛰기」 ends it.
 
 export type StepEvent =
   /** The gateway sends the step's request (its turn came: pending, or rework after a verdict). */
@@ -54,10 +57,23 @@ export type StepEvent =
   /** A step after the reworked one goes back to wait for its turn again (attempt + 1). */
   | "reset"
   /** The grant's budget refused the request the gateway was about to send (nothing was sent): the person decides. */
-  | "budget";
+  | "budget"
+  /** 0.5.8 B1: a person takes the step over (attempt + 1, by the person); a turn in flight is interrupted by the service. */
+  | "take_over"
+  /** 0.5.8 B1: the person's result is handed in (checked as a member's `done`). */
+  | "hand_in"
+  /** 0.5.8 B1: the person gives the step back to its member before finishing it (a new attempt, sent by the gateway). */
+  | "give_back"
+  /** 0.5.8 B4: the same step again with the person's sentence (attempt + 1; a turn in flight is interrupted first). */
+  | "again"
+  /** 0.5.8 B4: an earlier attempt's result becomes the step's result (attempt + 1). */
+  | "restore"
+  /** 0.5.8: a later step goes back to wait for its turn because the person did an earlier step again (attempt + 1). */
+  | "set_back";
 
-export const STEP_EVENTS: StepEvent[] = ["start", "retry", "check_turn", "skip", "answer", "signal", "lost", "rejected", "turn_started", "ask", "wait", "hold", "declare", "turn_completed", "turn_failed", "restart", "pass", "rework", "reset", "budget"];
-export const STEP_STATES: StepState[] = ["pending", "dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check", "skipped"];
+export const STEP_EVENTS: StepEvent[] = ["start", "retry", "check_turn", "skip", "answer", "signal", "lost", "rejected", "turn_started", "ask", "wait", "hold", "declare", "turn_completed", "turn_failed", "restart", "pass", "rework", "reset", "budget",
+  "take_over", "hand_in", "give_back", "again", "restore", "set_back"];
+export const STEP_STATES: StepState[] = ["pending", "dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check", "skipped", "taken_over"];
 
 /** What the service knows when a turn ended completed. */
 export type TurnFacts = {
@@ -91,7 +107,17 @@ export const REFUSAL = {
   notTurn: "이 단계의 턴이 끝나기를 기다리는 중이 아닙니다.",
   notStart: "이 단계는 시작할 차례가 아닙니다.",
   notReviewed: "이 단계는 검토를 기다리지 않습니다.",
+  notTakeOver: "이 단계는 넘겨받을 수 없습니다(이미 끝났거나 사람이 하는 중입니다).",
+  notTaken: "이 단계는 사람이 하는 중이 아닙니다. 먼저 「이 단계는 내가」를 눌러 주세요.",
+  notAgain: "이 단계는 다시 할 결과가 없습니다(시작 전이거나 건너뛰었거나 사람이 하는 중입니다).",
+  notRestore: "건너뛴 단계는 되돌릴 수 없습니다.",
+  notSetBack: "이 단계는 시작 전이거나 건너뛰어 되돌릴 것이 없습니다.",
 } as const;
+
+/** 0.5.8 53a: the states a person may take over from (running, waiting, failed — and not started yet). */
+const TAKEABLE: ReadonlySet<StepState> = new Set(["pending", "rework", "dispatched", "running", "waiting_person", "waiting_external", "failed", "needs_check"]);
+/** 0.5.8 53a: the states 「이 단계 다시」 applies to (the step has run in this attempt). */
+const AGAINABLE: ReadonlySet<StepState> = new Set(["dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check"]);
 
 /** The step's next state for `event`, or why not. `facts`: only for `turn_completed`. */
 export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts): StepMove {
@@ -144,5 +170,17 @@ export function moveStep(state: StepState, event: StepEvent, facts?: TurnFacts):
       return state === "pending" || state === "rework" || state === "needs_check" || state === "failed" || state === "waiting_external" ? go("waiting_person") : no(REFUSAL.notStart);
     case "reset":
       return state === "turn_done" || state === "verified" ? go("pending", "next") : no(REFUSAL.notReviewed);
+    case "take_over":
+      return TAKEABLE.has(state) ? go("taken_over", "next") : no(REFUSAL.notTakeOver);
+    case "hand_in":
+      return state === "taken_over" ? go("turn_done") : no(REFUSAL.notTaken);
+    case "give_back":
+      return state === "taken_over" ? go("pending", "next") : no(REFUSAL.notTaken);
+    case "again":
+      return AGAINABLE.has(state) ? go("dispatched", "next") : no(REFUSAL.notAgain);
+    case "restore":
+      return state === "skipped" ? no(REFUSAL.notRestore) : go("turn_done", "next");
+    case "set_back":
+      return state === "pending" || state === "skipped" ? no(REFUSAL.notSetBack) : go("pending", "next");
   }
 }

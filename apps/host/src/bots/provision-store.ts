@@ -32,6 +32,8 @@ export class ProvisionStore {
       );
       CREATE INDEX IF NOT EXISTS teams_work ON teams(work_id, state);
     `);
+    // 0.5.8 55a: the plan in force after an approved re-entry (JSON; absent: the proposal the team was made from).
+    if (!(db.prepare("PRAGMA table_info(teams)").all() as Row[]).some((column) => column.name === "plan")) db.exec("ALTER TABLE teams ADD COLUMN plan TEXT");
   }
 
   /** In the caller's transaction when one is open; else its own. */
@@ -62,6 +64,7 @@ export class ProvisionStore {
       id: String(row.id), workId: String(row.work_id), revision: Number(row.revision), state: row.state as Team["state"],
       members: JSON.parse(String(row.members)) as TeamMember[], grantId: text(row.grant_id), proposalId: text(row.proposal_id),
       createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), disbandedAt: number(row.disbanded_at),
+      ...(row.plan ? { plan: JSON.parse(String(row.plan)) as Team["plan"] } : {}),
     };
   }
 
@@ -151,7 +154,7 @@ export class ProvisionStore {
   }
 
   saveTeam(team: Team) {
-    this.db.prepare(`UPDATE teams SET revision = ?, state = ?, members = ?, grant_id = ?, updated_at = ?, disbanded_at = ? WHERE id = ?`)
-      .run(team.revision, team.state, JSON.stringify(team.members), team.grantId, team.updatedAt, team.disbandedAt, team.id);
+    this.db.prepare(`UPDATE teams SET revision = ?, state = ?, members = ?, grant_id = ?, updated_at = ?, disbanded_at = ?, plan = ? WHERE id = ?`)
+      .run(team.revision, team.state, JSON.stringify(team.members), team.grantId, team.updatedAt, team.disbandedAt, team.plan ? JSON.stringify(team.plan) : null, team.id);
   }
 }

@@ -1,8 +1,8 @@
 import { INVISIBLE, LINE_BREAKERS_BUT_NEWLINE } from "./text-guard.ts";
 import {
-  EXPERT_STARTERS, EXPERT_STARTER_LABEL, PROVIDER_LABEL,
+  EXPERT_STARTERS, EXPERT_STARTER_LABEL, PROVIDER_LABEL, TALK_FREQUENCIES, TALK_FREQUENCY_LABEL,
   type ExpertDraft, type ExpertMissionDraft, type ExpertStarter, type MissionWake, type ProposalDraft, type ProposalRevision, type Provider,
-  type ReadinessItem, type RequestActor, type ScheduleWhen, type Watch,
+  type ReadinessItem, type RequestActor, type ScheduleWhen, type TalkFrequency, type Watch,
 } from "@workbench/contracts";
 import { cleanText, defaultGrant } from "./draft.ts";
 import { skillReadiness, type ReadinessFacts } from "./readiness.ts";
@@ -20,7 +20,7 @@ export const EXPERT_LIMITS = {
 
 const PROVIDERS: Provider[] = ["claude", "codex", "gemini"];
 const WAKES: MissionWake[] = ["schedule", "folder", "hub", "asked"];
-const EXPERT_KEYS = new Set(["expertId", "name", "keeps", "role", "provider", "model", "effort", "skills", "missions", "starter"]);
+const EXPERT_KEYS = new Set(["expertId", "name", "keeps", "role", "provider", "model", "effort", "skills", "missions", "starter", "talkFrequency"]);
 const MISSION_KEYS = new Set(["purpose", "sources", "wakeOn", "precheck", "notifyWhen", "autonomy", "reviewAt", "projects", "schedule"]);
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -96,13 +96,19 @@ export function readExpertPart(value: unknown, scrub: (text: string) => string, 
     if (!EXPERT_STARTERS.includes(value.starter as ExpertStarter)) failed("expert.starter", `${EXPERT_STARTERS.join(", ")} 중 하나이거나 null이어야 합니다.`);
     else starter = value.starter as ExpertStarter;
   }
+  // (0.5.8 52a) How often it speaks first (이야깃거리): one of four words; absent → 부를 때만 when it is made.
+  let talkFrequency: TalkFrequency | null = null;
+  if (value.talkFrequency !== undefined && value.talkFrequency !== null) {
+    if (!TALK_FREQUENCIES.includes(value.talkFrequency as TalkFrequency)) failed("expert.talkFrequency", `${TALK_FREQUENCIES.join(", ")} 중 하나이거나 null(부를 때만)이어야 합니다.`);
+    else talkFrequency = value.talkFrequency as TalkFrequency;
+  }
   const missions: ExpertMissionDraft[] = [];
   if (!Array.isArray(value.missions)) failed("expert.missions", "상시 임무 목록([…])이어야 합니다(적어도 하나).");
   else if (!value.missions.length) failed("expert.missions", "상시 임무가 적어도 하나 있어야 합니다.");
   else if (value.missions.length > EXPERT_LIMITS.missions) failed("expert.missions", `한 번에 ${EXPERT_LIMITS.missions}개까지입니다(지금 ${value.missions.length}개).`);
   else value.missions.forEach((entry, index) => { const mission = readMission(entry, `expert.missions[${index}]`, scrub, failed); if (mission) missions.push(mission); });
   if (before.count) return null;
-  return { ...(expertId ? { expertId } : {}), name, keeps, role, provider, model, effort, skills, missions, starter };
+  return { ...(expertId ? { expertId } : {}), name, keeps, role, provider, model, effort, skills, missions, starter, ...(talkFrequency ? { talkFrequency } : {}) };
 }
 
 function readMission(value: unknown, path: string, scrub: (text: string) => string, fail: (path: string, message: string) => void): ExpertMissionDraft | null {
@@ -246,6 +252,8 @@ export function expertPlanMarkdown(revision: Pick<ProposalRevision, "title" | "w
     out.push(`- 맡는 일: ${line(expert.keeps) || "아직 정하지 않았습니다"}`);
     out.push(`- 엔진: ${expert.provider ? PROVIDER_LABEL[expert.provider] ?? expert.provider : "기본 엔진"}${expert.model ? ` · 모델 ${line(expert.model)}` : ""}${expert.effort ? ` · 추론 ${line(expert.effort)}` : ""}`);
     out.push(`- 스킬: ${expert.skills.length ? expert.skills.join(", ") : "없음"}`);
+    // (0.5.8 52a) The question the creator asks with a recommended answer: how often it speaks first. Approving the plan decides it.
+    out.push(`- 먼저 말 거는 빈도(이야깃거리): ${TALK_FREQUENCY_LABEL[expert.talkFrequency ?? "on_call"]}${expert.talkFrequency ? "" : ` — 권장: ${TALK_FREQUENCY_LABEL[TALK_RECOMMENDED]}`} (고를 수 있는 것: ${TALK_FREQUENCIES.map((entry) => TALK_FREQUENCY_LABEL[entry]).join(" / ")}). 답하지 않은 이야깃거리는 사흘 뒤 사라집니다.`);
   } else out.push("아직 정하지 않았습니다.");
 
   section(2);
@@ -287,7 +295,7 @@ export function expertPlanMarkdown(revision: Pick<ProposalRevision, "title" | "w
     out.push(`- 파일 쓰기: ${grant.files.write === "project" ? "전문가의 자리(책상) 안에서만" : grant.files.write.length ? `이 폴더만: ${grant.files.write.map(line).join(", ")}` : "하지 않음"}`);
     out.push(`- 묻지 않고 실행할 명령: ${grant.commands.allow.length ? grant.commands.allow.map(line).join(", ") : "없음"}`);
     out.push(`- 인터넷: ${grant.network.fetch === "none" ? "쓰지 않음" : grant.network.fetch === "read" ? "읽기만" : `이 주소만 읽기: ${grant.network.fetch.map(line).join(", ")}`}`);
-    out.push("- 바깥으로 보내는 일(메일 · 메시지 · 게시 · 구매 · 밖의 파일 지우기): 하지 않거나 할 때마다 물어봄");
+    out.push("- 바깥으로 보내는 일(메일 · 메시지 · 게시 · 구매 · 밖의 파일 지우기): 하지 않음 — 보낼 글은 사람에게 보여 주고, 보내는 것은 사람"); // 0.5.8 53b (C4)
   }
   out.push("- 일은 늘 전문가의 자리에서 하고, 사람이 승인하지 않은 일은 하지 않습니다. 사안은 알리기만 하고 프로젝트는 사람이 정합니다.");
 
@@ -303,7 +311,7 @@ export function expertPlanMarkdown(revision: Pick<ProposalRevision, "title" | "w
   section(12);
   if (!revision.openQuestions.length) out.push("- 정할 것이 없습니다.");
   for (const question of revision.openQuestions) {
-    if (question.answer) out.push(`- (답함) ${line(question.text)} → ${line(question.answer)}${question.answeredBy === "person" ? "" : " (대화에서 받은 답)"}`);
+    if (question.answer) out.push(`- (답함) ${line(question.text)} → ${line(question.answer)}${question.answeredBy === "person" ? "" : question.answeredBy === "record" ? " (기록에서 확인)" : " (대화에서 받은 답)"}`);
     else out.push(`- ${line(question.text)}${question.recommended ? ` 권장: ${line(question.recommended)}.` : ""}${question.choices?.length ? ` 고를 것: ${question.choices.map(line).join(" / ")}` : ""}`);
   }
   return `${out.join("\n")}\n`;
@@ -394,6 +402,9 @@ const STARTER_TEXT: Record<ExpertStarter, StarterText> = {
   },
 };
 
+/** (0.5.8 52a) The recommended answer to "how often does it speak first": once a week — an invitation, not a duty. */
+export const TALK_RECOMMENDED: TalkFrequency = "weekly";
+
 /** One starter as a draft: the expert, its first mission (read-only, a daily schedule kept off), one question with a recommended answer. */
 export function starterDraft(starter: ExpertStarter, provider: Provider | null = null): ProposalDraft {
   const text = STARTER_TEXT[starter];
@@ -406,7 +417,7 @@ export function starterDraft(starter: ExpertStarter, provider: Provider | null =
     grant: { ...defaultGrant([], []), engines: provider ? [provider] : [] },
     openQuestions: [{ ...text.question }],
     expert: {
-      name: text.name, keeps: text.keeps, role: `${text.role}${ROLE_TAIL}`, provider, model: null, effort: null, skills: [], starter,
+      name: text.name, keeps: text.keeps, role: `${text.role}${ROLE_TAIL}`, provider, model: null, effort: null, skills: [], starter, talkFrequency: TALK_RECOMMENDED,
       missions: [{
         purpose: text.purpose, sources: [], wakeOn: ["schedule", "asked"], precheck: "none",
         notifyWhen: { minImpact: "medium", note: text.notify }, autonomy: "read_only", reviewAt: null, projects: [],

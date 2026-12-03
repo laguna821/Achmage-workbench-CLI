@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import QRCode from "qrcode";
-import { PROVIDER_LABEL, type ChannelBinding, type ChannelBot, type ChannelKind, type ChannelPairingLink, type ChannelsState, type Provider } from "@workbench/contracts";
+import { MESSENGER_COMMANDS, PROVIDER_LABEL, type MessengerCommand, type MessengerCommandState, type SlackScopeCheck, type ChannelBinding, type ChannelBot, type ChannelKind, type ChannelPairingLink, type ChannelsState, type Provider } from "@workbench/contracts";
 import type { EventBus } from "../bus.ts";
 import { HttpError } from "../errors.ts";
 import { readBody, sendJson } from "../http.ts";
@@ -9,12 +9,12 @@ import type { Projects } from "../project.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { Store } from "../store.ts";
 import { ChannelCore, type ChannelExtension } from "./core.ts";
-import { joinExtensions } from "./extensions.ts";
+import { joinAll } from "./extensions.ts";
 import { ChannelLog, fileLog } from "./log.ts";
 import { Redactor } from "./redact.ts";
 import { ChannelSecrets } from "./secrets.ts";
 import type { Binding } from "./store.ts";
-import { SLACK_API, SlackAdapter, identifySlack, type SlackOptions } from "./slack.ts";
+import { SLACK_API, SLACK_OPTIONAL_SCOPES, SLACK_SCOPES, SlackAdapter, identifySlack, slackScopesOf, type SlackOptions } from "./slack.ts";
 import type { CredentialService } from "../credentials/service.ts";
 import { VaultChat, VaultRedactor } from "./vault-chat.ts";
 import { LoginChat } from "./login-chat.ts";
@@ -31,6 +31,13 @@ import { TELEGRAM_API, TelegramAdapter, identifyTelegram, type TelegramOptions }
 type BotRecord = { kind: ChannelKind; id: string; username: string; name: string; createdAt: number; teamId?: string; userId?: string; appId?: string | null; appName?: string; defaultEngine?: Provider };
 
 const BOTS = "channel.bots";
+/** 0.5.8 51c: how much command each messenger has (absent: 전부). */
+const COMMAND = "channel.mobile.command";
+/** 0.5.8 54c (review F8): 「화면에서 열기」 on messenger cards — off unless the person turns it on. */
+export const SCREEN_LINK = "channel.mobile.screen-link";
+export const screenLinkOn = (store: { getMeta(key: string): string | null | undefined }) => store.getMeta(SCREEN_LINK) === "on";
+/** The address card messages carry: the phone screen's, only while the person's switch is on (else nothing leaves). */
+export const screenLinkWhen = (switched: () => boolean, address: () => string | null) => (): string | null => (switched() ? address() : null);
 /** Slack apps are kept apart from the bots: an older gateway reads `channel.bots` as Telegram bots only, and never sees these. */
 const SLACK_BOTS = "channel.slack";
 const NO_TOKEN = "토큰을 다시 넣어 주세요.";
@@ -74,7 +81,7 @@ export class ChannelService {
   readonly core: ChannelCore;
   private readonly options: ChannelServiceOptions;
   private readonly secrets: ChannelSecrets;
-  private readonly log: ChannelLog;
+  readonly log: ChannelLog;
   /** The credential store in the chat; its secret input is asked about every received message. */
   private vault: VaultChat | null = null;
   /** The Bot API address this service talks to. */
@@ -104,6 +111,8 @@ export class ChannelService {
       // The messenger's default engine lives in its bot's record; set from the chat's engine screen it reaches the PC's screen as any change does.
       defaultEngine: { get: (kind, botId) => this.engineOf(kind, botId), set: (kind, botId, provider) => void this.keepEngine(kind, botId, provider) },
     });
+    // Security round, finding 2: every press of every module is held to this messenger's command level.
+    this.core.commandLevel = (kind) => this.commandLevel(kind);
     if (options.credentials) {
       const vault = { service: options.credentials, manager: options.manager, store: options.store, sealPage: options.sealPage ?? null };
       this.vault = options.logins ? new LoginChat({ ...vault, logins: options.logins }) : new VaultChat(vault);
@@ -116,7 +125,68 @@ export class ChannelService {
    * joined so both answer (channels/extensions.ts). Called once by the gateway after it made the module.
    */
   addExtension(extension: ChannelExtension) {
-    this.core.use(this.vault ? joinExtensions(this.vault, extension) : extension);
+    // 0.5.8 51c: a third module (the mobile command, channels/cardmsg.ts): every module added is kept, in order.
+    this.added.push(extension);
+    this.core.use(joinAll([...(this.vault ? [this.vault] : []), ...this.added])!);
+  }
+  private readonly added: ChannelExtension[] = [];
+
+  // 0.5.8 51c: the command level per messenger (설정 › 메신저) and the Slack scopes read again (「다시 확인」).
+
+  /** How much a messenger may decide: 전부 (default) / 읽기와 세우기만 / 끔. */
+  commandLevel(kind: ChannelKind): MessengerCommand {
+    try {
+      const kept = JSON.parse(this.options.store.getMeta(COMMAND) ?? "{}") as Partial<Record<ChannelKind, unknown>>;
+      const value = kept[kind];
+      return MESSENGER_COMMANDS.includes(value as MessengerCommand) ? value as MessengerCommand : "all";
+    } catch { return "all"; }
+  }
+
+  commandState(): MessengerCommandState {
+    return { telegram: this.commandLevel("telegram"), slack: this.commandLevel("slack") };
+  }
+
+  setCommand(kind: ChannelKind, level: unknown): MessengerCommandState {
+    if (!MESSENGER_COMMANDS.includes(level as MessengerCommand)) throw new HttpError(400, "channel_input", "지휘 수준은 all, read_stop, off 가운데 하나여야 합니다.");
+    const state = { ...this.commandState(), [kind]: level as MessengerCommand };
+    this.options.store.setMeta(COMMAND, JSON.stringify(state));
+    this.options.store.channels.audit({ at: Date.now(), bindingId: null, kind, action: "command.level", result: String(level) });
+    this.onCommand?.();
+    this.changed();
+    return state;
+  }
+
+  /** 0.5.8 54c (review F8): whether card messages carry 「화면에서 열기」 (the phone screen's address). Default off. */
+  screenLink(): boolean { return screenLinkOn(this.options.store); }
+
+  setScreenLink(on: unknown): { on: boolean } {
+    if (typeof on !== "boolean") throw new HttpError(400, "channel_input", "on은 true 또는 false여야 합니다.");
+    this.options.store.setMeta(SCREEN_LINK, on ? "on" : "off");
+    this.changed();
+    return { on };
+  }
+
+  /** 0.5.8 51c: the mobile module's tables and the paired chats. */
+  get mobile() { return { store: this.options.store.channels.mobile, hands: this.options.store.channels.hands, bindings: () => this.options.store.channels.bindings(), retire: (bindingId: string, messageId: string, at: number) => this.options.store.channels.retireMessage(bindingId, messageId, at) }; }
+
+  /** Told when a level or the scopes change (the mobile module looks at the list again). */
+  onCommand: (() => void) | null = null;
+  onScopes: (() => void) | null = null;
+
+  /**
+   * 「다시 확인」: the Slack app's scopes read again with the stored bot token. A refused token (a re-install may have issued
+   * a new one) is said so: the screen shows the token step again. Whether a re-install changes the token is not known.
+   */
+  async slackScopes(botId: string): Promise<SlackScopeCheck> {
+    const bot = this.requireBot("slack", botId);
+    const homeShown = this.core.bindings().some((binding) => binding.kind === "slack" && binding.botId === bot.id && !binding.revokedAt && Boolean(this.options.store.channels.mobile.placeRow(binding.id, "home")));
+    let token: string;
+    try { token = await this.secrets.reveal(`slack:${bot.id}:bot`); } catch { return { read: false, tokenRefused: true, held: [], missingRequired: [...SLACK_SCOPES], missingOptional: [...SLACK_OPTIONAL_SCOPES], home: homeShown }; }
+    const held = await slackScopesOf(token, this.slackApi);
+    if (held === "refused") return { read: true, tokenRefused: true, held: [], missingRequired: [...SLACK_SCOPES], missingOptional: [...SLACK_OPTIONAL_SCOPES], home: homeShown };
+    if (held === "unreachable") return { read: false, tokenRefused: false, held: [], missingRequired: [], missingOptional: [], home: homeShown };
+    this.onScopes?.();
+    return { read: true, tokenRefused: false, held, missingRequired: SLACK_SCOPES.filter((scope) => !held.includes(scope)), missingOptional: SLACK_OPTIONAL_SCOPES.filter((scope) => !held.includes(scope)), home: homeShown };
   }
 
   private bots(): BotRecord[] {
@@ -472,6 +542,15 @@ export class ChannelService {
     };
     let value: unknown;
     if (parts.length === 2 && method === "GET") value = this.state();
+    // 0.5.8 51c: 설정 › 메신저 › 지휘 수준; Slack 「다시 확인」.
+    else if (parts.length === 3 && parts[2] === "command" && method === "GET") value = this.commandState();
+    // 0.5.8 54c (F8): 설정 › 메신저 › 카드에 '화면에서 열기' 링크 넣기.
+    else if (parts.length === 3 && parts[2] === "screen-link" && method === "GET") value = { on: this.screenLink() };
+    else if (parts.length === 3 && parts[2] === "screen-link" && method === "POST") value = this.setScreenLink((await body()).on);
+    else if (parts.length === 3 && parts[2] === "command" && method === "POST") {
+      const input = await body();
+      value = this.setCommand(kind(typeof input.kind === "string" ? input.kind : undefined), input.level);
+    } else if (parts.length === 6 && parts[2] === "slack" && parts[3] === "bots" && parts[5] === "scopes" && method === "GET") value = await this.slackScopes(parts[4]!);
     else if (parts.length === 3 && parts[2] === "audit" && method === "GET") {
       const number = (name: string) => { const raw = url.searchParams.get(name); return raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : undefined; };
       const bindingId = url.searchParams.get("bindingId");

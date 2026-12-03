@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { usePhoneCommand } from "../phone/phone-command.ts";
+
+/** Review F3: a phone that does not hold every project reads the role note only. */
+export const ROLE_NOT_HERE = "이 전문가는 이 휴대폰에 없는 프로젝트에서도 일합니다. 역할 노트는 PC에서 고쳐 주세요.";
 import { PROVIDER_LABEL, type AgentProfile, type FolderWatchState, type MissionLimits, type ApprovalGrant, type Case, type CaseView, type EvidenceRef, type Expert, type ExpertView, type MemoryCandidate, type MemoryChange, type MissionView, type ProposalSummary, type Session, type Work } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
 import type { State } from "../state.ts";
@@ -12,7 +16,12 @@ import { errorLine, teamApi } from "../team/team-api.ts";
 import { GRANT_STATE_WORD, grantLines, outsideWarning, when } from "../team/team-words.ts";
 import { expertsApi, missingRoute } from "./experts-api.ts";
 import { OfferCard, caseProposals } from "./OfferCard.tsx";
+import { AskBlock } from "../ask/Ask.tsx";
+import { ReviveLook } from "../ask/Revive.tsx";
 import { AuditSheet } from "./AuditSheet.tsx";
+import { ExpertTalk } from "../talk/ExpertTalk.tsx";
+import { ExpertTables } from "../table/ExpertTables.tsx";
+import { TablePage } from "../table/TablePage.tsx";
 import { AUTONOMY_WORD, IMPACT_WORD, MIN_IMPACT_WORD, PAUSE_STAYS, PC_ONLY, RETIRE_STAYS, candidateSource, expertWorking, sourceWords, wakeLine, watchWords } from "./expert-words.ts";
 import { expertsVersion, forgetExpertReads, useExpertPage, type ExpertPageData } from "./use-experts.ts";
 import "../styles/project.css";
@@ -21,7 +30,7 @@ import "./experts.css";
 
 // The expert's page (plan § 2.2, the prototype's 06-전문가화면): a management surface — rich but tidy. Opened by the
 // expert's row (its place's project view). Head: name, engine, ONE state word, 책상 대화 열기, 일시 멈춤 / 퇴역 / 다시 부르기
-// (the confirm says what stays). Then: 역할 노트 (the person's file), 기억 and 기억 후보, 상시 임무, 사안, 제안, 참여 프로젝트,
+// (the confirm says what stays). Then: 역할 노트 (the person's file), 기억 and 기억 후보, 이야깃거리 (0.5.8), 상시 임무, 사안, 제안, 참여 프로젝트,
 // 허락 범위. Everything from the routes; every action the person's. A paired phone reads, takes / drops a candidate and
 // snoozes / dismisses a case (one tap each); the rest says once that it is done at the PC.
 
@@ -92,7 +101,10 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
     else if (ref.kind === "document" && state.artifacts[ref.artifactId]) onOpenDocument(ref.artifactId);
   };
   const [profile, setProfile] = useState<AgentProfile | null>(null);
+  const [tableId, setTableId] = useState<string | null>(null);
   useEffect(() => { let live = true; void calls.profiles().then((list) => { if (live) setProfile(list.find((entry) => entry.id === expert.profileId) ?? null); }, () => undefined); return () => { live = false; }; }, [expert.profileId, expert.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 0.5.8 54a: a 원탁 opened from this page is the page (「전문가로 돌아가기」 comes back).
+  if (tableId) return <TablePage api={api} state={state} roomId={tableId} onClose={() => setTableId(null)} onOpenSession={onOpenSession} />;
   return (
     <main className="project-view expert-page" data-screen="expert" data-expert-id={expert.id} data-state-word={mark.word}>
       <div className="pn-scroll">
@@ -109,6 +121,9 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
                 </>
               } />
             <p className="expert-sub" data-expert-engine="">{profile?.provider ? PROVIDER_LABEL[profile.provider] : "기본 엔진"}{profile?.model ? ` · ${profile.model}` : ""} · 역할 노트 {view.role.revision}판 · 기억 {view.memory.lines.length}줄 · 스킬 {expert.skills.length ? expert.skills.join(", ") : "없음"}</p>
+            {/* 0.5.8 54b: 이 일에 대해 묻기 (this expert's record) and 되살리기 (one old note, asked for). */}
+            <AskBlock api={api} state={state} about={{ kind: "expert", expertId: expert.id }} phone={phone} onOpenSession={onOpenSession} />
+            {expert.state !== "retired" ? <ReviveLook api={api} expertId={expert.id} phone={phone} /> : null}
             {phone ? <p className="expert-pc-note" role="note">이 화면에서는 읽기, 기억 후보 반영 · 버림, 사안 나중에 · 넘기기만 합니다. 나머지는 PC에서 합니다.</p> : null}
             {line ? <p className="team-line" role="alert">{line}</p> : null}
           </header>
@@ -123,6 +138,11 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
             <RoleNote api={api} view={view} phone={phone} onChanged={onChanged} />
             <Memory api={api} view={view} phone={phone} names={names} onEvidence={openEvidence} onChanged={onChanged} onToast={onToast} />
           </div>
+          {/* 0.5.8 52b: 이야깃거리 — the topics it brought, 커피챗, how often it speaks first, past talks and their kept notes. */}
+          <ExpertTalk api={api} state={state} expert={expert} phone={phone} onOpenSession={onOpenSession}
+            onOpenNote={(path) => api.openFile(expert.homeWorkId, path).then((artifact) => artifact.id)} onOpenDocument={onOpenDocument} />
+          {/* 0.5.8 54a: 원탁 — 「원탁 열기」 and the rooms this expert sat at. */}
+          <ExpertTables api={api} state={state} expert={expert} phone={phone} onOpenRoom={setTableId} />
           <Missions api={api} state={state} expert={expert} missions={data.missions} phone={phone} onChanged={onChanged} onOpenSession={onOpenSession} onAdd={onAddMission} onToast={onToast} />
           <Cases api={api} state={state} cases={data.cases} phone={phone} onChanged={onChanged} onOpenProject={onOpenProject} onOpenSession={onOpenSession} onToast={onToast} />
           {data.proposals.length ? (
@@ -171,6 +191,10 @@ function Figure({ label, value, attention }: { label: string; value: string; att
 // ── 역할 노트 ──────────────────────────────────────────────────────────────────────────────────
 
 function RoleNote({ api, view, phone, onChanged }: { api: Api; view: ExpertView; phone: boolean; onChanged: () => void }) {
+  // 0.5.8 54c: a paired phone edits the role note too when its level is 전부 (the same route, the same revision guard).
+  const command = usePhoneCommand(api);
+  // Review F3: only a device holding every project (the gateway says so in `deviceEdits`); otherwise one line.
+  const canEdit = !phone || (command.may("decide") && view.deviceEdits === true);
   const [editing, setEditing] = useState<{ text: string; base: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
@@ -188,7 +212,8 @@ function RoleNote({ api, view, phone, onChanged }: { api: Api; view: ExpertView;
   const lines = view.role.text.trim().split("\n");
   return (
     <section className="expert-card" aria-label="역할 노트" data-role-revision={view.role.revision}>
-      <SectionLabel level={3} action={!phone && !editing ? <button type="button" className="text-button small" onClick={() => setEditing({ text: view.role.text, base: view.role.revision })}>고치기</button> : null}>역할 노트</SectionLabel>
+      <SectionLabel level={3} action={canEdit && !editing ? <button type="button" className="text-button small" onClick={() => setEditing({ text: view.role.text, base: view.role.revision })}>고치기</button> : null}>역할 노트</SectionLabel>
+      {phone && !canEdit && command.may("decide") ? <p className="team-quiet-line" data-role-phone="">{ROLE_NOT_HERE}</p> : null}
       {outside && !editing ? <p className="team-line expert-outside" role="status">밖에서 고쳐졌습니다. 지금 보이는 글이 파일의 새 글입니다. <button type="button" className="link small" onClick={() => { known.current = view.role.revision; onChanged(); }}>확인</button></p> : null}
       {editing ? (
         <form onSubmit={(event) => { event.preventDefault(); save(); }}>
@@ -455,6 +480,7 @@ export function CaseItem({ api, state, entry, phone, propose, onChanged, onOpenP
         {!phone ? <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act("resolve", () => calls.caseAction(entry.id, "resolve"), "끝난 사안으로 두었습니다.")}>끝남</button> : null}
         {onOpenProject && entry.workId && state.works[entry.workId] ? <button type="button" className="link small" onClick={() => onOpenProject(state.works[entry.workId!]!)}>프로젝트 열기</button> : null}
       </div>
+      {!compact && onOpenSession ? <AskBlock api={api} state={state} about={{ kind: "case", caseId: entry.id }} phone={phone} onOpenSession={onOpenSession} /> : null}
     </article>
   );
 }

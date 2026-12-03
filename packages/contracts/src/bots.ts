@@ -79,6 +79,9 @@ export type MemoryChange = { id: string; expertId: string; revision: number; kin
 /** One expert as its screen reads it: the record, its role note, its memory lines, the candidates waiting and the history. */
 export type ExpertView = {
   expert: Expert;
+  /** 0.5.8 54c (optional; only in the answer a paired device gets): whether that device may change the role note — it
+   * holds every project of the PC (an expert's instructions are used beyond any one project). */
+  deviceEdits?: boolean;
   /** `역할.md`, the person's file: `revision` is checked on write; an outside edit makes a new revision. */
   role: { text: string; revision: number; path: string };
   /** `기억.md`: one fact per line (newest last), credential values hidden. */
@@ -288,7 +291,9 @@ export type CaseAcceptance = {
 /** How ready a skill is for a role: listed in the library, found by that engine in that project, usable for this work. */
 export type SkillReadiness = { name: string; state: "registered" | "visible" | "ready" | "missing"; note: string | null };
 
-export type ReadinessItem = { id: string; label: string; ok: boolean; detail: string | null; fix: string | null };
+export type ReadinessItem = { id: string; label: string; ok: boolean; detail: string | null; fix: string | null;
+  /** 0.5.8 51d: a question for the person (not a refusal; `ok` stays true), e.g. MORE_STEPS_QUESTION. */
+  ask?: string };
 
 export type ProposalRole = {
   name: string;
@@ -302,6 +307,8 @@ export type ProposalRole = {
   skills: SkillReadiness[];
   /** What it leaves behind. */
   leaves: string;
+  /** 0.5.8 53c (A2): one line on why these skills were chosen (the plan's 「쓸 방법」); optional. */
+  skillWhy?: string;
   /** When it works. */
   when: string;
   /** What the person decides. */
@@ -310,15 +317,29 @@ export type ProposalRole = {
   linksTo: string;
 };
 
-export type ProposalStep = { seq: number; role: string; kind: "work" | "review" | "verify"; instruction: string; handsOver: string[] };
+export type ProposalStep = { seq: number; role: string; kind: "work" | "review" | "verify"; instruction: string; handsOver: string[] }
+  /** 0.5.8 51d (plan-shape.ts): the step's nature, why it is there, and the tool of a rule step — all optional. */
+  & import("./plan-shape.ts").StepShape
+  /** 0.5.8 53c (result.ts): the form the receiver needs for this step's result (HWPX, DOCX …); optional. */
+  & { resultForm?: import("./result.ts").ResultForm }
+  /** 0.5.8 54a (C3, table.ts): a review / verify step given the 반대 심문 stance; optional. */
+  & { stance?: import("./table.ts").TableStance };
 
 /** One sentence of what the creator understood, with what it rests on. */
 export type Understanding = { text: string; basis: "record" | "interpretation" | "unknown"; evidence: EvidenceRef[] };
 
 export type ProposalQuestion = {
   id: string; text: string; recommended?: string; choices?: string[]; answer?: string;
-  /** Who gave the answer (0.5.7 B1): the person at the screen (「답하기」), or the creator writing down what the person said in the conversation. */
-  answeredBy?: "person" | "creator";
+  /**
+   * Who gave the answer (0.5.7 B1): the person at the screen (「답하기」), or the creator writing down what the person said
+   * in the conversation; 0.5.8 51d: `record` — the gateway filled it by rule from an answer already given (rule 10).
+   */
+  answeredBy?: "person" | "creator" | "record";
+  /**
+   * 0.5.8 51d: an open question whose words differ from an earlier answered one with the same id (the rule cannot tell
+   * whether it is the same question): the earlier answer, shown beside it so the person confirms it in one press.
+   */
+  earlierAnswer?: string;
 };
 
 /** `new_expert` (0.5.7 C4): an expert from the creator's entrance A — or, with `expert.expertId`, a mission more for one (entrance C). */
@@ -353,6 +374,8 @@ export type ExpertDraft = {
   skills: string[];
   missions: ExpertMissionDraft[];
   starter?: ExpertStarter | null;
+  /** (0.5.8 52a) How often it speaks first (이야깃거리); absent: 부를 때만. */
+  talkFrequency?: import("./talk.ts").TalkFrequency | null;
 };
 
 /** A proposal's content at one moment. Never edited: a change is a new revision with a new hash. */
@@ -377,7 +400,9 @@ export type ProposalRevision = {
   openQuestions: ProposalQuestion[];
   /** (C4) `new_expert` only: the expert (or the missions more for one). Roles and steps are empty for this kind. */
   expert?: ExpertDraft;
-};
+} & import("./plan-shape.ts").PlanShape // 0.5.8 51d: goalAsResult, use, today, removed, way — all optional
+  /** 0.5.8 53c (C2): what to open to know a done criterion (the n-th criterion, 1-based → a file of the project); optional. */
+  & { criteriaOpen?: import("./result.ts").CriterionOpen[] };
 
 export type ProposalState = "draft" | "offered" | "interviewing" | "approved" | "provisioning" | "active" | "declined" | "expired" | "superseded";
 
@@ -402,10 +427,14 @@ export type ProjectProposal = {
   fromSessionId?: string | null;
   /** 「나중에」: not shown as waiting until then. */
   snoozedUntil?: number | null;
+  /** 0.5.8 51d: what a re-entry (amend / reframe / shorten / tools-changed) was started from; null otherwise. */
+  reentry?: import("./plan-shape.ts").ReentryRef | null;
 };
 
 /** (C4) `expert`: 「전문가 만들기」 (entrance A, from the list column's 전문가 place; no project). */
-export type ProposalEntrance = "team" | "repeat" | "expert";
+export type ProposalEntrance = "team" | "repeat" | "expert"
+  /** 0.5.8 51d: the creator called back (plan-shape.ts `CreatorReentry`). */
+  | import("./plan-shape.ts").CreatorReentry;
 
 /** One proposal as a list shows it (`GET /api/bots/proposals`). */
 export type ProposalSummary = {
@@ -592,6 +621,8 @@ export type TeamMember = {
   provider: Provider;
   sessionId: string | null;
   state: "active" | "released";
+  /** 0.5.8 55a: an approved amended plan no longer has this role — its conversation is kept, marked 「이 일감에서 빠짐」. */
+  left?: { at: number; proposalId: string; line: string } | null;
 };
 
 export type Team = {
@@ -605,6 +636,8 @@ export type Team = {
   createdAt: number;
   updatedAt: number;
   disbandedAt: number | null;
+  /** 0.5.8 55a: the plan in force after an approved re-entry (absent: the proposal it was made from) — the next run uses it. */
+  plan?: { proposalId: string; hash: string; at: number } | null;
 };
 
 // ── workflow run and steps (일감 · 단계) ──────────────────────────────────────────────────────────
@@ -612,7 +645,9 @@ export type Team = {
 /** A run of an approved plan: the state of the WORK, kept apart from the receipts of delivered requests. */
 export type RunState = "planned" | "running" | "waiting_person" | "waiting_external" | "verifying" | "done" | "failed" | "cancelled" | "needs_check";
 
-export type StepState = "pending" | "dispatched" | "running" | "turn_done" | "verified" | "waiting_person" | "waiting_external" | "rework" | "failed" | "needs_check" | "skipped";
+export type StepState = "pending" | "dispatched" | "running" | "turn_done" | "verified" | "waiting_person" | "waiting_external" | "rework" | "failed" | "needs_check" | "skipped"
+  /** 0.5.8 B1 (53a): the person took the step over (「이 단계는 내가」); nothing is in flight; the person's result or 「팀원에게 다시 맡기기」 ends it. */
+  | "taken_over";
 
 /** What a step waits for. `external`: quietly, until a signal; `person`: something to decide is shown. */
 export type StepWaiting =
@@ -636,7 +671,11 @@ export type StepWaiting =
       /** 0.5.7 B6: the hub delivery key this wait named (`wait --key`); a delivery with it ends the wait. */
       key?: string | null;
       /** 0.5.7 B6: the folder inside the project this wait watches (`wait --folder`); a file appearing there ends it. */
-      folder?: string | null };
+      folder?: string | null;
+      /** 0.5.8 B5: what ended the wait while the run was paused (kept; the wait ends with it on 이어 가기). */
+      arrived?: { signal: "person" | "time" | "hub" | "folder"; note: string | null; file: string | null; key: string | null; evidence: EvidenceRef[]; at: number } | null;
+      /** 0.5.8 53b: the step waits for the person to read and send a draft (its card); 「회신 옴」 does not end this wait. */
+      outward?: { draftId: string; revision: number } | null };
 
 export type StepOutput = { path: string | null; artifactId: string | null; sha256: string | null; handover: boolean;
   /** 0.5.7 B5: the document's revision when the output is a document of the project. */
@@ -698,9 +737,46 @@ export type WorkflowStep = {
   problem?: string | null;
   /** 0.5.7 B5: lessons a member that is not a lent expert left on the step (shown in the journal). */
   lessons?: string[];
+  /** 0.5.8 B5: the turn ended without `done` while the run was paused; its one nudge goes on 이어 가기. */
+  pausedNudge?: boolean;
+  /**
+   * 0.5.8 Z2 (rule 10): the member asked what the person had already answered (same question, normalised): it was answered
+   * from that record instead of asking again. Shown as a passage while the step is current.
+   */
+  answeredAgain?: { question: string; answer: string; from: "run" | "plan"; at: number } | null;
+  /** 0.5.8 53c (E5): a step the GATEWAY does — turn the Markdown result before it into this form (no engine turn). */
+  rule?: import("./result.ts").StepRule | null;
+  /** 0.5.8 53c (E5): what the rule step made last (tool, version, from which revision). */
+  converted?: import("./result.ts").StepConverted | null;
+  /** 0.5.8 53c (A2): the basis of the step's hand-over document as the gateway read it (only for a run with a 쓰임). */
+  basis?: import("./result.ts").StepBasis | null;
+  /** 0.5.8 53a (B1 · B4): earlier attempts, kept as they were when set aside (never overwritten; restorable). */
+  attempts?: import("./hands.ts").StepAttempt[];
+  /** 0.5.8 53a (B1): the step is with the person now (state `taken_over`). */
+  takenOver?: import("./hands.ts").StepTakeOver | null;
+  /** 0.5.8 53a (B1): who made the step's current result (absent: the member). */
+  by?: "member" | "person";
+  /** 0.5.8 53a (B4): the person's sentence the current attempt runs with. */
+  personNote?: import("./hands.ts").StepPersonNote | null;
+  /** 0.5.8 53a (B2): corrections of the hand-over document this step left (newest last). */
+  handoverEdits?: import("./hands.ts").StepHandoverEdit[];
+  /** 0.5.8 53a (B2): this step started with an earlier revision of the hand-over it reads; the person's choice waits. */
+  handoverStale?: import("./hands.ts").HandoverStale | null;
+  /** 0.5.8 54a (C3): the plan gave this review / verify step the 반대 심문 stance (its request carries the stance text). */
+  stance?: import("./table.ts").TableStance;
+  /** 0.5.8 53a: what the person did with their hands on this step, oldest first (the ledger and E3 read it). */
+  hands?: import("./hands.ts").HandEvent[];
+  /**
+   * 0.5.8 55a: the step came from an approved amended plan in place of a step that was in flight — the loop count (rework
+   * rounds) starts afresh from this attempt; `reframed`: 질문을 바꾼다 wrote its goal anew.
+   */
+  loopBase?: number;
+  reframed?: { at: number; goal: string } | null;
 };
 
-export type DoneCriterion = { id: string; text: string; state: "open" | "met" | "unmet"; evidence: EvidenceRef[]; checkedBy: "verify" | "person" | null };
+export type DoneCriterion = { id: string; text: string; state: "open" | "met" | "unmet"; evidence: EvidenceRef[]; checkedBy: "verify" | "person" | null;
+  /** 0.5.8 53c (C2): the file of the project that shows it (the plan's `criteriaOpen`); absent: none named. */
+  opens?: string | null };
 
 export type WorkflowRun = {
   id: string;
@@ -721,6 +797,17 @@ export type WorkflowRun = {
   endedBy?: "rule" | "person" | null;
   /** 0.5.7 B7: why the journal could not be written into the project note now (retried later), or null. */
   journalProblem?: string | null;
+  /** 0.5.8 B5: paused by a person (멈춤): no new request goes to any step until 이어 가기; null / absent: not paused. */
+  paused?: { at: number; place: import("./cards.ts").CardPlace } | null;
+  /**
+   * 0.5.8 Z2 (rule 10): what the person already answered for this run — the plan's questions answered at approval and the
+   * members' questions answered on a card (normalised question → answer). A member asking the same again is answered from it.
+   */
+  answers?: { question: string; answer: string; from: "run" | "plan"; at: number }[];
+  /** 0.5.8 53c (Z4): the approved plan's 쓰임 — how much basis a hand-over carries and whether results get 「이 결과로 넘긴다」. */
+  use?: import("./plan-shape.ts").PlanUse | null;
+  /** 0.5.8 55a: approved amended revisions applied to this run, oldest first (`proposalId` / `revisionHash` are the newest). */
+  amendments?: { proposalId: string; from: string; to: string; at: number; place: import("./cards.ts").CardPlace | null; lines: string[] }[];
 };
 
 /** 0.5.7 B5: what a person can do on a run now (the screens show only these). */
@@ -735,6 +822,10 @@ export type RunView = {
   /** The step a person acts on now (its waiting card, its needs_check) and what may be done. */
   current: { stepId: string; actions: RunAction[] } | null;
   actions: RunAction[];
+  /** 0.5.8 B5: the run is paused — since when, where, and the one line of what stays as it is. */
+  pause?: { at: number; place: import("./cards.ts").CardPlace; line: string } | null;
+  /** 0.5.8 53a: per step, what the person's hands may do now (take over, hand in, again, restore, correct the hand-over). */
+  hands?: import("./hands.ts").StepHands[];
 };
 
 /** 0.5.7 B6: what 「지금」 shows: waiting for a person, waiting for a reply, results to check. */
@@ -756,6 +847,7 @@ export const RUN_STATE_LABEL: Record<RunState, string> = {
 export const STEP_STATE_LABEL: Record<StepState, string> = {
   pending: "대기", dispatched: "전달됨", running: "작업 중", turn_done: "끝났는지 확인 중", verified: "확인됨", waiting_person: "사람 기다림",
   waiting_external: "회신 기다림", rework: "다시 작업", failed: "실패", needs_check: "결과 확인 필요", skipped: "건너뜀",
+  taken_over: "사람이 하는 중",
 };
 
 // ── journal (업무일지) ───────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,55 @@
+/* 0.5.8 54c — the phone screen's teams, cards and hands: thumb-sized, no hover-only affordance. Applies where the shell
+   marks a phone (mobile-layout.ts: data-mobile-layout on <html>) and always to the phone's own sheets. Tokens only. */
+
+[data-mobile-layout] .person-card { padding-block: var(--space-3, 12px); }
+[data-mobile-layout] .person-card-headline { font-size: var(--text-md, 16px); line-height: 1.45; }
+/* Every choice is a full-width key with its effect written under it (never only in a title). */
+[data-mobile-layout] .person-card-choices { display: flex; flex-direction: column; gap: var(--space-2, 8px); }
+[data-mobile-layout] .person-card-choice { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+[data-mobile-layout] .person-card-choice > .button { width: 100%; min-height: 48px; justify-content: center; font-size: var(--text-md, 16px); }
+[data-mobile-layout] .person-card-effect { font-size: var(--text-sm, 13px); }
+[data-mobile-layout] .person-card-text { min-height: 72px; font-size: var(--text-md); }
+[data-mobile-layout] .person-card-basis > summary { min-height: 44px; display: flex; align-items: center; gap: 6px; }
+[data-mobile-layout] .person-card-basis pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-mobile-layout] .person-card-lines { grid-template-columns: 1fr; }
+[data-mobile-layout] .person-card-choice[data-not-here] .button { opacity: 0.55; }
+[data-mobile-layout] .passage-row { flex-wrap: wrap; row-gap: 6px; }
+[data-mobile-layout] .passage-keys .button,
+[data-mobile-layout] .passage-keys .text-button { min-height: 44px; padding-inline: 12px; }
+
+/* The run card and the hands: keys a thumb reaches; steps wrap instead of hiding. */
+[data-mobile-layout] .team-run-steps li { flex-wrap: wrap; }
+[data-mobile-layout] .team-keys .button,
+[data-mobile-layout] .team-keys .text-button,
+[data-mobile-layout] .hands-keys .text-button,
+[data-mobile-layout] .team-pause-key { min-height: 44px; padding-inline: 12px; }
+[data-mobile-layout] .hands-keys { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+[data-mobile-layout] .hands-text,
+[data-mobile-layout] .hands-note,
+[data-mobile-layout] .hands-why { font-size: var(--text-md); min-height: 44px; width: 100%; }
+[data-mobile-layout] .hands-panel .team-keys { display: flex; flex-wrap: wrap; gap: 8px; }
+[data-mobile-layout] .phone-hand-file { min-height: 44px; }
+
+/* The draft's keys on the phone: one per row. */
+.phone-outward { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2, 8px); margin-top: var(--space-2, 8px); }
+.phone-outward .button { min-height: 48px; justify-content: center; }
+
+/* 「인계 문서 고치기」: a whole-screen sheet over the app (the phone's keyboard pushes it up; the editor takes the rest). */
+.phone-sheet {
+  position: fixed; inset: var(--mobile-top, 0) 0 auto 0; height: var(--mobile-height, 100dvh); z-index: 60;
+  display: flex; flex-direction: column; gap: var(--space-2, 8px); padding: var(--space-3, 12px);
+  background: var(--surface); color: var(--text);
+}
+.phone-sheet-head { display: flex; align-items: center; gap: var(--space-2, 8px); }
+.phone-sheet-head .button { min-height: 44px; }
+.phone-sheet-title { flex: 1; text-align: center; font-size: var(--text-md, 16px); }
+.phone-sheet-note { margin: 0; font-size: var(--text-sm, 13px); color: var(--muted); }
+.phone-sheet-line { margin: 0; font-size: var(--text-sm, 13px); color: var(--warning, var(--text)); }
+.phone-sheet-editor { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-md, 8px); padding: var(--space-2, 8px); background: var(--surface-muted, var(--surface)); }
+.phone-sheet-why { min-height: 44px; font-size: var(--text-md); }
+
+/* 「화면에서 열기」: the card the messenger link named, marked until the person scrolls on. */
+.person-card.phone-card-target { outline: 2px solid var(--color-teal-ink, var(--accent)); outline-offset: 2px; }
+
+/* The level line on the PC's paired-device row. */
+.host-connection-level { display: block; margin-top: 2px; color: var(--muted); }

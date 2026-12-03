@@ -75,6 +75,8 @@ export type SearchOptions = {
   signal?: AbortSignal;
   /** Internal source identities to omit before ranking (the AI caller's active turn). */
   excludedKeys?: string[];
+  /** 0.5.8 54a: conversations an engine caller must not be offered (a 원탁's seats); the person's own search never sets it. */
+  sealed?: (session: Session) => boolean;
   /** 0.5.7: the last word is still being typed (the palette; contracts `searchNeedle`). */
   typing?: boolean;
   /** 0.5.7: "relevance" = 꼼꼼히 찾기 (when the worker has it). */
@@ -188,7 +190,7 @@ export class Finder {
     const workIds = [...this.host.works().values()].filter((work) => this.shownWork(work.id, options)).map((work) => work.id);
     if (!options.folderId && (!options.workId || options.scope === "vault")) workIds.push("vault");
     const excludedSessionIds = [...this.host.sessions().values()].filter((session) =>
-      (!options.archived && this.host.hidden(session.workId, session.id)) || (options.provider && session.provider !== options.provider)
+      (!options.archived && this.host.hidden(session.workId, session.id)) || (options.provider && session.provider !== options.provider) || options.sealed?.(session)
     ).map((session) => session.id);
     return { workIds, excludedSessionIds, archived: true,
       scopes: !allScopes && options.scope && options.scope !== "all" ? [options.scope] : undefined,
@@ -241,6 +243,7 @@ export class Finder {
       const session = row.sessionId ? this.host.sessions().get(row.sessionId) : undefined;
       if (!session) return null;
       if (!options.archived && this.host.hidden(session.workId, session.id)) return null;
+      if (options.sealed?.(session)) return null;
       if (options.provider && session.provider !== options.provider) return null;
       const work = this.shownWork(session.workId, options);
       if (!work) return null;
@@ -625,7 +628,9 @@ export class Finder {
     const turnStart = working ? (this.host.items(session.id).findLast((item) => item.kind === "user")?.at ?? Infinity) : Infinity;
     const excludedKeys = session ? this.host.items(session.id).filter((item) => item.at >= turnStart).flatMap((item) =>
       [itemKey(session.id, item.id), `attach:${session.id}:${item.id}`]) : [];
-    const options: SearchOptions = { archived, workId: onlyWork, scope, excludedKeys, style };
+    // 0.5.8 54a: an engine never finds a 원탁 seat's conversation but its own (the gateway alone carries a room's words).
+    const sealed = (other: Session) => Boolean(other.expert?.tableId) && other.id !== caller.sessionId;
+    const options: SearchOptions = { archived, workId: onlyWork, scope, excludedKeys, style, sealed };
     const engine = await this.engineQuery(query, options);
     // The relevance style keeps partial matches out as the default does (strict), but orders by relevance.
     const ranked = (await this.rank(query, options, true)).filter((hit) => scope === "all" || hit.scope === scope);

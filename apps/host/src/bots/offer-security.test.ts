@@ -147,7 +147,8 @@ describe(`finding 5 — generated: ${grants.length} grants × 3 choices`, () => 
       if (classes.credentials.length) expect(line, where).toContain(`비밀 보관함 항목 ${classes.credentials.length}개`);
       if (classes.outside.length) expect(line, where).toContain(`바깥에 쓸 수 있는 도구 ${classes.outside.length}개`);
       for (const tool of grant.tools) if (!READ_TOOLS.has(tool)) expect(line, where).toContain(tool.startsWith("credential:") ? tool.slice(11) : tool.replace(/^mcp:/, "").replace(/^browser:/, ""));
-      expect(line, where).toContain(grant.effects.send_email === "ask" ? "바깥으로 보내기는 할 때마다 물어봄(메일 보내기)" : "바깥으로 보내기 없음");
+      // 0.5.8 53b (C4): the grant's "ask" for an outside effect now reads what is true — the member drafts, the person sends.
+      expect(line, where).toContain(grant.effects.send_email === "ask" ? "바깥으로 보내는 일: 팀원은 초안만 올리고, 보내는 것은 사람(메일 보내기)" : "바깥으로 보내기 없음");
       expect(Boolean(outsideLine(grant)), where).toBe(classes.credentials.length + classes.outside.length > 0);
       for (const choice of Object.keys(NARROW_LABEL) as NarrowChoice[]) {
         const next = narrowGrant(grant, choice);

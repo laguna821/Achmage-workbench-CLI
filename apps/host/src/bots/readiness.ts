@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { PROVIDER_LABEL, type ProposalDraft, type ProposalRole, type Provider, type ReadinessItem, type RequestActor, type SkillReadiness } from "@workbench/contracts";
+import { MORE_STEPS_QUESTION, NO_TOOL_LINE, PROVIDER_LABEL, hasPlanShape, isNoTeam, planLedger, type ProposalDraft, type ProposalRole, type Provider, type ReadinessItem, type RequestActor, type SkillReadiness } from "@workbench/contracts";
+import { resultReadiness } from "./result-plan.ts";
 
 // 실행 준비 상태 (0.5.7 B1), by rule, no model: for each engine a role uses — installed and signed in, and whether it
 // takes requests a project team sends; for each skill a role names — registered (in the skill library), visible (found
@@ -74,7 +75,9 @@ export async function checkReadiness(draft: ProposalDraft, facts: ReadinessFacts
   const items: ReadinessItem[] = [];
   const team: RequestActor = { kind: "team", runId: "readiness", stepId: "readiness" };
   const providers = [...new Set(draft.roles.map((role) => role.provider))];
-  if (!draft.roles.length || !draft.steps.length) items.push({ id: "plan", label: "역할과 단계", ok: false, detail: !draft.roles.length ? "역할이 아직 없습니다" : "단계가 아직 없습니다", fix: "크리에이터와 대화를 이어 가 역할과 단계를 정해 주세요." });
+  // 0.5.8 51d: a no-team answer (없애기 · 도구 하나) is complete without roles: nothing is made, a line goes into the note.
+  if (isNoTeam(draft) && !draft.roles.length && !draft.steps.length) items.push({ id: "plan", label: "팀 없이 끝나는 답", ok: true, detail: "만들 팀이 없습니다. 받으면 프로젝트 노트에 한 줄로 남습니다", fix: null });
+  else if (!draft.roles.length || !draft.steps.length) items.push({ id: "plan", label: "역할과 단계", ok: false, detail: !draft.roles.length ? "역할이 아직 없습니다" : "단계가 아직 없습니다", fix: "크리에이터와 대화를 이어 가 역할과 단계를 정해 주세요." });
   for (const provider of providers) {
     const label = PROVIDER_LABEL[provider] ?? provider;
     const status = facts.engine(provider);
@@ -112,9 +115,47 @@ export async function checkReadiness(draft: ProposalDraft, facts: ReadinessFacts
     ? { id: "folder", label: "프로젝트 폴더에 쓰기", ok: true, detail: null, fix: null }
     : { id: "folder", label: "프로젝트 폴더에 쓰기", ok: false, detail: "프로젝트 폴더에 쓸 수 없습니다", fix: "프로젝트 폴더의 쓰기 권한을 확인하거나 다른 폴더를 골라 주세요." });
   else items.push({ id: "folder", label: "프로젝트 폴더에 쓰기", ok: true, detail: "새 프로젝트의 폴더는 만들 때 정합니다", fix: null });
+  items.push(...shapeReadiness(draft));
+  // 0.5.8 53c: the receiver's form (a form nothing bundled makes is said plainly).
+  items.push(...resultReadiness(draft));
   const room = facts.room();
   items.push(room.pressure
     ? { id: "room", label: "동시에 돌릴 여유", ok: false, detail: "메모리가 모자라 새 일을 시작하지 않고 있습니다", fix: "쓰지 않는 대화나 프로그램을 닫은 뒤 다시 확인해 주세요." }
     : { id: "room", label: "동시에 돌릴 여유", ok: true, detail: `지금 ${room.running}개 실행 중 · 한 번에 ${room.limit}개까지`, fix: null });
   return { roles, items };
+}
+
+/**
+ * 0.5.8 51d, by rule, only for a draft that carries the new shape (a 0.5.7 draft gets none of these): the goal written
+ * only as an activity; a step without "왜 있는가"; a rule step naming no tool; and — a question for the person, not a
+ * refusal (`ok` stays true, `ask` set) — more steps where the person judges than the person does today.
+ */
+export function shapeReadiness(draft: ProposalDraft): ReadinessItem[] {
+  if (!hasPlanShape(draft)) return [];
+  const items: ReadinessItem[] = [];
+  const same = (a: string, b: string) => a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+  items.push(!draft.goalAsResult || same(draft.goalAsResult, draft.goal)
+    ? { id: "goal-result", label: "목표를 결과로", ok: false, detail: "목표가 활동으로만 적혀 있습니다(누가 무엇을 알게 되고 무엇이 정해지는지가 없습니다)", fix: "크리에이터에게 목표를 결과로 다시 적어 달라고 해 주세요." }
+    : { id: "goal-result", label: "목표를 결과로", ok: true, detail: null, fix: null });
+  if (draft.steps.length) {
+    const missing = draft.steps.map((step, index) => ({ step, index })).filter(({ step }) => !step.why);
+    items.push(missing.length
+      ? { id: "step-why", label: "단계마다 왜 있는가", ok: false, detail: `${missing.map(({ index }) => `${index + 1}번`).join(" · ")} 단계에 「왜 있는가」가 없습니다`, fix: "단계마다 무엇을 막으려고 있는지 한 줄씩 적어 달라고 크리에이터에게 말해 주세요." }
+      : { id: "step-why", label: "단계마다 왜 있는가", ok: true, detail: null, fix: null });
+  }
+  const rules = draft.steps.map((step, index) => ({ step, index })).filter(({ step }) => step.nature === "rule");
+  if (rules.length) {
+    const bare = rules.filter(({ step }) => !step.tool);
+    items.push(bare.length
+      ? { id: "rule-tool", label: "규칙으로 갈리는 단계의 도구", ok: false, detail: `${bare.map(({ index }) => `${index + 1}번`).join(" · ")} 단계는 규칙으로 갈리는 일인데 어떤 도구가 하는지 적혀 있지 않습니다`, fix: `도구를 적거나 「${NO_TOOL_LINE}」이라고 적어 달라고 크리에이터에게 말해 주세요.` }
+      : { id: "rule-tool", label: "규칙으로 갈리는 단계의 도구", ok: true, detail: null, fix: null });
+  }
+  const ledger = planLedger(draft);
+  if (typeof ledger.today === "number" && !ledger.noTeam) {
+    const detail = `지금 ${ledger.today}가지 → 팀이 돌면 ${ledger.withTeam}가지`;
+    items.push(ledger.withTeam > ledger.today
+      ? { id: "ledger", label: "내가 할 일의 수", ok: true, detail, fix: null, ask: MORE_STEPS_QUESTION }
+      : { id: "ledger", label: "내가 할 일의 수", ok: true, detail, fix: null });
+  }
+  return items;
 }

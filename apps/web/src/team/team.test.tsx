@@ -1,20 +1,19 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProposalRevision, ProposalView, RunView, RunWaitingList, Session, Team, WorkflowRun, WorkflowStep, Work } from "@workbench/contracts";
+import type { ProposalRevision, ProposalView, RunView, Session, Team, WorkflowRun, WorkflowStep, Work } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
 import { initialState, type State } from "../state.ts";
 import { leadState, stepRowState } from "../row-state.ts";
 import { Beside } from "../components/companion/Beside.tsx";
 import { PlanPanel } from "./PlanPanel.tsx";
-import { BudgetCard, HeldCard } from "./StepCards.tsx";
 import { TeamSection } from "./TeamSection.tsx";
-import { NowTeam } from "./NowTeam.tsx";
 import { forgetTeamReads } from "./use-team.ts";
 
 // The project team's screens over the routes: one state word per step, the approve key bound to the revision on
-// screen (its hash; a 409 re-reads and says so), unanswered questions → 그대로 진행, the narrow switch, the held
-// request's three answers, the list column's 팀, and 지금 folding once seen.
+// screen (its hash; a 409 re-reads and says so), unanswered questions → 그대로 진행, the narrow switch and the list
+// column's 팀. (0.5.8 51b: the held request's, the budget's and 지금's cards are the person's card now —
+// cards/cards.test.tsx tests them over the contract's registry.)
 
 type Call = { method: string; path: string; body: unknown };
 type Route = (call: Call) => unknown;
@@ -179,59 +178,6 @@ const step = (extra: Partial<WorkflowStep>): WorkflowStep => ({ id: "st1", runId
 const run = (steps: WorkflowStep[], extra: Partial<WorkflowRun> = {}): WorkflowRun => ({ id: "r1", workId: "w1", teamId: "t1", proposalId: "p1", title: "수정 요청서 다시 내기", goal: "", doneCriteria: [], state: "running", steps, createdAt: 1, updatedAt: 2, endedAt: null, ...extra });
 const held = step({ state: "waiting_person", waiting: { kind: "person", question: "허락 범위 밖 요청: 지난 신청서 읽기", choices: ["이번만 허용", "범위에 추가", "거절"], askedAt: 5, hold: { id: "h1", grantId: "g1", rule: "read:outside", message: "허락 범위: 이 프로젝트 폴더 안에서만 읽기", request: { kind: "read", targets: ["/home/me/지난 신청서.pdf"], title: "프로젝트 폴더 밖 파일 읽기", detail: "요청표 3판과 비교하려고 합니다." } } } });
 
-describe("the held request's card", () => {
-  it.each([["이번만 허용", "이번만 허용을 골랐습니다."], ["거절", "거절을 골랐습니다. 그 요청은 실행되지 않았습니다."]])("「%s」 sends that choice", async (choice, said) => {
-    const api = fakeApi(() => ({ run: run([held]), journal: [], members: [], current: null, actions: [] }));
-    render(<HeldCard api={api} run={run([held])} step={held} onActed={vi.fn()} />);
-    expect(screen.getByText("실행하지 않았습니다. 정해 주실 때까지 이 단계만 멈춰 있고, 다른 팀원은 계속 일합니다.")).toBeTruthy();
-    expect(screen.getByText("/home/me/지난 신청서.pdf")).toBeTruthy();
-    expect(screen.getByText("허락 범위: 이 프로젝트 폴더 안에서만 읽기")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: choice }));
-    expect(await screen.findByText(said)).toBeTruthy();
-    expect(api.calls[0]).toEqual({ method: "POST", path: "/api/bots/runs/r1/steps/st1/answer", body: { choice } });
-  });
-
-  it("「범위에 추가」 shows what was added and what could not be, when the answer carries both", async () => {
-    const api = fakeApi(() => ({ run: run([held]), journal: [], members: [], current: null, actions: [], hold: { added: [{ kind: "read", targets: ["/home/me/지난 신청서.pdf"], title: "", detail: null }], notAdded: [{ request: { kind: "command", targets: ["ssh host"], title: "", detail: null }, why: "원격 접속 프로그램은 넣지 않습니다." }] } }));
-    render(<HeldCard api={api} run={run([held])} step={held} onActed={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "범위에 추가" }));
-    expect(await screen.findByText("범위에 더한 것: /home/me/지난 신청서.pdf")).toBeTruthy();
-    expect(screen.getByText("더하지 못한 것: ssh host (원격 접속 프로그램은 넣지 않습니다.)")).toBeTruthy();
-  });
-
-  it("「범위에 추가」 without that in the answer reads the grant's new revision and names what it added", async () => {
-    const draft = revision(HASH_1).grant;
-    const api = fakeApi((call) => call.path === "/api/grants/g1"
-      ? { grant: {}, revisions: [{ revision: 1, draft, at: 1, by: "approval" }, { revision: 2, draft: { ...draft, commands: { allow: [...draft.commands.allow, "make release"] } }, at: 10, by: "person" }] }
-      : { run: run([held]), journal: [], members: [], current: null, actions: [] });
-    render(<HeldCard api={api} run={run([held])} step={held} onActed={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "범위에 추가" }));
-    expect(await screen.findByText("묻지 않고 쓰는 명령: make release")).toBeTruthy();
-    expect(screen.getByText("허락 범위 2판에 더했습니다.")).toBeTruthy();
-  });
-
-  it("「범위에 추가」 when the grant got no new revision says nothing was added", async () => {
-    const draft = revision(HASH_1).grant;
-    const api = fakeApi((call) => call.path === "/api/grants/g1" ? { grant: {}, revisions: [{ revision: 1, draft, at: 1, by: "approval" }] } : { run: run([held]), journal: [], members: [], current: null, actions: [] });
-    render(<HeldCard api={api} run={run([held])} step={held} onActed={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "범위에 추가" }));
-    expect(await screen.findByText(/범위에 더한 것이 없습니다/)).toBeTruthy();
-  });
-});
-
-describe("the budget card", () => {
-  const budgeted = step({ state: "waiting_person", waiting: { kind: "person", question: "허락 범위의 한도: 오늘 팀원에게 보낼 수 있는 요청 수(2번)를 다 썼습니다.", choices: ["이어서 하기", "여기까지"], askedAt: 5, budget: { line: "오늘 팀원에게 보낼 수 있는 요청 수(2번)를 다 썼습니다.", why: "rework", from: "rework", text: null, checking: null } } });
-  it("names the limit in the gateway's words; 이어서 하기 refused shows the gateway's line; 여기까지 sends its choice", async () => {
-    const api = fakeApi((call) => ((call.body as { choice?: string }).choice === "이어서 하기" ? refuse(409, "budget", "아직 허락 범위의 한도에 걸려 보내지 않았습니다: 오늘 팀원에게 보낼 수 있는 요청 수(2번)를 다 썼습니다. 한도가 풀린 뒤에 다시 눌러 주세요.") : { run: run([budgeted]), journal: [], members: [], current: null, actions: [] }));
-    render(<BudgetCard api={api} run={run([budgeted])} step={budgeted} onActed={vi.fn()} />);
-    expect(screen.getByText("오늘 팀원에게 보낼 수 있는 요청 수(2번)를 다 썼습니다.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "이어서 하기" }));
-    expect(await screen.findByText(/아직 허락 범위의 한도에 걸려 보내지 않았습니다/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "여기까지" }));
-    await waitFor(() => expect(api.calls.at(-1)?.body).toEqual({ choice: "여기까지" }));
-  });
-});
-
 const work = { id: "w1", title: "HNMR 재도전 준비" } as Work;
 const team = (state: Team["state"] = "active"): Team => ({ id: "t1", workId: "w1", revision: 1, state, members: [
   { id: "m1", name: "자료 점검", profileId: null, expertId: null, provider: "claude", sessionId: "s-m1", state: "active" },
@@ -261,42 +207,6 @@ describe("팀 in the project's list column", () => {
     fireEvent.click(await screen.findByText("팀 꾸리기"));
     expect(onStart).toHaveBeenCalledWith(work);
   });
-});
-
-describe("지금: what the teams wait for", () => {
-  const waiting: RunWaitingList = {
-    person: [{ runId: "r1", stepId: "st1", workId: "w1", title: "수정 요청서 다시 내기", member: "결과 검토", kind: "person", line: "허락 범위 밖 요청: 지난 신청서 읽기", choices: ["이번만 허용", "범위에 추가", "거절"], since: 5 }],
-    external: [{ runId: "r1", stepId: "st2", workId: "w1", title: "수정 요청서 다시 내기", member: "요청안 작성", kind: "external", line: "M2PI의 PDF 회신", since: 6 }],
-    check: [],
-  };
-  it("shows 사람 and 회신 the first time, answers a held request in place, and folds to one band once seen", async () => {
-    const api = fakeApi((call) => (call.method === "GET" ? waiting : { run: run([]), journal: [], members: [], current: null, actions: [] }));
-    const state = stateWith({ works: { w1: work } });
-    const first = render(<NowTeam api={api} state={state} onOpenSession={vi.fn()} />);
-    expect(await screen.findByText("허락 범위 밖 요청: 지난 신청서 읽기")).toBeTruthy();
-    expect(screen.getByText("M2PI의 PDF 회신")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "이번만 허용" }));
-    await waitFor(() => expect(api.calls.some((call) => call.method === "POST" && call.path === "/api/bots/runs/r1/steps/st1/answer")).toBe(true));
-    first.unmount();
-    forgetTeamReads();
-    render(<NowTeam api={api} state={state} onOpenSession={vi.fn()} />);
-    const band = await screen.findByRole("button", { name: /프로젝트 팀이 기다리는 것: 사람 1, 회신 1/ });
-    expect(screen.queryByText("M2PI의 PDF 회신")).toBeNull();
-    act(() => { fireEvent.click(band); });
-    expect(screen.getByText("M2PI의 PDF 회신")).toBeTruthy();
-  });
-});
-
-describe("the held card's rule line", () => {
-  it("shows the plain rule when the gateway hands over only the engine's prompt", () => {
-    const request = { kind: "command" as const, targets: ["make deploy"], title: "이 명령을 실행할까요?", detail: "make deploy" };
-    const prompt = step({ state: "waiting_person", waiting: { kind: "person", question: "허락 범위 밖 요청: 이 명령을 실행할까요?", choices: ["이번만 허용", "범위에 추가", "거절"], askedAt: 5, hold: { id: "s|r", grantId: "g1", rule: "outside", message: "이 명령을 실행할까요?", request } } });
-    render(<HeldCard api={fakeApi(() => null)} run={run([prompt])} step={prompt} onActed={vi.fn()} />);
-    expect(screen.getByText("이 허락 범위에 없는 명령 실행입니다.")).toBeTruthy();
-    expect(screen.getByText("명령 실행")).toBeTruthy();
-    expect(screen.queryByText("왜")).toBeNull();
-  });
-
 });
 
 describe("grant entries in words", () => {

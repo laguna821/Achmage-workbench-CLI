@@ -65,7 +65,8 @@ describe("planMarkdown", () => {
     ].join("\n"));
     expect(section("허락 범위")).toContain("- 파일 쓰기: 이 프로젝트 폴더 안에서만");
     expect(section("허락 범위")).toContain("- 묻지 않고 실행할 명령: `npm test`로 시작하는 명령");
-    expect(section("허락 범위")).toContain("할 때마다 물어봄 — 메일 보내기");
+    // 0.5.8 53b (C4): "ask" for an outside effect reads what is true now.
+    expect(section("허락 범위")).toContain("팀원은 초안만 올리고, 보내는 것은 사람 — 메일 보내기");
     expect(section("허락 범위")).toContain("- 쓸 도구: 같은 프로젝트의 다른 대화 읽기");
     expect(section("실행 준비 상태")).toBe("- 됨: Claude 설치·로그인\n- 안 됨: Codex 설치·로그인 — Codex에 로그인되어 있지 않습니다 → 고치는 길: 설정 › AI 엔진에서 Codex에 로그인해 주세요.");
     expect(section("정할 것")).toBe("- 이번 목표는 요청서 준비까지인가요, 업체의 수정 완료 확인까지인가요? 권장: 요청서 준비까지. 고를 것: 요청서 준비까지 / 수정 완료 확인까지");

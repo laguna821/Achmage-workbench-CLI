@@ -2465,6 +2465,8 @@ export class SessionManager {
     if (missionClosed) throw new HttpError(409, "mission_off", missionClosed);
     const released = (options.relay || options.automated) && session.teamMember ? this.releasedMember?.(session) ?? null : null;
     if (released) throw new HttpError(409, "member_released", released);
+    // 0.5.8 54b: every request into an ask conversation, from any place, is one nobody answers cards for (read-only).
+    if (session.ask) this.asks?.admit(session, requestId);
     const attachments = options.attachments ?? [];
     const plan = options.plan === true;
     const relay = options.relay ?? null;
@@ -2529,8 +2531,10 @@ export class SessionManager {
         return { duplicate: true, delivery: "queued" };
       }
     }
-    const settings = options.runSettings ?? (session.expert && this.expertSettings ? this.expertSettings(session, this.accessOf(session))
+    const resolved = options.runSettings ?? (session.expert && this.expertSettings ? this.expertSettings(session, this.accessOf(session))
       : this.profiles.resolve(session, this.accessOf(session), options.profileId === undefined ? session.profileId : options.profileId));
+    // 0.5.8 54b: an ask (이 일에 대해 묻기) gets its answering instructions and the thing's record after the rest.
+    const settings = session.ask && this.asks ? this.asks.settings(session, resolved) : resolved;
     // A request from the phone is told so, also when it waited in the queue first (its origin went with it).
     const channelText = origin ? (this.channelHook?.(origin, { session, settings }) ?? null) : null;
     const channelContext = channelText ? `${channelText}\n\n` : "";
@@ -3672,6 +3676,34 @@ export class SessionManager {
     return session;
   }
 
+  /** 0.5.8 54b: marks a conversation as an ask (이 일에 대해 묻기, bots/ask-service.ts). */
+  markAsk(sessionId: string, askId: string): Session {
+    const session = { ...this.requireSession(sessionId), ask: { askId } };
+    this.saveSession(session);
+    return session;
+  }
+
+  /** 0.5.8 54b (bots/ask-wire.ts sets it): an ask's run settings (instructions + material) and its requests marked unattended. */
+  asks: { settings: (session: Session, base: RunSettings) => RunSettings; admit: (session: Session, requestId: string) => void } | null = null;
+
+  /** 0.5.8 52a: marks an expert's conversation as a talk (커피챗, bots/talk-service.ts). */
+  markTalk(sessionId: string, talkId: string): Session {
+    const current = this.requireSession(sessionId);
+    if (!current.expert) throw new HttpError(409, "not_expert", "전문가의 대화만 커피챗으로 표시합니다.");
+    const session = { ...current, expert: { ...current.expert, talkId } };
+    this.saveSession(session);
+    return session;
+  }
+
+  /** 0.5.8 54a: marks an expert's conversation as a seat of a 원탁 (bots/table-service.ts). */
+  markTable(sessionId: string, tableId: string): Session {
+    const current = this.requireSession(sessionId);
+    if (!current.expert) throw new HttpError(409, "not_expert", "전문가의 대화만 원탁의 자리로 표시합니다.");
+    const session = { ...current, expert: { ...current.expert, tableId } };
+    this.saveSession(session);
+    return session;
+  }
+
   /** 0.5.7 B4: marks a conversation as a project team member's (bots/provision-service.ts). */
   markTeamMember(sessionId: string, teamMember: { teamId: string; memberId: string }, expertId?: string): Session {
     // 0.5.7 D2: an expert lent to the team — the member's conversation is that expert's too (its role and memory per
@@ -3683,6 +3715,11 @@ export class SessionManager {
 
   /** 0.5.7 B4: why a team member's conversation takes no automated or relayed request (its team was disbanded); null: it may. */
   releasedMember?: (session: Session) => string | null;
+  /**
+   * 0.5.8 53c (C2): a person opened this revision of a document in a tab, or saved a copy of it (http.ts document routes);
+   * bots/result-service.ts records it once per revision as a fact with a time.
+   */
+  documentOpened?: (artifactId: string, revision: number, place: "pc" | "phone", how: "tab" | "copy") => void;
   /** 0.5.7 B4: the project teams the snapshot carries (bots/gateway.ts sets it). */
   teamsView?: () => import("@workbench/contracts").Team[];
   /** 0.5.7 B5: the workflow runs the snapshot carries (bots/gateway.ts sets it). */

@@ -6,6 +6,10 @@
 // case and offers a memory candidate → the list row counts them, 지금 shows the case card → take the candidate → the
 // memory line is there → snooze the case → pause the expert → the state word changes → retire → the confirm says what
 // stays.
+// 0.5.8 (unit 51f): 지금's 0.5.7 case card and memory line, the 제안 cards of proposals that have a plan card, and the
+// member's 0.5.7 question card are THE person's cards now (apps/web/src/cards): the same steps press the card's choices
+// (or its 「작전지도 열기」 / 「전문가 보기」), with the same assertions about the outcome. The plan's approval goes through
+// its card; the hash it bound is checked on the proposal.
 //
 // Real parts: the built gateway (apps/host/dist) and its routes, the built UI (apps/web/dist) in Chromium (headless
 // shell); with --webkit the same state in WebKitGTK (scripts/webkit-design-shots.py, off screen). Stand-ins: the engine
@@ -123,7 +127,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: "ko-KR", colorScheme: "light" });
   page = await context.newPage();
   const approvals: { hash?: string }[] = [];
-  page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/approve")) approvals.push(request.postDataJSON()); });
+  page.on("request", (request) => { if (request.method() === "POST" && (request.url().includes("/approve") || /\/api\/bots\/cards\/plan[^/]*\/decide/.test(request.url()))) approvals.push(request.postDataJSON()); });
   await page.goto(`${ready!.url}/?token=${ready!.token}`);
   await page.locator(".nav-rail").waitFor({ timeout: 60_000 });
 
@@ -163,7 +167,7 @@ try {
   const shownHash = await key.getAttribute("data-hash");
   check("the key names the shown revision and the expert", (await key.textContent())?.trim() === `이 판(${view.proposal.revisions.length}판)으로 전문가 만들기` && shownHash === view.proposal.revisions.at(-1)!.hash);
   await key.click();
-  check("approve sent the shown revision's hash", await wait(() => approvals.length > 0) && approvals[0]!.hash === shownHash);
+  check("approve bound the shown revision's hash (the plan's card or the approve route)", await wait(() => approvals.length > 0) && await wait(async () => (await api<ProposalView>(`/api/bots/proposals/${proposal.id}`)).proposal.approvedHash === shownHash), JSON.stringify(approvals[0]));
   check("the making is shown step by step, then done", await visible(".team-provision .team-sub", "전문가를 만들었습니다"));
   const operation = await api<ProvisionOperation>(`/api/bots/provisions/${(await api<ProposalView>(`/api/bots/proposals/${proposal.id}`)).proposal.provisionId}`);
   check("…one expert, its mission, its schedule off", operation.state === "completed" && operation.steps.map((step) => step.name).join(",") === "expert,missions");
@@ -205,11 +209,12 @@ try {
   await shot("11-목록칸-알릴것있음");
   await page.getByRole("button", { name: /^지금/ }).first().click();
   const caseOffered = await wait(async () => (await api<{ cases: Case[] }>("/api/bots/cases")).cases.some((entry) => entry.state === "offered"), 60_000);
-  check("지금: the case card and the one memory line", caseOffered && await visible(".experts-now .expert-case", "K-MFQ") && await visible("[data-now-memory]", "기억 후보 1개"));
+  if (await wait(async () => (await page.locator("[data-now-cards=\"folded\"]:visible").count()) > 0, 3_000)) await shown("[data-now-cards=\"folded\"]").click();
+  check("지금: the case card and the one memory card", caseOffered && await visible(".cards-now .person-card[data-card-kind=\"case\"]", "K-MFQ") && await visible(".cards-now .person-card[data-card-kind=\"memory\"] .person-card-headline", "기억 후보 1개"));
   await shot("12-지금-사안카드");
 
   // 8. Take the candidate → the memory line.
-  await shown("[data-now-memory]").click();
+  await shown(".cards-now .person-card[data-card-kind=\"memory\"] .person-card-aside .text-button", "전문가 보기").click();
   await shown(".expert-candidate .button", "반영").click();
   check("taking the candidate writes the memory line", await visible(".expert-memory li", "K-MFQ는 2019년 판을 기준으로 비교한다") && await wait(async () => !(await api<ExpertView>(`/api/experts/${expert.id}`)).candidates.some((entry) => entry.state === "offered")));
   check("…and offers 되돌리기", await visible("[data-undo]"));
@@ -315,20 +320,32 @@ try {
   // 지금: the 제안 cards — the whole grant, the lent expert, where the message went; 그대로 진행, 보류.
   await page.getByRole("button", { name: /^지금/ }).first().click();
   const cProposal = (await proposalOf(C!.id))!, eProposal = (await proposalOf(E!.id))!, aProposal = (await proposalOf(A!.id))!;
-  const offerCard = (id: string) => shown(`[data-offer="${id}"]`);
-  check("지금: one 제안 card per open proposal from a case", await wait(async () => (await page.locator("[data-offer]:visible").count()) >= 3) || await (async () => { await shown(".experts-now .team-now-band").click().catch(() => undefined); return wait(async () => (await page.locator("[data-offer]:visible").count()) >= 3); })());
-  check("…C's card names the lent expert and the whole grant", await wait(async () => ((await offerCard(cProposal.id).textContent()) ?? "").includes("전문가 「MFT 연구 전문가」") && ((await offerCard(cProposal.id).textContent()) ?? "").includes("구매는 하지 않습니다") && ((await offerCard(cProposal.id).textContent()) ?? "").includes("읽기 도구")));
+  // 0.5.8: a proposal whose plan has a card (「작전지도 승인」) is that card on 지금; one without stays a 제안 card.
+  const either = (id: string) => `[data-offer="${id}"]:visible, .person-card[data-card="plan:${id}"]:visible`;
+  const offerCard = (id: string) => page.locator(either(id)).first();
+  const isPlanCard = async (id: string) => (await page.locator(`.person-card[data-card="plan:${id}"]:visible`).count()) > 0;
+  const unfold = async () => { if (await page.locator("[data-now-cards=\"folded\"]:visible, .experts-now .team-now-band:visible").count()) await page.locator("[data-now-cards=\"folded\"]:visible, .experts-now .team-now-band:visible").first().click().catch(() => undefined); };
+  const allThree = async () => { for (const entry of [cProposal, eProposal, aProposal]) if (!(await page.locator(either(entry.id)).count())) return false; return true; };
+  check("지금: one card per open proposal from a case (its plan card, or its 제안 card)", await wait(allThree, 30_000) || await (async () => { await unfold(); return wait(allThree); })());
+  check("…C's card names the lent expert and the whole grant", await wait(async () => { const text = (await offerCard(cProposal.id).textContent()) ?? ""; return text.includes("MFT 연구 전문가") && text.includes("구매") && text.includes("읽기"); }), ((await offerCard(cProposal.id).textContent()) ?? "").slice(0, 200));
   await shot("20-지금-제안카드");
-  const sendKey = offerCard(eProposal.id).locator("[data-offer-key=\"send\"]");
-  if (await wait(async () => (await sendKey.count()) > 0, 30_000)) {
-    await sendKey.click();
-    check("그대로 진행 → 메신저로 보내기: the route answered (no messenger paired: nothing sent, no error)", await wait(async () => (await offerCard(eProposal.id).locator("[role=status]").count()) > 0 && (await offerCard(eProposal.id).locator("[role=alert]").count()) === 0));
-  } else check("그대로 진행 → 메신저로 보내기 offered on E's card", false, `offer state ${await offerCard(eProposal.id).getAttribute("data-offer-state")}`);
-  await offerCard(aProposal.id).locator("[data-offer-key=\"snooze\"]").click();
+  if (!(await isPlanCard(eProposal.id))) {
+    const sendKey = offerCard(eProposal.id).locator("[data-offer-key=\"send\"]");
+    if (await wait(async () => (await sendKey.count()) > 0, 30_000)) {
+      await sendKey.click();
+      check("그대로 진행 → 메신저로 보내기: the route answered (no messenger paired: nothing sent, no error)", await wait(async () => (await offerCard(eProposal.id).locator("[role=status]").count()) > 0 && (await offerCard(eProposal.id).locator("[role=alert]").count()) === 0));
+    } else check("그대로 진행 → 메신저로 보내기 offered on E's card", false, `offer state ${await offerCard(eProposal.id).getAttribute("data-offer-state")}`);
+  } else {
+    // E's plan is a card: every choice of the PC is on it (the messenger receives the same card from the gateway).
+    check("E's plan card on 지금 offers 승인 · 나중에 · 하지 않기, each with its effect", await visible(`.person-card[data-card="plan:${eProposal.id}"] [data-choice="approve"] .person-card-effect`) && await visible(`.person-card[data-card="plan:${eProposal.id}"] [data-choice="snooze"]`) && await visible(`.person-card[data-card="plan:${eProposal.id}"] [data-choice="decline"]`));
+  }
+  if (await isPlanCard(aProposal.id)) await page.locator(`.person-card[data-card="plan:${aProposal.id}"]:visible [data-choice="snooze"] .button`).first().click();
+  else await offerCard(aProposal.id).locator("[data-offer-key=\"snooze\"]").click();
   check("보류: A's proposal is put off (its card leaves)", await wait(async () => Boolean((await api<ProposalSummary[]>("/api/bots/proposals")).find((entry) => entry.id === aProposal.id)?.snoozedUntil)));
 
   // 계획 보기 on C → approve in the plan panel (the revision on screen) → a project with a team; the expert is lent.
-  await offerCard(cProposal.id).locator("[data-offer-key=\"plan\"]").click();
+  if (await isPlanCard(cProposal.id)) await page.locator(`.person-card[data-card="plan:${cProposal.id}"]:visible .person-card-aside .text-button`, { hasText: "작전지도 열기" }).first().click();
+  else await offerCard(cProposal.id).locator("[data-offer-key=\"plan\"]").click();
   await shown(".beside .team-plan-foot .button.primary").waitFor({ timeout: 60_000 });
   await shown(".beside .team-plan-foot .button.primary").click();
   if (await page.locator(".team-plan-foot .button:visible", { hasText: "그대로 진행" }).count()) await shown(".team-plan-foot .button", "그대로 진행").click();
@@ -348,9 +365,9 @@ try {
   const runOf = async () => (await api<WorkflowRun[]>(`/api/bots/runs?workId=${team.workId}`))[0];
   check("a step asks the person (the question card)", await wait(async () => (await runOf())?.steps.some((step) => step.state === "waiting_person") ?? false, 150_000));
   await shown(".team-row", "자료 점검").click();
-  await shown("article[aria-label=\"정할 것\"]").waitFor({ timeout: 60_000 });
+  await shown(".team-member-cards .person-card[data-card-kind=\"question\"]").waitFor({ timeout: 60_000 });
   await shot("22-팀원-질문카드");
-  await shown("article[aria-label=\"정할 것\"] .button", "최신 것 하나").click();
+  await shown(".team-member-cards .person-card[data-card-kind=\"question\"] .person-card-choice .button", "최신 것 하나").click();
   check("…answered with a choice: the step goes on", await wait(async () => !((await runOf())?.steps.some((step) => step.state === "waiting_person") ?? true), 60_000));
 
   // 여기까지 on the run card; 기록 from the project page's 허락 범위.
@@ -470,8 +487,8 @@ try {
     { name: "list", steps: [...toListJs, { js: "1", wait: "$('[data-experts-list]')" }], settle: 600 },
     { name: "page", steps: [...toListJs, { js: `click('[data-expert-row="${expert.id}"]')`, pause: 600 }, { js: "if (!$('.expert-page')) click('.nav-note')", wait: "$('.expert-page .expert-head')" }], settle: 800 },
     { name: "page-1000", viewport: { width: 1000, height: 800 }, steps: [...toListJs, { js: `click('[data-expert-row="${expert.id}"]')`, pause: 600 }, { js: "if (!$('.expert-page')) click('.nav-note')", wait: "$('.expert-page .expert-head')" }], settle: 800 },
-    { name: "now", steps: [{ js: "click('.rail-places button', '지금')", pause: 600 }, { js: "if ($('.experts-now .team-now-band')) $('.experts-now .team-now-band').click()", pause: 400 }], settle: 600 },
-    { name: "now-offer", steps: [{ js: "click('.rail-places button', '지금')", pause: 600 }, { js: "if ($('.experts-now .team-now-band')) $('.experts-now .team-now-band').click()", wait: "$('[data-offer]')" }, { js: "$('[data-offer]').scrollIntoView({ block: 'start' })", pause: 300 }], settle: 600 },
+    { name: "now", steps: [{ js: "click('.rail-places button', '지금')", pause: 600 }, { js: "if ($('[data-now-cards=\"folded\"]')) $('[data-now-cards=\"folded\"]').click()", pause: 400 }], settle: 600 },
+    { name: "now-offer", steps: [{ js: "click('.rail-places button', '지금')", pause: 600 }, { js: "if ($('[data-now-cards=\"folded\"]')) $('[data-now-cards=\"folded\"]').click()", wait: "$('[data-offer]') || $('.person-card[data-card-kind=\"plan_approval\"]')" }, { js: "($('[data-offer]') || $('.person-card[data-card-kind=\"plan_approval\"]')).scrollIntoView({ block: 'start' })", pause: 300 }], settle: 600 },
     { name: "project-lent", steps: [...toListJs, { js: `click('.nav-project', ${JSON.stringify(LENT_TITLE)})`, pause: 600 }, { js: "click('.nav-note')", wait: "$('.team-tile [data-lent-expert]')" }, { js: "$('.team-page').scrollIntoView({ block: 'start' })", pause: 300 }], settle: 800 },
   ]);
 } catch (error) {

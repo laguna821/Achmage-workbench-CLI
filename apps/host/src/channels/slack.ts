@@ -56,8 +56,33 @@ const BAD_TOKEN = "Slack이 이 토큰을 받지 않습니다. [토큰 바꾸기
 const LINK_DISABLED = "Slack 앱 설정에서 Socket Mode가 꺼졌습니다. 앱 설정에서 다시 켠 뒤 [다시 연결]을 눌러 주세요.";
 /** Several connections are normal (Slack allows up to 10, and keeps one a sleeping PC left for a while): only a note, and only if it stays. */
 const CROWDED_NOTE = "다른 곳에서도 이 Slack 앱에 연결해 있습니다. PC가 잠들었다 깨어난 뒤라면 곧 사라집니다. 오래 남으면 다른 PC에서 같은 앱을 켜 두지 않았는지 확인해 주세요.";
-/** The scopes the app needs (the manifest asks for exactly these). */
+/** The scopes the app needs (0.5.7's five; a connection with these alone works exactly as in 0.5.7: threads in the DM). */
 export const SLACK_SCOPES = ["chat:write", "im:history", "files:read", "files:write", "users:read"] as const;
+/**
+ * 0.5.8 51c: what a private channel per project and a pinned 지금 판 need (the Home tab needs no scope, only the
+ * manifest's `app_home_opened` and `home_tab_enabled`). Optional: nothing is refused when one is missing. The manifest
+ * Workbench hands out asks for these from the start (apps/web PhoneMessengerSlack.tsx `slackManifest`).
+ * groups:write — conversations.create (is_private); groups:write.invites — conversations.invite; groups:history +
+ * the message.groups event — what the person writes in that channel; pins:write — pins.add.
+ */
+export const SLACK_OPTIONAL_SCOPES = ["groups:write", "groups:write.invites", "groups:history", "pins:write"] as const;
+/** The optional scopes a project channel needs together. */
+export const SLACK_CHANNEL_SCOPES = ["groups:write", "groups:write.invites", "groups:history"] as const;
+
+/**
+ * 0.5.8 51c 「다시 확인」: the scopes a bot token holds now (auth.test's `x-oauth-scopes`), read again after the person
+ * re-installed the app. "refused": Slack does not take this token any more (a re-install may have issued a new one).
+ */
+export async function slackScopesOf(botToken: string, baseUrl = SLACK_API): Promise<string[] | "refused" | "unreachable"> {
+  try {
+    const answer = await call(baseUrl, botToken.trim(), "auth.test", {}, AbortSignal.timeout(15_000));
+    const header = answer.headers.get("x-oauth-scopes");
+    return header === null ? [] : header.split(",").map((scope) => scope.trim()).filter(Boolean);
+  } catch (error) {
+    if (error instanceof SlackRefusal && error.status !== 429 && error.status < 500) return "refused";
+    return "unreachable";
+  }
+}
 
 type Json = Record<string, unknown>;
 
@@ -168,6 +193,14 @@ export function slackParts(text: string, limit = TEXT_LIMIT): string[] {
     queue.unshift(...splitText(part, Math.max(1, Math.floor((limit * part.length) / escaped.length) - 1)));
   }
   return out;
+}
+
+/**
+ * The notification text of a plain_text message: escaped (no mention, link or channel call) and with mrkdwn's signs
+ * shown as their full-width forms (a notification renders mrkdwn), at most 3,000 characters.
+ */
+function plainFallback(text: string): string {
+  return escapeSlack(text.replace(/[*_~`>]/g, (sign) => String.fromCharCode(sign.charCodeAt(0) + 0xfee0)).slice(0, 3000));
 }
 
 /** A name as anyone may set it, made safe to show: no control or formatting characters, one space between words, at most 64 characters. */
@@ -627,7 +660,11 @@ export class SlackAdapter implements ChannelAdapter {
       const window = this.options.pairing?.() ?? null;
       if (window) text = `/start ${window.value}`;
     }
-    return { type: "message", eventId: `m:${channel}:${ts}`, chat: { kind: "slack", botId: this.botId, chatId: channel, chatType: chatTypeOf(channel, channelType) }, from, text, files, at: Math.round(Number(ts) * 1000) };
+    // 0.5.8 51c: a reply in a thread names its parent; a shared (forwarded) message is marked.
+    const thread = typeof message.thread_ts === "string" && /^\d+\.\d+$/.test(message.thread_ts) && message.thread_ts !== ts ? message.thread_ts : null;
+    const forwarded = ((message.attachments as Json[] | undefined) ?? []).some((attachment) => attachment.is_share === true || attachment.is_msg_unfurl === true);
+    return { type: "message", eventId: `m:${channel}:${ts}`, chat: { kind: "slack", botId: this.botId, chatId: channel, chatType: chatTypeOf(channel, channelType) }, from, text, files, at: Math.round(Number(ts) * 1000),
+      ...(thread ? { thread } : {}), ...(forwarded ? { forwarded: true } : {}) };
   }
 
   private outsider(): null {
@@ -643,6 +680,14 @@ export class SlackAdapter implements ChannelAdapter {
   private async fromEvent(payload: Json): Promise<Inbound[]> {
     if (!this.ours(payload.team_id)) return [];
     const event = payload.event as Json | undefined;
+    // 0.5.8 51c: the Home tab opened (only the home tab; the messages tab is the DM itself).
+    if (event?.type === "app_home_opened" && event.tab === "home" && typeof event.user === "string" && typeof event.channel === "string") {
+      const user = event.user;
+      if (user === this.options.botUserId) return [];
+      const from = await this.sender(user);
+      if (this.members.get(user) === false) return [];
+      return [{ type: "home", eventId: `h:${event.channel}:${String(event.event_ts ?? Date.now())}`, chat: { kind: "slack", botId: this.botId, chatId: event.channel, chatType: "dm" }, from, at: Date.now() }];
+    }
     if (!event || event.type !== "message" || typeof event.channel !== "string") return [];
     const inbound = await this.fromMessage(event, event.channel, event.channel_type);
     return inbound ? this.backlog([inbound]) : [];
@@ -862,8 +907,9 @@ export class SlackAdapter implements ChannelAdapter {
   }
 
   /** A part as Block Kit: the text in a section, each row of buttons an actions block (labels cut to fit). */
-  private blocks(text: string, buttons: Out["buttons"]): Json[] {
-    const blocks: Json[] = [{ type: "section", text: { type: "mrkdwn", text, verbatim: true } }];
+  private blocks(text: string, buttons: Out["buttons"], plain = false): Json[] {
+    // Security round, finding 6: card text as plain_text — no mrkdwn (bold, strike, quotes, lists, links, mentions, emoji codes).
+    const blocks: Json[] = [{ type: "section", text: plain ? { type: "plain_text", text, emoji: false } : { type: "mrkdwn", text, verbatim: true } }];
     const nonce = randomBytes(4).toString("hex");
     for (const [row, list] of (buttons ?? []).entries()) {
       if (!list.length) continue;
@@ -883,12 +929,13 @@ export class SlackAdapter implements ChannelAdapter {
         if (options.stillWanted && !options.stillWanted()) throw new ChannelSendError(messageId ? "unknown" : "no", "withdrawn", "chat.postMessage: no longer wanted");
       };
       // An answer's marks (format.ts) as mrkdwn; a text without marks as escaped text, as before.
-      const parts = !out.text.trim() ? [] : out.marks?.length ? mrkdwnParts(out.text, out.marks, TEXT_LIMIT) : slackParts(out.text);
+      const parts = !out.text.trim() ? [] : out.plain ? splitText(out.text, TEXT_LIMIT) : out.marks?.length ? mrkdwnParts(out.text, out.marks, TEXT_LIMIT) : slackParts(out.text);
       for (const [index, part] of parts.entries()) {
         const last = index === parts.length - 1;
         stillWanted();
         try {
-          const sent = await this.deliver("chat.postMessage", { channel: chat.chatId, text: part, blocks: this.blocks(part, last ? out.buttons : []), unfurl_links: false, unfurl_media: false });
+          const sent = await this.deliver("chat.postMessage", { channel: chat.chatId, text: out.plain ? plainFallback(part) : part, blocks: this.blocks(part, last ? out.buttons : [], out.plain), unfurl_links: false, unfurl_media: false,
+            ...(out.thread ? { thread_ts: out.thread, ...(out.broadcast && index === 0 ? { reply_broadcast: true } : {}) } : {}) });
           messageId = String(sent.ts);
           if (last && out.buttons?.length) buttonsAt = messageId;
         } catch (error) {
@@ -902,7 +949,7 @@ export class SlackAdapter implements ChannelAdapter {
       for (const [index, file] of (out.files ?? []).entries()) {
         try {
           stillWanted();
-          messageId = await this.upload(chat, file);
+          messageId = await this.upload(chat, file, out.thread);
         } catch (error) {
           if (!messageId) throw error;
           const withdrawn = error instanceof ChannelSendError && error.code === "withdrawn";
@@ -923,7 +970,7 @@ export class SlackAdapter implements ChannelAdapter {
    * (no token: the address is for this file only), then share it to the conversation
    * (files.completeUploadExternal). Until the last step nothing shows in the conversation.
    */
-  private async upload(chat: ChatRef, file: NonNullable<Out["files"]>[number]): Promise<string> {
+  private async upload(chat: ChatRef, file: NonNullable<Out["files"]>[number], thread?: string): Promise<string> {
     const bytes = readFileSync(file.path);
     if (bytes.length > this.limits.uploadBytes) throw new ChannelSendError("no", "too_large", "files.getUploadURLExternal: the file is larger than this PC sends");
     const target = await this.deliver("files.getUploadURLExternal", { filename: file.name, length: bytes.length });
@@ -937,7 +984,7 @@ export class SlackAdapter implements ChannelAdapter {
       throw new ChannelSendError("no", "upload_failed", "upload: the bytes did not arrive");
     }
     await this.deliver("files.completeUploadExternal", {
-      files: [{ id, title: file.name }], channel_id: chat.chatId,
+      files: [{ id, title: file.name }], channel_id: chat.chatId, ...(thread ? { thread_ts: thread } : {}),
       ...(file.caption ? { initial_comment: escapeSlack(cutAt(file.caption, this.limits.caption - 200)) } : {}),
     });
     return `file:${id}`;
@@ -946,6 +993,16 @@ export class SlackAdapter implements ChannelAdapter {
   async edit(chat: ChatRef, messageId: string, out: Out): Promise<void> {
     // A shared file is not a message that can be rewritten.
     if (messageId.startsWith("file:")) return;
+    if (out.plain) {
+      const kept = out.text.length > TEXT_LIMIT ? `${splitText(out.text, TEXT_LIMIT - 1)[0]!}…` : out.text;
+      try {
+        await this.api("chat.update", { channel: chat.chatId, ts: messageId, text: plainFallback(kept), blocks: this.blocks(kept, out.buttons, true) });
+      } catch (error) {
+        if (error instanceof SlackRefusal && (error.error === "edit_window_closed" || error.error === "cant_update_message")) throw new ChannelSendError("no", "edit_window_closed", error.message, { permanent: true });
+        throw error;
+      }
+      return;
+    }
     let escaped: string;
     if (out.marks?.length) {
       // As the first part of a send: cut on a paragraph border, marked as cut.
@@ -956,7 +1013,76 @@ export class SlackAdapter implements ChannelAdapter {
       for (let limit = TEXT_LIMIT - 1; escapeSlack(text).length > TEXT_LIMIT; limit -= 100) text = `${cutAt(out.text, limit)}…`;
       escaped = escapeSlack(text);
     }
-    await this.api("chat.update", { channel: chat.chatId, ts: messageId, text: escaped, blocks: this.blocks(escaped, out.buttons) });
+    try {
+      await this.api("chat.update", { channel: chat.chatId, ts: messageId, text: escaped, blocks: this.blocks(escaped, out.buttons) });
+    } catch (error) {
+      // 0.5.8 51c: the workspace's edit settings closed the window — the caller posts a new message instead.
+      if (error instanceof SlackRefusal && (error.error === "edit_window_closed" || error.error === "cant_update_message")) throw new ChannelSendError("no", "edit_window_closed", error.message, { permanent: true });
+      throw error;
+    }
+  }
+
+  // 0.5.8 51c: the Home tab, project channels, pins, the scopes held.
+
+  /** The scopes this bot token holds, as auth.test last said (read when the connection starts); null before. */
+  private held: string[] | null = null;
+  scopes(): string[] | null { return this.held; }
+
+  /** Read the scopes again (start, and 「다시 확인」 at the PC through the service). */
+  async readScopes(): Promise<string[] | null> {
+    try {
+      const answer = await call(this.baseUrl, (await this.tokens()).bot, "auth.test", {}, AbortSignal.timeout(15_000));
+      const header = answer.headers.get("x-oauth-scopes");
+      this.held = header === null ? this.held : header.split(",").map((scope) => scope.trim()).filter(Boolean);
+    } catch (error) {
+      this.options.log.note("scopes_unread", error);
+    }
+    return this.held;
+  }
+
+  async publishHome(userId: string, blocks: Json[]): Promise<boolean> {
+    try {
+      await this.api("views.publish", { user_id: userId, view: { type: "home", blocks: blocks.slice(0, 100) } });
+      return true;
+    } catch (error) {
+      this.options.log.note("home_refused", error);
+      return false;
+    }
+  }
+
+  async createChannel(name: string): Promise<string | null> {
+    try {
+      const made = await this.api("conversations.create", { name, is_private: true });
+      const id = (made.channel as Json | undefined)?.id;
+      return typeof id === "string" ? id : null;
+    } catch (error) {
+      this.options.log.note("channel_refused", error);
+      return null;
+    }
+  }
+
+  async invite(channelId: string, userId: string): Promise<boolean> {
+    try {
+      await this.api("conversations.invite", { channel: channelId, users: userId });
+      return true;
+    } catch (error) {
+      // Already in it is no failure.
+      if (error instanceof SlackRefusal && error.error === "already_in_channel") return true;
+      this.options.log.note("invite_refused", error);
+      return false;
+    }
+  }
+
+  async pin(chat: ChatRef, messageId: string): Promise<boolean> {
+    if (messageId.startsWith("file:") || !this.held?.includes("pins:write")) return false;
+    try {
+      await this.api("pins.add", { channel: chat.chatId, timestamp: messageId });
+      return true;
+    } catch (error) {
+      if (error instanceof SlackRefusal && error.error === "already_pinned") return true;
+      this.options.log.note("pin_failed", error);
+      return false;
+    }
   }
 
   /** Only the bot's own messages can be removed with the bot token; a person's message stays (false). */

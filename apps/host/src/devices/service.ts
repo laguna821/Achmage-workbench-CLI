@@ -53,6 +53,7 @@ function failedLine(head: string, said: string) {
 export class DeviceService {
   readonly registry: DeviceRegistry;
   private readonly options: { dataDir: string; manager: SessionManager; bus: EventBus; localOrigin: () => string | null; localToken: string; webDir: string | null; push?: () => import("../push/devices.ts").PushDevices | undefined; voice?: import("../voice.ts").VoiceService; servicePreviews?: import("../service-previews.ts").ServicePreviews; eventIngress?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+    /** 0.5.8 54c: the phone screen's teams, cards and hands (whose project a run, a proposal or a card is). */ bots?: () => import("./scope.ts").PhoneBots | undefined;
     /** The `tailscale` CLI (tests pass a stand-in). */ tailscale?: TailscaleRun;
     /** Starts the foreground serve child (tests pass a stand-in). */ tailscaleSpawn?: TailscaleSpawn;
     /** First back-off step before a closed serve child is started again (ms; the steps grow to 60×). */ serveRetryMs?: number;
@@ -230,6 +231,17 @@ export class DeviceService {
     const url = base.replace(/\/$/, "") + "/#offer=" + Buffer.from(JSON.stringify(data)).toString("base64url");
     // A QR is for a phone's camera. Without a page address a phone can open, the link is only for pasting into another Workbench.
     return { ...offer, url, qrDataUrl: phoneUrl(this.config) ? await QRCode.toDataURL(url, { width: 320, margin: 2 }) : null, hostFingerprint: this.state().hostFingerprint };
+  }
+  /**
+   * 0.5.8 54c (「화면에서 열기」): the page address a paired phone opens this PC's screen at — only while remote access is
+   * on, a phone-openable address is set (e.g. the Tailscale address 켜기 filled in) and a device holds a live approval.
+   * Otherwise null: a messenger card then carries no link (nothing is guessed).
+   */
+  screenUrl(): string | null {
+    if (!this.config.enabled) return null;
+    const url = phoneUrl(this.config);
+    if (!url) return null;
+    return this.registry.list().some(device => device.revokedAt === null && device.activatedAt !== null && (device.expiresAt === null || device.expiresAt > Date.now())) ? url : null;
   }
   previewEndpointState() { return { enabled: this.config.enabled && this.server !== null, appOrigin: this.config.publicUrl || null }; }
   private stopNetwork() {

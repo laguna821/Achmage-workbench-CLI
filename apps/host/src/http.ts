@@ -1161,7 +1161,10 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         if (method === "POST" && parts[2] === "word-to-hangul" && parts[3] === "commit" && parts.length === 4) return sendJson(res, 200, await manager.hangulConvert.commitWordHangul(artifactId, (await readJson(req, 16_000)).ticket));
         if (method === "POST" && parts[2] === "save-copy" && parts.length === 3) {
           const body = await readJson(req);
-          return sendJson(res, 200, manager.saveDocumentCopy(artifactId, typeof body.to === "string" ? body.to : ""));
+          const copied = manager.saveDocumentCopy(artifactId, typeof body.to === "string" ? body.to : "");
+          // 0.5.8 53c (C2): a copy the person saved is an opening of that revision (a fact, recorded once).
+          try { manager.documentOpened?.(artifactId, documents.get(artifactId).revision, typeof req.headers["x-workbench-device"] === "string" ? "phone" : "pc", "copy"); } catch { /* the fact never fails the copy */ }
+          return sendJson(res, 200, copied);
         }
         if (method === "GET" && parts[2] === "trash-file" && parts.length === 3) {
           const file = documents.trashFile(artifactId);
@@ -1200,6 +1203,8 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         if (method === "POST" && parts[2] === "views") {
           const registration = documents.registry.open(artifactId, await readJson(req) as DocumentViewInput);
           manager.office.reconcileViews();
+          // 0.5.8 53c (C2): the person has this revision open in a tab — recorded once per revision (bots/result-service.ts).
+          try { manager.documentOpened?.(artifactId, registration.view.revision, typeof req.headers["x-workbench-device"] === "string" ? "phone" : "pc", "tab"); } catch { /* the fact never fails the view */ }
           return sendJson(res, 200, registration);
         }
         if (method === "GET" && parts[2] === "text") return sendJson(res, 200, await documents.text(artifactId, revision));

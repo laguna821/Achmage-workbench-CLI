@@ -1128,3 +1128,304 @@
 @media (prefers-contrast: more) {
   :root, .look-scope { --line: var(--muted); --line-strong: var(--text); --color-rule: var(--color-edge); }
 }
+
+/* ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   HIG 마감 (unit G): the finish's tokens, re-derived from every skin's own roles above (paper, ink, rule, the accent as
+   --color-teal, the rail), so a new skin gets its HIG version by construction. Inert unless <html data-finish="hig">;
+   the rules that read them are in finish-hig.css. ══ *//*
+ * HIG 마감 (unit G, the owner's decision 2026-12-03): 설정 › 화면 › 마감 = HIG puts <html data-finish="hig">; 클래식 (the
+ * default) leaves it absent and the page is today's, pixel for pixel. The prototype (proto/finish-058) had two levels;
+ * HIG is its 유리 level with the quiet level's rules underneath. Token blocks (custom properties only) are in tokens.css.
+ * (Prototype header follows.)
+ * Opt-in: nothing here applies unless <html data-finish="hig">. With the attribute absent the page is the base build,
+ * pixel for pixel (scripts/finish-identity-check.ts). "투명 효과 끔" = <html data-finish-glass="off">.
+ *
+ * What it may do (brief, hard constraints): re-derive tones FROM EACH SKIN'S OWN ROLE TOKENS (paper, ink, rule, the
+ * accent as --color-teal, the rail) — never a new colour; reshape corners into one concentric system; soften selection,
+ * hairlines, shadows; quiet the keys; materials only on what floats over content. It never moves a row, a tab or a menu:
+ * nothing here changes a width, a height, a padding or a margin (borders keep their widths; only colours, radii, shadows,
+ * strokes, weights and tracking change).
+ *
+ * Feeling (craft pass): 차분하고 단정하게 — calm, settled. Carried by: one corner language, tinted (not boxed) selection,
+ * hairlines that recede, keys that sit in the surface instead of being drawn on it, depth only where something floats.
+ *
+ * Specificity: the skins' blocks are (0,3,0) (`:root[data-palette-light=…]:not([data-theme=dark])`,
+ * `[data-palette-…] .look-scope[data-theme=…]`); the finish's token blocks repeat their attribute to reach (0,4,0), and come
+ * last in the bundle (main.tsx imports this file after controls.css).
+ */
+
+/* ── 1. Tokens, re-derived per skin (every skin: the same formulas over its own roles) ───────────────────────────── */
+:root[data-finish="hig"][data-finish][data-finish],
+[data-finish="hig"] .look-scope.look-scope.look-scope {
+  /* The skin's accent as a hue to breathe into neutrals; the ink with that breath. */
+  --fin-hue: var(--color-teal);
+  --fin-ink: color-mix(in oklab, var(--color-ink) 90%, var(--fin-hue));
+  /* Fills (HIG "fill" roles): hover and pressed are the ink at a low alpha, tinted. */
+  --hover: color-mix(in oklab, var(--fin-ink) 6%, transparent);
+  --pressed: color-mix(in oklab, var(--fin-ink) 11%, transparent);
+  --control-hover: color-mix(in oklab, var(--fin-ink) 6%, var(--chrome-surface));
+  /* Selection: a tinted capsule (the skin's own accent over its own sheet). Sets that need more to stand off a
+     near-black ground hand down their own share (atlas-sets: --palette-wash-share); the finish never goes under it. */
+  --fin-wash: max(13%, var(--palette-wash-share, 0%));
+  --color-current-soft: color-mix(in oklab, var(--fin-hue) var(--fin-wash), var(--color-paper-2));
+  --active-bg: var(--color-current-soft);
+  --accent-soft: color-mix(in oklab, var(--fin-hue) 11%, var(--surface));
+  --current-line: color-mix(in oklab, var(--fin-hue) 35%, var(--line));
+  /* Hairlines recede: the skin's rule with a breath of its hue; the "strong" line is a step, not a stroke. */
+  --line: color-mix(in oklab, var(--color-rule) 94%, var(--fin-hue));
+  --line-strong: color-mix(in oklab, var(--color-rule) 70%, var(--color-ink));
+  /* Keys (bordered style): a neutral fill tinted toward the skin, a hairline, a hair of shadow. */
+  --fin-key: color-mix(in oklab, var(--fin-ink) 5%, var(--surface));
+  --fin-key-hover: color-mix(in oklab, var(--fin-ink) 9%, var(--surface));
+  --fin-key-press: color-mix(in oklab, var(--fin-ink) 14%, var(--surface));
+  --fin-key-edge: color-mix(in oklab, var(--color-ink) 12%, transparent);
+  --fin-key-lift: 0 0.5px 1px color-mix(in oklab, var(--color-ink) 10%, transparent);
+  /* Wells and trays (segmented, switch off): the ink at 7 % over the sheet. */
+  --fin-tray: color-mix(in oklab, var(--fin-ink) 7%, var(--surface));
+  --segmented-bg: var(--fin-tray);
+  /* Depth: what floats casts a soft layered shadow with a hairline ring; nothing at rest casts one. */
+  --fin-ring: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 14%, transparent);
+  --fin-float: var(--fin-ring), 0 2px 6px -1px color-mix(in oklab, var(--color-ink) 9%, transparent), 0 16px 40px -12px color-mix(in oklab, var(--color-ink) 26%, transparent);
+  --shadow-lift: var(--fin-float);
+  --popover-shadow: var(--fin-float);
+  --shadow-float: var(--fin-float);
+  --shadow-dialog: var(--fin-float);
+  --elev-2: var(--fin-float);
+  /* Material (only on what floats over content): the sheet at 90 %, blurred and saturated behind. 90, not the 70–80 of a
+     glass demo: where an engine paints the colour but not the blur (WebKitGTK without compositing, seen in the rig), what
+     lies behind must stay a faint texture, never legible text. */
+  --fin-material: color-mix(in oklab, var(--color-paper-2) 90%, transparent);
+  --fin-material-filter: blur(24px) saturate(180%);
+  /* Thumbs (segmented cell, switch knob): the sheet, a hair of shadow and a ring — no hard edge. */
+  --fin-thumb: var(--surface);
+  --fin-thumb-shadow: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 1px 3px color-mix(in oklab, var(--color-ink) 14%, transparent);
+  /* One corner system, concentric: window → pane/sheet 14 → card/menu 12 → row/menu item 8 → key 7 → inner mark 4; capsules
+     for toolbar-level controls. */
+  --fin-r-sheet: 14px; --fin-r-menu: 12px; --fin-r-row: 8px; --fin-r-key: 7px; --fin-r-cell: 6px; --fin-r-mark: 4px; --fin-r-cap: 999px;
+  /* Motion: 160 ms colour, 200 ms thumbs and layers (HIG: brief, purposeful). */
+  --fin-dur: 160ms; --fin-dur-move: 200ms; --fin-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+/* Dark: elevation by lightness, the ring a light hairline, the shadow deeper and quieter; the wash takes more. */
+:root[data-finish="hig"][data-theme="dark"][data-finish],
+[data-finish="hig"] .look-scope.look-scope[data-theme="dark"] {
+  --fin-wash: max(20%, var(--palette-wash-share, 0%));
+  --hover: color-mix(in oklab, var(--fin-ink) 8%, transparent);
+  --pressed: color-mix(in oklab, var(--fin-ink) 14%, transparent);
+  --accent-soft: color-mix(in oklab, var(--fin-hue) 18%, var(--surface));
+  --line-strong: color-mix(in oklab, var(--color-rule) 72%, var(--color-ink));
+  --fin-key: color-mix(in oklab, var(--fin-ink) 10%, var(--surface));
+  --fin-key-hover: color-mix(in oklab, var(--fin-ink) 15%, var(--surface));
+  --fin-key-press: color-mix(in oklab, var(--fin-ink) 20%, var(--surface));
+  --fin-key-edge: color-mix(in oklab, var(--color-ink) 10%, transparent);
+  --fin-key-lift: none;
+  --fin-tray: color-mix(in oklab, var(--fin-ink) 6%, var(--surface)); /* 6, not 9: the skins' muted words stay 4.5:1 on it (Graphite 4.39 at 9) */
+  --fin-ring: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 20%, transparent);
+  --fin-float: var(--fin-ring), 0 18px 44px -12px oklch(0% 0 0 / 0.6);
+  --fin-material: color-mix(in oklab, color-mix(in oklab, var(--color-paper-2) 94%, var(--color-ink)) 88%, transparent);
+  --fin-thumb: color-mix(in oklab, var(--fin-ink) 22%, var(--surface));
+  --fin-thumb-shadow: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 14%, transparent), 0 1px 2px oklch(0% 0 0 / 0.4);
+}
+
+/* ── 6. Keys: bordered keys sit in the surface (tinted fill, hairline, a hair of shadow); one filled key per bar ──── */
+:root[data-finish="hig"] :is(.button, .hk-btn--bordered):not(.primary, .danger, .attention-button) {
+  --c-fill: var(--fin-key);
+  --c-edge: var(--fin-key-edge);
+  --c-lift: var(--fin-key-lift);
+  --c-fill-hover: var(--fin-key-hover);
+  --c-edge-hover: var(--fin-key-edge);
+  --c-fill-press: var(--fin-key-press);
+}
+:root[data-finish="hig"] .look-scope[data-frame="on"] .hig-composer { --composer-border: var(--line-strong); }
+
+
+/* ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   HIG 유리 (<html data-finish="hig">): everything above, plus the Liquid-Glass-era window —
+   on the REAL layout (every rail item, row, tab, menu and key where it is). What the owner liked in the first Glisse
+   mock-up, named and carried over:
+   1. a luminous backdrop with colour: four large soft blobs from the skin's own colours over a deep or pale ground;
+   2. the navigation is glass: the rail and the list column show that backdrop through a translucent tint, with a lit
+      rim and a soft shadow; the current row a brighter glass capsule;
+   3. the work is a calm, opaque, rounded sheet lifted off the backdrop (content never glass);
+   4. controls are glass capsules with a rim light; one filled pill (the skin's key) per bar or card; the composer a
+      floating rounded bar with a pill engine switch and a round send key;
+   5. fewer hard lines: separators go where spacing already separates.
+   Weight: the backdrop is static CSS gradients on the window (no canvas, image or JS). The navigation's glass needs no
+   backdrop-filter: it paints the SAME backdrop with `background-attachment: fixed` under its tint, so it lines up with
+   the window behind — frosted by construction, zero filter cost at rest. A real blur stays only on what floats over
+   content (menus, popovers, Ctrl+K; above). 투명 효과 끔: the navigation and controls turn opaque on the same backdrop;
+   reduced transparency / more contrast: a flat backdrop as well. Wide windows only (≥ 60rem); below, the base frame.
+   Note for the owner: skin 2 fix 1 (ruling 10) made the work flush against the list column; this variant brings the
+   floating sheets back on purpose, to be judged side by side.
+   ════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── The backdrop's colours, per skin. Generic rule (every Atlas set): the ground is the skin's sheet pulled toward
+   its accent; the blobs are its accent, its rail colour, a neighbour hue of its accent and the accent's complement,
+   each softened toward the ground. Workbench takes the liked mock-up's own colours (the brand's deep blue, teal, navy). ── */
+:root[data-finish="hig"][data-finish="hig"][data-finish] {
+  --fin-wall: color-mix(in oklab, var(--color-paper-3) 82%, var(--color-teal));
+  --fin-b1: color-mix(in oklab, var(--color-teal) 55%, var(--color-paper));
+  --fin-b2: color-mix(in oklab, color-mix(in oklab, var(--color-teal) 50%, var(--color-done)) 45%, var(--color-paper));
+  --fin-b3: color-mix(in oklab, color-mix(in oklab, var(--color-rail) 50%, var(--color-teal)) 45%, var(--color-paper));
+  --fin-b4: color-mix(in oklab, var(--color-attention) 30%, var(--color-paper));
+  --fin-glass-tint: color-mix(in oklab, var(--color-paper) 86%, transparent); /* 86: every word on the light glass 4.5:1+ by the per-skin test (70 gave 2.49–3.92 for the state words and kind letters) */
+  --fin-rail-tint: color-mix(in oklab, var(--color-rail) 74%, transparent);
+  --fin-rim: inset 0 1px 0 oklch(100% 0 0 / 0.55), inset 0 0 0 0.5px oklch(100% 0 0 / 0.35);
+  --fin-glass-edge: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent);
+  --fin-glass-drop: 0 10px 30px -12px color-mix(in oklab, var(--color-ink) 28%, transparent);
+  --fin-sheet-lift: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 9%, transparent), 0 14px 44px -14px color-mix(in oklab, var(--color-ink) 30%, transparent);
+  --fin-capsule: color-mix(in oklab, var(--color-paper) 88%, transparent);
+  --fin-capsule-hover: color-mix(in oklab, var(--color-paper) 80%, transparent);
+  --fin-row-glass: color-mix(in oklab, color-mix(in oklab, var(--color-paper) 72%, var(--color-teal)) 78%, transparent);
+  --fin-wash: max(16%, var(--palette-wash-share, 0%));
+  --fin-r-sheet: 18px; --fin-r-menu: 16px; --fin-r-row: 10px;
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] {
+  --fin-wall: color-mix(in oklab, color-mix(in oklab, var(--color-paper) 70%, oklch(0% 0 0)) 88%, var(--color-teal));
+  --fin-b1: color-mix(in oklab, var(--color-teal) 50%, var(--color-paper));
+  --fin-b2: color-mix(in oklab, color-mix(in oklab, var(--color-teal) 50%, var(--color-done)) 40%, var(--color-paper));
+  --fin-b3: color-mix(in oklab, color-mix(in oklab, var(--color-rail) 55%, var(--color-teal)) 55%, var(--color-paper));
+  --fin-b4: color-mix(in oklab, var(--color-error) 22%, var(--color-paper));
+  --fin-glass-tint: color-mix(in oklab, var(--color-paper) 66%, transparent); /* 66: Nord and Graphite muted 4.5:1+ (52 gave 4.18) */
+  --fin-rail-tint: color-mix(in oklab, var(--color-rail) 92%, transparent); /* 92: rail labels 4.5:1+ on Nord and Dracula (82 gave 4.45 / 4.37) */
+  --fin-rim: inset 0 1px 0 oklch(100% 0 0 / 0.14), inset 0 0 0 0.5px oklch(100% 0 0 / 0.12);
+  --fin-glass-edge: 0 0 0 0.5px oklch(100% 0 0 / 0.08);
+  --fin-glass-drop: 0 14px 36px -12px oklch(0% 0 0 / 0.6);
+  --fin-sheet-lift: 0 0 0 1px oklch(100% 0 0 / 0.07), 0 18px 48px -14px oklch(0% 0 0 / 0.7);
+  --fin-capsule: color-mix(in oklab, var(--color-paper-2) 72%, transparent);
+  --fin-capsule-hover: color-mix(in oklab, var(--color-paper-2) 78%, transparent);
+  --fin-row-glass: color-mix(in oklab, oklch(100% 0 0) 8%, transparent); /* 8: the ink stays 4.5:1+ on the brighter capsule (13 gave Nord 3.77) */
+  --fin-wash: max(26%, var(--palette-wash-share, 0%));
+}
+/* Workbench light (no light palette attribute) and Workbench dark: the liked mock-up's colours. */
+:root[data-finish="hig"][data-finish="hig"]:not([data-palette-light]):not([data-theme="dark"]) {
+  --fin-wall: #dfe8f4; --fin-b1: #7fb2ff; --fin-b2: #6fd3c7; --fin-b3: #c9d7ff; --fin-b4: #ffd9b8;
+}
+:root[data-finish="hig"][data-finish="hig"]:not([data-palette-dark])[data-theme="dark"] {
+  --fin-wall: #0b1524; --fin-b1: #1d4fa8; --fin-b2: #0f6f73; --fin-b3: #27356b; --fin-b4: #4a2f52;
+}
+:root[data-finish="hig"][data-finish="hig"] {
+  --fin-wallpaper:
+    radial-gradient(circle 58vmax at 8% 15%, color-mix(in oklab, var(--fin-b1) 90%, transparent), transparent 72%),
+    radial-gradient(circle 52vmax at 20% 88%, color-mix(in oklab, var(--fin-b2) 90%, transparent), transparent 72%),
+    radial-gradient(circle 62vmax at 96% 8%, color-mix(in oklab, var(--fin-b3) 90%, transparent), transparent 72%),
+    radial-gradient(circle 52vmax at 76% 98%, color-mix(in oklab, var(--fin-b4) 90%, transparent), transparent 72%);
+}
+/* Solid: the person's 투명 효과 끔 keeps the backdrop but makes every glass surface opaque. */
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] {
+  --fin-glass-tint: var(--color-paper); --fin-rail-tint: var(--color-rail);
+  --fin-capsule: var(--surface); --fin-capsule-hover: var(--fin-key-hover);
+  --fin-row-glass: var(--color-current-soft);
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] :is(.button, .hk-btn--bordered):not(.primary, .danger) { --c-lift: inset 0 1px 0 oklch(100% 0 0 / 0.1); }
+/* Dark glass rails: the rail's quiet labels a fifth toward its own ink, so they keep 4.5:1 over the glass in every skin
+   (Dracula's own pair is 4.51 on its flat rail; the glass took it to 4.47). */
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .nav-rail { --fin-rail-label: color-mix(in oklab, var(--color-rail-muted) 80%, var(--color-rail-ink)); }
+
+/* ── HIG 유리, round 4 (after the owner's look): the dark window like the liked picture ─────────────────────────────
+   Contrast comes from the BACKDROP, not from an opaque tint: the dark blobs are held at a lightness where the skin's
+   words read 4.5:1 through the glass, so the navigation can be 45 % tint and show the colour. ── */
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"][data-finish] {
+  --fin-b1: color-mix(in oklab, var(--color-teal) 34%, var(--color-paper));
+  --fin-b2: color-mix(in oklab, color-mix(in oklab, var(--color-teal) 50%, var(--color-done)) 30%, var(--color-paper));
+  --fin-b3: color-mix(in oklab, color-mix(in oklab, var(--color-rail) 50%, var(--color-teal)) 40%, var(--color-paper));
+  --fin-b4: color-mix(in oklab, var(--color-error) 18%, var(--color-paper));
+  --fin-glass-tint: color-mix(in oklab, var(--color-paper) 45%, transparent);
+  --fin-rail-tint: color-mix(in oklab, var(--color-rail) 55%, transparent);
+  /* The work sheet a dark grey lifted off a black void; cards one step lighter, wells one more (the skin's own sheet
+     and ink, mixed): the pane looks read these through the --palette-look-dark-* roles (appearance.ts). */
+  --palette-look-dark-paper: color-mix(in oklab, var(--color-paper-2) 94%, var(--color-ink));
+  --palette-look-dark-sheet: color-mix(in oklab, var(--color-paper-2) 94%, var(--color-ink));
+  --palette-look-dark-field: color-mix(in oklab, var(--color-paper-2) 88%, var(--color-ink));
+  --palette-look-dark-well: color-mix(in oklab, var(--color-paper-2) 82%, var(--color-ink));
+}
+/* Workbench dark: the liked picture's own field (deep blue, teal, navy, a plum), already dark enough for white words. */
+:root[data-finish="hig"][data-finish="hig"]:not([data-palette-dark])[data-theme="dark"][data-finish] {
+  --fin-wall: #0b1524; --fin-b1: #1d4fa8; --fin-b2: #0f6f73; --fin-b3: #27356b; --fin-b4: #4a2f52;
+}
+/* The navigation's quiet words lifted a third toward its ink in dark glass, so they keep 4.5:1 over the colour. */
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .body > .sidebar { --muted: color-mix(in oklab, var(--color-muted) 62%, var(--color-ink)); --chrome-muted: var(--muted); }
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .nav-rail { --fin-rail-label: color-mix(in oklab, var(--color-rail-muted) 62%, var(--color-rail-ink)); }
+
+/* ONE filled pill in the skin's accent per bar or card (the liked picture's 이번만 허용 and send key). */
+:root[data-finish="hig"][data-finish="hig"][data-finish],
+[data-finish="hig"] .look-scope.look-scope.look-scope {
+  --key-primary: var(--color-teal-ink);
+  --on-key-primary: var(--color-paper);
+}
+
+/* Glass controls: a lit rim (1 px highlight on top, a faint shade at the foot) and a soft drop. */
+:root[data-finish="hig"][data-finish="hig"] {
+  --fin-ctl-rim: inset 0 1px 0 oklch(100% 0 0 / 0.7), inset 0 -1px 0 color-mix(in oklab, var(--color-ink) 6%, transparent), 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 12%, transparent), 0 1px 3px color-mix(in oklab, var(--color-ink) 12%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] {
+  --fin-ctl-rim: inset 0 1px 0 oklch(100% 0 0 / 0.16), inset 0 -1px 0 oklch(0% 0 0 / 0.35), 0 0 0 0.5px oklch(100% 0 0 / 0.1), 0 1px 4px oklch(0% 0 0 / 0.45);
+}
+:root[data-finish="hig"][data-finish="hig"] :is(.button, .hk-btn--bordered):not(.primary, .danger) { --c-lift: var(--fin-ctl-rim); }
+/* 투명 효과 끔 wins over every glass tint above, light and dark. */
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"][data-finish][data-finish] {
+  --fin-glass-tint: var(--color-paper); --fin-rail-tint: var(--color-rail); --fin-capsule: var(--surface); --fin-row-glass: var(--color-current-soft);
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] { --fin-wallpaper: linear-gradient(var(--fin-wall), var(--fin-wall)); }
+
+/* ════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   HIG 유리, round 5 (the owner's look at a light PPTX tab): ONE LATTICE, NO BANDS, A REAL MATERIAL.
+   Lattice (wide windows): outer margin M = 12 on all four sides; gutter G = 8 between every pair of sheets; a top row of
+   height H = 48 whose controls share one centre line (M + 24), running from the rail sheet's left edge to the work
+   sheet's right edge; the rail, list column and work sheets share one top (M + H + G) and one bottom (M from the
+   window's foot, or M + the 26 px foot line when it shows); every sheet radius R = 16; inside a sheet one inset of 8.
+   No band: the top row and the foot line have no ground, no edge — their controls and words sit on the backdrop.
+   The field is painted ONCE, on the window (continuous: no seam); the glass pieces are tints over it.
+   ════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+:root[data-finish="hig"][data-finish="hig"] { --fin-M: 12px; --fin-G: 8px; --fin-H: 48px; --fin-R: 16px; --fin-foot: 0px; }
+:root[data-finish="hig"][data-finish="hig"]:has(.app > .usage-line) { --fin-foot: 26px; }
+
+/* ── The material: every glass piece gets a specular rim (bright at the top-left, a faint dark line at the bottom-right),
+   a soft inner glow, a light top-to-bottom sheen, a tight + wide outer shadow. Plain CSS, no filter. ── */
+:root[data-finish="hig"][data-finish="hig"] {
+  --fin-spec: inset 1px 1px 0 oklch(100% 0 0 / 0.65), inset -1px -1px 0 color-mix(in oklab, var(--color-ink) 7%, transparent), inset 0 0 14px oklch(100% 0 0 / 0.16);
+  --fin-sheen: linear-gradient(180deg, oklch(100% 0 0 / 0.16), oklch(100% 0 0 / 0.04) 38%, oklch(100% 0 0 / 0) 60%);
+  --fin-drop: 0 1px 2px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 12px 32px -12px color-mix(in oklab, var(--color-ink) 30%, transparent);
+}
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] {
+  --fin-spec: inset 1px 1px 0 oklch(100% 0 0 / 0.20), inset -1px -1px 0 oklch(0% 0 0 / 0.45), inset 0 0 16px oklch(100% 0 0 / 0.05);
+  --fin-sheen: linear-gradient(180deg, oklch(100% 0 0 / 0.08), oklch(100% 0 0 / 0.02) 38%, oklch(100% 0 0 / 0) 60%);
+  --fin-drop: 0 1px 2px oklch(0% 0 0 / 0.5), 0 16px 40px -12px oklch(0% 0 0 / 0.65);
+}
+:root[data-finish="hig"][data-finish="hig"] :is(.button:not(.primary, .danger), .hk-btn--bordered) { --c-lift: var(--fin-spec), 0 1px 2px color-mix(in oklab, var(--color-ink) 12%, transparent); }
+/* 투명 효과 끔 / less transparency / more contrast: flat frame, opaque pieces, no sheen. */
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] { --fin-sheen: linear-gradient(transparent, transparent); }
+/* Light glass rails (Workbench's navy rail over a pale field): the rail a little denser and its quiet labels a third
+   toward its own ink, so they keep 4.5:1 (3.34 measured before). */
+:root[data-finish="hig"][data-finish="hig"]:not([data-theme="dark"])[data-finish] { --fin-rail-tint: color-mix(in oklab, var(--color-rail) 88%, transparent); }
+:root[data-finish="hig"][data-finish="hig"]:not([data-theme="dark"]) .nav-rail { --fin-rail-label: color-mix(in oklab, var(--color-rail-muted) 62%, var(--color-rail-ink)); }
+
+/* (round 6) The backdrop as ONE bitmap (finish-backdrop.ts paints it from the same colours once per skin/theme): a scaled
+   blit instead of four gradients per repaint. Until it is ready (the first frames) the gradients stand in. */
+:root[data-finish="hig"][data-finish="hig"][style*="--fin-wallpaper-img"]:not([data-finish-glass="off"]) { --fin-wallpaper: var(--fin-wallpaper-img) center / 100% 100% no-repeat; }
+:root[data-finish="hig"][data-finish="hig"] { --fin-drop: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 2px 6px -1px color-mix(in oklab, var(--color-ink) 16%, transparent); }
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] { --fin-drop: 0 0 0 1px oklch(100% 0 0 / 0.07), 0 2px 8px -1px oklch(0% 0 0 / 0.55); }
+/* Lite (a software-painted webview, detected once): flat backdrop, no soft shadows — tints, rims and the lattice stay. */
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite][data-finish-lite] { --fin-drop: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 12%, transparent); --fin-sheen: linear-gradient(transparent, transparent); }
+/* Light Atlas sets (Atlas Light, Windows, Rosé): their rail is a pale grey; as glass it read like the list column. A
+   step toward the skin's ink and denser, so the thin rail, the list sheet and the white work sheet are three tones. */
+:root[data-finish="hig"][data-finish="hig"]:not([data-theme="dark"])[data-palette-light][data-finish] { --fin-rail-tint: color-mix(in oklab, color-mix(in oklab, var(--color-rail) 90%, var(--color-ink)) 84%, transparent); }
+/* (round 6) Rail labels and icons, measured from the captures (glyph core against its own row): the lifted quiet colour
+   gave 2.95–4.47 on glass where 클래식 measures 5.4–9. On glass every rail item takes the rail's own ink (a sixth of
+   its quiet colour left), as a Mac sidebar uses the primary label; the current one keeps its tile, weight and accent. */
+:root[data-finish="hig"][data-finish="hig"] .nav-rail.nav-rail.nav-rail { --fin-rail-label: color-mix(in oklab, var(--color-rail-ink) 84%, var(--color-rail-muted)); }
+/* HIG 마감: the few fixed values of light and shade (white and black at an alpha) the rims and lenses use. */
+:root {
+  --fin-lit-1: oklch(100% 0 0);
+  --fin-lit-2: oklch(0% 0 0 / 0.06);
+  --fin-lit-3: oklch(0% 0 0 / 0.22);
+  --fin-lit-4: oklch(100% 0 0 / 0.25);
+  --fin-lit-5: oklch(100% 0 0 / 0.18);
+  --fin-lit-6: oklch(100% 0 0 / 0.6);
+  --fin-lit-7: oklch(100% 0 0 / 0.08);
+  --fin-lit-8: oklch(0% 0 0 / 0.75);
+  --fin-lit-9: oklch(0% 0 0 / 0.08);
+  --fin-lit-10: oklch(0% 0 0 / 0.25);
+  --fin-lit-11: oklch(0% 0 0 / 0.6);
+  --fin-lit-12: oklch(100% 0 0 / 0.35);
+  --fin-lit-13: oklch(100% 0 0 / 0.9);
+}

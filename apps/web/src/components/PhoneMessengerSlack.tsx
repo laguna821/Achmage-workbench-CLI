@@ -11,23 +11,34 @@ import { featureError } from "./FeatureDialog.tsx";
 
 /** Slack's limit for an app's name (manifest `display_information.name`: "Maximum length is 35 characters"). */
 const NAME_LIMIT = 35;
-const SCOPES = ["chat:write", "im:history", "files:read", "files:write", "users:read"];
+/** Required (0.5.7's five): without one of these the connection does not work. */
+export const SLACK_REQUIRED = ["chat:write", "im:history", "files:read", "files:write", "users:read"];
+/**
+ * 0.5.8 51c — optional: a private channel per project (groups:write makes it, groups:write.invites invites the person,
+ * groups:history reads what they write there) and the pinned 지금 판 (pins:write). Missing ones only keep the DM threads.
+ */
+export const SLACK_OPTIONAL = ["groups:write", "groups:write.invites", "groups:history", "pins:write"];
+const SCOPES = [...SLACK_REQUIRED, ...SLACK_OPTIONAL];
+/** The events: the DM (0.5.7), the project channels and the Home tab (0.5.8). */
+const EVENTS = ["message.im", "message.groups", "app_home_opened"];
 
 /**
  * The app as Slack's "From a manifest" editor takes it, in YAML or JSON (its editor has both tabs).
  * Scopes and why: chat:write answers, im:history reads the DM (its events and what was missed),
- * files:read / files:write take and send files, users:read names who wrote.
+ * files:read / files:write take and send files, users:read names who wrote; from 0.5.8 also what a
+ * channel per project and a pinned 지금 판 need, and the Home tab (지금 판) with its app_home_opened
+ * event — all from the start, so a new connection has no more steps than in 0.5.7.
  */
 export function slackManifest(name: string, format: "yaml" | "json"): string {
   const shown = [...(name.trim() || "Workbench")].slice(0, NAME_LIMIT).join("");
   const manifest = {
     display_information: { name: shown, description: "이 PC의 AI에게 일을 시키는 개인용 앱입니다. PC가 켜져 있을 때 답합니다." },
     features: {
-      app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      app_home: { home_tab_enabled: true, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       bot_user: { display_name: shown, always_online: false },
     },
     oauth_config: { scopes: { bot: SCOPES } },
-    settings: { event_subscriptions: { bot_events: ["message.im"] }, interactivity: { is_enabled: true }, org_deploy_enabled: false, socket_mode_enabled: true, token_rotation_enabled: false },
+    settings: { event_subscriptions: { bot_events: EVENTS }, interactivity: { is_enabled: true }, org_deploy_enabled: false, socket_mode_enabled: true, token_rotation_enabled: false },
   };
   if (format === "json") return `${JSON.stringify(manifest, null, 2)}\n`;
   const quoted = JSON.stringify(shown);
@@ -36,7 +47,7 @@ export function slackManifest(name: string, format: "yaml" | "json"): string {
   description: ${manifest.display_information.description}
 features:
   app_home:
-    home_tab_enabled: false
+    home_tab_enabled: true
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
@@ -49,7 +60,7 @@ ${SCOPES.map((scope) => `      - ${scope}`).join("\n")}
 settings:
   event_subscriptions:
     bot_events:
-      - message.im
+${EVENTS.map((event) => `      - ${event}`).join("\n")}
   interactivity:
     is_enabled: true
   org_deploy_enabled: false
@@ -138,7 +149,7 @@ export function SlackWizard({ api, openExternal, copy, readClipboard, onRegister
       <button type="button" className="button small" onClick={() => copied("yaml")}>YAML로 복사</button>
       <button type="button" className="button small" onClick={() => copied("json")}>JSON으로 복사</button>
     </div>
-    <p className="pm-hint">앱은 DM으로 글과 파일을 주고받을 권한만 받습니다. 공개 주소 없이, 이 PC가 Slack에 연결해 받습니다.</p>
+    <p className="pm-hint">앱은 DM으로 글과 파일을 주고받을 권한, 프로젝트마다 비공개 채널을 만들어 나만 초대할 권한, 지금 판을 고정하고 홈 탭에 보여 줄 권한을 받습니다. 다른 채널은 읽지 않습니다. 공개 주소 없이, 이 PC가 Slack에 연결해 받습니다.</p>
   </>, <>{back}{next}</>);
 
   if (step === "install") return shell("워크스페이스에 설치합니다.", <>

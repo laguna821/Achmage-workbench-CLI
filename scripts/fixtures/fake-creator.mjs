@@ -10,6 +10,8 @@
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ledgerCreatorTurn } from "./fake-ledger.mjs";
+import { resultCreatorTurn } from "./fake-result.mjs";
 
 const QUESTION = { id: "end", text: "이번 목표는 요청서 준비까지인가요, 업체의 수정 완료 확인까지인가요?", recommended: "요청서 준비까지", choices: ["요청서 준비까지", "수정 완료 확인까지"] };
 const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -34,7 +36,9 @@ function draftOf(goal, decisions, answer, trial = null) {
       { name: "자료 점검", provider: "claude", duty: "업체 회신과 요청표를 대조합니다", reads: "업체 회신, 요청표", skills: [], leaves: "대조표 한 장", when: "팀을 만든 직후", humanDecides: "빠진 항목을 넣을지", linksTo: "검토에게 대조표를 넘깁니다" },
       { name: "검토", provider: "codex", duty: "대조표를 다른 눈으로 확인합니다", reads: "대조표", skills: [], leaves: "검토 의견", when: "대조표가 나온 뒤", humanDecides: "의견을 받아들일지", linksTo: "자료 점검에게 고칠 점을 돌려줍니다" },
     ],
-    steps: [
+    // scripts/outward-check.ts only (0.5.8 53b): a note line 「시험: 바깥으로 보내기」 is one step — a mail to the vendor,
+    // drafted by the member and sent by the person — under a grant that says "ask" for every outside effect.
+    steps: trial?.outward ? [{ seq: 1, role: "자료 점검", kind: "work", instruction: "보낼 글: M2PI에 HNMR 견적 요청 메일", handsOver: [] }] : [
       { seq: 1, role: "자료 점검", kind: "work", instruction: "최신 회신 한 건으로 요청표 세 항목을 대조합니다", handsOver: ["대조표"] },
       { seq: 2, role: "검토", kind: "review", instruction: "대조표의 근거를 확인합니다", handsOver: ["검토 의견"] },
       // 「수정 완료 확인까지」: the answer changes the plan — the vendor's reply is awaited, then checked against the request.
@@ -52,6 +56,11 @@ function draftOf(goal, decisions, answer, trial = null) {
     ],
     openQuestions: [answer ? { ...QUESTION, answer } : QUESTION],
     // scripts/screens-team-check.ts only: a note line 「시험: 하루 요청 N번」 gives the team a grant with that daily limit.
+    ...(trial?.outward ? { doneCriteria: ["사람이 업체에 견적 요청을 보냈다"], grant: {
+      files: { write: "project", read: "project" }, commands: { allow: [] }, network: { fetch: "none" }, tools: ["workbench-peers"],
+      effects: { send_message: "ask", send_email: "ask", publish: "ask", delete_outside: "ask", purchase: "ask" },
+      engines: ["claude", "codex"], budget: { maxConcurrent: 1, maxRunsPerDay: 20, maxSteps: 20, expiresAt: null },
+    } } : {}),
     ...(trial?.perDay ? { grant: {
       files: { write: "project", read: "project" }, commands: { allow: [] }, network: { fetch: "none" }, tools: ["workbench-peers"],
       effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" },
@@ -66,6 +75,15 @@ function draftOf(goal, decisions, answer, trial = null) {
  * `told`: the instructions the engine was started with.
  */
 export async function creatorTurn(text, run, told) {
+  // 0.5.8 51e (scripts/ledger-check.ts only): the HC-16 job, a project whose note says 「시험: 장부」.
+  const turnLedger = await ledgerCreatorTurn(text, run, told);
+  if (turnLedger !== null) return turnLedger;
+  // 0.5.8 53c (scripts/result-check.ts only): a project whose note says 「시험: 결과」.
+  const turnResult = await resultCreatorTurn(text, run);
+  if (turnResult !== null) return turnResult;
+  // 0.5.8 51d (scripts/creator-check.ts only): a project whose note says 「시험: 0.5.8」, and the creator called back.
+  const turn058 = await creator058Turn(text, run, told);
+  if (turn058 !== null) return turn058;
   // 0.5.7 D2, entrance D (a case an expert found): the plan of a new project with the finder lent to the checking role,
   // written at once without a question (the case's record answers what this stand-in would ask).
   const fromCase = /\[팀 꾸리기 시작 · 입구: 전문가가 찾은 사안\] 사안 「([^」]+)」/.exec(text);
@@ -97,7 +115,7 @@ export async function creatorTurn(text, run, told) {
     decisions = [...block.matchAll(/^- (.+)$/gm)].map((match) => match[1].trim()).filter((line) => !line.startsWith("("));
     lines.push(`받은 자료: 프로젝트 노트 ${goal ? "있음" : "없음"}`);
     const perDay = Number(/시험: 하루 요청 (\d+)번/.exec(text)?.[1] ?? 0) || null;
-    trial = { perDay, outside: text.includes("시험: 범위 밖 실행") };
+    trial = { perDay, outside: text.includes("시험: 범위 밖 실행"), outward: text.includes("시험: 바깥으로 보내기") };
     writeFileSync(stateFile(), JSON.stringify({ goal, decisions, trial }));
   } else {
     if (!existsSync(stateFile())) return "계획을 처음부터 다시 써야 합니다.\n";
@@ -169,5 +187,120 @@ async function expertTurn(text, run, told, answer) {
     lines.push("제가 이해한 것:", "- [해석] MFT 관련 새 문헌을 꾸준히 따라가 주기를 바랍니다.", "- [아직 모름] 논문 폴더의 위치", `질문: ${WEIGHT.text} (권장: ${WEIGHT.recommended})`);
   } else lines.push(`답을 반영했습니다: ${answer}`);
   lines.push(`계획: ${result.output.split("\n")[0]}`);
+  return `${lines.join("\n")}\n`;
+}
+
+// ── 0.5.8 51d, the creator that asks what to remove first (scripts/creator-check.ts) ─────────────────────────────────
+// Only for material whose note says 「시험: 0.5.8」 (a team plan) or 「시험: 0.5.8 도구」 (a no-team answer), for the
+// answers in such a conversation, and for "[다시 불려 옴 · 입구: …]". Played by the rules of the 0.5.8 instructions: it
+// lifts the goal to a result first, shows what it removes, asks 「지금은 이 일을 어떻게 하시나요?」 only when the material
+// does not already carry the answer, and gives every step its nature and why. With 「시험: 다시 묻기」 among the handed-in
+// lines it first tries a plan that asks that question again (the gateway fills it with the recorded answer), then writes it without.
+const TODAY_Q = "지금은 이 일을 어떻게 하시나요?";
+const RESULT_GOAL = "학과 교수들이 이번 주에 정할 두 가지를 미리 알고, 회의에서 그 둘을 정한다";
+
+function plan058(today) {
+  return {
+    title: "학과 회의 결정 메모 팀",
+    why: "보고서 발표 대신 정할 것만 남깁니다.",
+    understanding: [
+      { text: `결과로 적은 목표: ${RESULT_GOAL}`, basis: "interpretation", evidence: [] },
+      { text: "노트의 목표는 보고서를 발표하는 일(활동)로 적혀 있습니다.", basis: "record", evidence: [{ kind: "external", system: "프로젝트 노트", ref: "목표" }] },
+    ],
+    goal: "매주 학과 회의 보고서를 발표한다.",
+    goalAsResult: RESULT_GOAL,
+    use: "repeated",
+    ...(today ? { today } : {}),
+    removed: [
+      { what: "보고서를 슬라이드로 옮기기", how: "removed", why: "회의에서 정할 것만 메모 한 장으로 보면 됩니다" },
+      { what: "회의 자료 모으기", how: "merged", into: "정리", why: "정리 역할이 노트와 메일을 함께 읽습니다" },
+    ],
+    way: { rung: "team", why: "매주 되풀이되고 메모와 회신 기다리기가 이어집니다", notCheaper: "도구 하나로는 무엇을 정할지 고를 수 없고, 이 일을 맡은 전문가가 없습니다" },
+    doneCriteria: ["정할 것 두 가지가 메모에 적혀 있다"],
+    roles: [{ name: "정리", provider: "claude", duty: "이번 주 정할 것을 메모 한 장으로 씁니다", reads: "프로젝트 노트, 회의 자료", skills: [], leaves: "결정 메모", when: "매주 월요일", humanDecides: "메모에 올릴 두 가지", linksTo: "없음" }],
+    steps: [
+      { seq: 1, role: "정리", kind: "work", instruction: "이번 주 정할 것을 결정 메모 초안 한 장으로 묶습니다", handsOver: ["결정 메모 초안"], nature: "criteria", why: "회의에서 정할 것이 빠지지 않게 하려고" },
+      { seq: 2, role: "정리", kind: "work", instruction: "학과장의 회신을 기다립니다", handsOver: [], nature: "judgement", why: "정할 것 두 가지를 사람이 고르지 않고 회의에 가지 않게 하려고" },
+    ],
+    openQuestions: today ? [{ id: "today", text: TODAY_Q, recommended: "모름", answer: today.join(" / ") }] : [{ id: "today", text: TODAY_Q, recommended: "모름" }],
+  };
+}
+
+function toolPlan() {
+  return {
+    title: "강의계획서 변환",
+    why: "꼴 바꾸기는 규칙으로 갈리는 일입니다.",
+    understanding: [{ text: "학과는 HWPX 파일을 받습니다.", basis: "record", evidence: [{ kind: "external", system: "프로젝트 노트", ref: "목표" }] }],
+    goal: "강의계획서를 HWPX로 학과에 낸다.",
+    goalAsResult: "학과 사무실이 이번 학기 강의계획서를 HWPX 파일로 받는다",
+    use: "once",
+    today: ["Markdown으로 쓴다", "한글에 붙여 넣는다", "표를 손으로 고친다"],
+    removed: [{ what: "한글에 붙여 넣고 표를 손으로 고치기", how: "removed", why: "변환기가 표까지 한 번에 바꿉니다" }],
+    way: { rung: "tool", why: "Markdown → HWPX 변환은 규칙으로 갈리는 일입니다", notCheaper: "학과가 HWPX를 요구해 꼴 바꾸기를 없앨 수는 없습니다", instead: "강의계획서.md를 번들 변환기 md-to-hwpx로 한 번에 HWPX로 바꿉니다" },
+    doneCriteria: [], roles: [], steps: [], openQuestions: [],
+  };
+}
+
+async function propose058(run, draft) {
+  const dir = mkdtempSync(join(tmpdir(), "fake-creator-"));
+  const file = join(dir, "제안.json");
+  writeFileSync(file, JSON.stringify(draft));
+  return run(`workbench-bot propose --file ${quote(file)}`);
+}
+
+async function creator058Turn(text, run, told) {
+  const told058 = typeof told === "string" && told.includes("[없앨 것부터 · 크리에이터 안내 더하기");
+  const back = /\[다시 불려 옴 · 입구: ([^\]]+)\]/.exec(text);
+  const answered = /질문에 답했습니다\. 「[^」]*」 → ([^\n]+)/.exec(text);
+  const state = existsSync(stateFile()) ? JSON.parse(readFileSync(stateFile(), "utf8")) : null;
+  const lines = [`0.5.8 안내: ${told058 ? "받음" : "없음"}`];
+  if (back) {
+    const label = back[1].trim();
+    const part = typeof told === "string" ? /\[다시 불려 옴 · ([^·\]]+) ·/.exec(told)?.[1]?.trim() ?? "없음" : "없음";
+    lines.push(`다시 불려 옴: ${label}`, `다시 불려 옴 안내: ${part}`);
+    lines.push(`앞에서 이미 답한 것: ${text.includes("## 앞에서 이미 답한 것") ? "있음" : "없음"}`);
+    const has = (heading) => text.includes(heading);
+    lines.push(`받은 자료: ${[["승인된 계획", "## 승인된 계획(작전지도)\n## 작전지도"], ["지금까지의 실행", "## 지금까지의 실행"], ["막힌 단계", "## 막힌 단계"], ["넘겨받은 기록", "## 이번 실행에서 넘겨받은 기록"], ["바뀐 것", "## 바뀐 것"]].filter(([, heading]) => has(heading)).map(([name]) => name).join(", ") || "없음"}`);
+    const handed = /## (?:이번 실행에서 넘겨받은 기록|바뀐 것)\n- ([^\n]+)/.exec(text)?.[1];
+    if (handed) lines.push(`첫 줄: ${handed}`);
+    const failed = [...text.matchAll(/^- 실패 \d+: (.+)$/gm)].map((match) => match[1]);
+    if (failed.length) lines.push(`실패 ${failed.length}번: ${failed.join(" | ")}`, `이 단계의 목표를 결과로: 학과장이 정할 두 가지를 받는다 — 네 번째 같은 시도 대신 회신 없이 메모를 바로 보냅니다`);
+    const knownToday = /- 「지금은 이 일을 어떻게 하시나요\?」 → ([^\n]+)/.exec(text)?.[1] ?? null;
+    if (label === "도구가 바뀐 뒤 다시 보기" || label === "남은 계획 고치기") {
+      if (text.includes("시험: 다시 묻기")) {
+        const tried = await propose058(run, { ...plan058(null), title: "다시 묻는 계획" });
+        lines.push(`다시 물으려 한 계획: ${tried.code === 0 ? `받음 — ${/이미 답한 질문 \d+개[^\n]*/.exec(tried.output)?.[0] ?? "채운 것 없음"}` : `받지 않음(${tried.output.split("\n")[0].slice(0, 120)})`}`);
+      }
+      const today = knownToday ? knownToday.split(" / ").map((step) => step.trim()) : null;
+      const draft = plan058(today);
+      if (label === "남은 계획 고치기") draft.steps[1] = { ...draft.steps[1], instruction: "학과장의 회신을 기다립니다 · 사흘 안에 오지 않으면 메모를 그대로 보냅니다" };
+      // 0.5.8 55a (scripts/amend-check.ts): a note saying 「시험: 넓히기」 gets an amended plan whose grant allows one command
+      // more than the default grant — the widening the approval card shows apart.
+      if (label === "남은 계획 고치기" && text.includes("시험: 넓히기")) draft.grant = { files: { write: "project", read: "project" }, commands: { allow: ["pandoc --version"] }, network: { fetch: "none" }, tools: ["workbench-peers"], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude"], budget: { maxConcurrent: 1, maxRunsPerDay: 10, maxSteps: 2, expiresAt: null } };
+      const result = await propose058(run, draft);
+      lines.push(`계획: ${result.output.split("\n")[0]}`);
+    }
+    return `${lines.join("\n")}\n`;
+  }
+  const start = text.includes("[팀 꾸리기 시작") && /시험: 0\.5\.8/.test(text);
+  if (!start && !(answered && state?.mode === "058")) return null;
+  if (start) {
+    const tool = text.includes("시험: 0.5.8 도구");
+    writeFileSync(stateFile(), JSON.stringify({ mode: "058", tool }));
+    lines.push(`목표를 이렇게 적어도 될까요? → ${tool ? toolPlan().goalAsResult : RESULT_GOAL}`);
+    if (tool) {
+      const result = await propose058(run, toolPlan());
+      lines.push("팀이 필요 없습니다. 변환기 하나로 끝납니다.", `계획: ${result.output.split("\n")[0]}`);
+      return `${lines.join("\n")}\n`;
+    }
+    const knownToday = /- 「지금은 이 일을 어떻게 하시나요\?」 → ([^\n]+)/.exec(text)?.[1] ?? null;
+    const result = await propose058(run, plan058(knownToday ? knownToday.split(" / ") : null));
+    lines.push("없앨 것: 보고서를 슬라이드로 옮기기", knownToday ? "지금의 방법은 앞에서 들었습니다." : `질문: ${TODAY_Q} (권장: 모름)`, `계획: ${result.output.split("\n")[0]}`);
+    return `${lines.join("\n")}\n`;
+  }
+  // The person's answer: the plan again with it; no new question (HC-17).
+  const today = answered[1].trim().split(" / ").map((step) => step.trim());
+  const result = await propose058(run, plan058(today));
+  lines.push(`답을 반영했습니다: ${today.length}가지`, `계획: ${result.output.split("\n")[0]}`);
   return `${lines.join("\n")}\n`;
 }

@@ -1,0 +1,24 @@
+/* 0.5.8 53a, the person's hands (team/StepHands.tsx): quiet keys under a run's steps, the panel of a step the person is
+   doing, the B2 bar in a hand-over document's tab. Existing tokens only; no card chrome (these are the person's
+   initiative, not stops). */
+
+.hands { display: flex; flex-direction: column; gap: var(--space-2xs); margin: var(--space-xs) 0; font: 400 var(--text-sm)/20px var(--font-ui); }
+.hands-step { display: flex; flex-direction: column; gap: var(--space-3xs); }
+.hands-keys { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2xs); color: var(--muted); }
+.hands-name { color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); }
+.hands-panel { display: flex; flex-direction: column; gap: var(--space-2xs); padding: var(--space-xs) var(--space-sm); border-left: 2px solid var(--line-strong); }
+.hands-head { margin: 0; }
+.hands-files { margin: 0; padding-left: var(--space-md); }
+.hands-files li { display: flex; align-items: center; gap: var(--space-2xs); flex-wrap: wrap; }
+.hands-text, .hands-note, .hands-why {
+  width: 100%; box-sizing: border-box; padding: var(--space-3xs) var(--space-2xs); border: 1px solid var(--line); border-radius: var(--radius-well);
+  background: var(--bg); color: var(--text); font: 400 var(--text-sm)/20px var(--font-ui);
+}
+.hands-text { resize: vertical; min-height: 84px; }
+.hands-why { color: var(--text-soft); font-size: var(--text-xs); }
+.hands-effect { margin: 0; font-size: var(--text-xs); }
+.hands-stale { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2xs); margin: 0; color: var(--color-attention-text); }
+.hands-line { margin: 0; color: var(--muted); }
+.hands-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--line); font: 400 var(--text-sm)/20px var(--font-ui); }
+.hands-bar.quiet { color: var(--muted); font-size: var(--text-xs); }
+.hands-bar .hands-why { width: auto; flex: 1 1 200px; }

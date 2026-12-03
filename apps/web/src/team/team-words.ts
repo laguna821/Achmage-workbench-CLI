@@ -45,7 +45,8 @@ export function grantLines(grant: GrantDraft): string[] {
   if (classes.outside.length) lines.push(`바깥에 쓸 수 있는 도구 ${classes.outside.length}개: ${classes.outside.map(TOOL_WORD).join(", ")}`);
   const asks = (Object.keys(EFFECT_WORD) as OutsideEffect[]).filter((effect) => grant.effects[effect] === "ask").map((effect) => EFFECT_WORD[effect]);
   const denies = (Object.keys(EFFECT_WORD) as OutsideEffect[]).filter((effect) => grant.effects[effect] !== "ask").map((effect) => EFFECT_WORD[effect]);
-  if (asks.length) lines.push(`${asks.join(", ")}는 할 때마다 묻습니다.`);
+  // 0.5.8 53b (C4): "ask" means the member drafts and the person sends — never run by a member.
+  if (asks.length) lines.push(`${asks.join(", ")}: 팀원은 초안만 올리고, 보내는 것은 사람입니다.`);
   if (denies.length) lines.push(`${denies.join(", ")}는 하지 않습니다.`);
   const budget = grant.budget;
   lines.push(`${budget.expiresAt ? `${day(budget.expiresAt)}까지, ` : ""}하루 ${budget.maxRunsPerDay}번, 동시에 ${budget.maxConcurrent}개, 단계 ${budget.maxSteps}개까지.`);

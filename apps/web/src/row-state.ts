@@ -84,6 +84,8 @@ const STEP_ROW: Record<StepState, RowStateInfo> = {
   pending: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.pending, 4),
   verified: teamWord(ROW_STATES.done, STEP_STATE_LABEL.verified, 5),
   skipped: teamWord(ROW_STATES.done, STEP_STATE_LABEL.skipped, 5.1),
+  // 0.5.8 53a: the person took the step over — work going on (theirs), never an attention mark (it is not a stop).
+  taken_over: teamWord(ROW_STATES.running, STEP_STATE_LABEL.taken_over, 2.05),
 };
 const RUN_ROW: Record<RunState, RowStateInfo> = {
   needs_check: teamWord(ROW_STATES.attention, RUN_STATE_LABEL.needs_check, 0),

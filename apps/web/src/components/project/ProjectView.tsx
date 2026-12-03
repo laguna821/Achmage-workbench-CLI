@@ -18,6 +18,8 @@ import { Icon, type IconName } from "../Icon.tsx";
 import { docPictureComponents } from "../ImageGen.tsx";
 import { SectionLabel, useSectionCollapsed } from "../ui/SectionLabel.tsx";
 import { ProjectTeam } from "../../team/ProjectTeam.tsx";
+import { WorkLedgerTable } from "../../ledger/Ledger.tsx";
+import { WorkSheetKeys } from "../../sheets/Sheets.tsx";
 import { teamApi } from "../../team/team-api.ts";
 import { botsVersion, useWorkTeam } from "../../team/use-team.ts";
 import { DiffView } from "../docs/DiffView.tsx";
@@ -643,6 +645,10 @@ function ProjectNotePage({
           </div>
           {/* 0.5.7: the project team tile, the run card, the 허락 범위. */}
           <ProjectTeam api={api} state={state} workId={workId} onOpenSession={onOpenSession} onOpenDocument={(artifactId) => onOpenDocument(artifactId, null)} onOpenWork={onOpenProject} />
+          {/* 0.5.8 51h: the person's ledger — the project's ended runs side by side. */}
+          <WorkLedgerTable api={api} state={state} workId={workId} />
+          {/* 0.5.8 55c: the project's 넘겨주는 글 and 보여 줄 한 장 (made by rule). */}
+          <WorkSheetKeys api={api} state={state} workId={workId} open={{ onOpenDocument: (artifactId) => onOpenDocument(artifactId, null) }} />
           {blank ? (
             <div className="pn-start" role="status">
               <p>이 프로젝트에 아직 대화와 문서가 없습니다. 첫 대화를 시작하거나 문서를 만들면 왼쪽 목록에 모입니다.</p>

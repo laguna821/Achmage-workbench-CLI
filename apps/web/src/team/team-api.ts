@@ -1,5 +1,5 @@
 import type {
-  ApprovalGrant, GrantDraft, ProjectProposal, ProposalApproval, ProposalSummary, ProposalView, ProvisionOperation, PermissionRequest,
+  ApprovalGrant, GrantDraft, NoTeamAcceptance, ProjectProposal, ReentryStart, ProposalApproval, ProposalSummary, ProposalView, ProvisionOperation, PermissionRequest,
   RunView, RunWaitingList, Session, Team, WorkflowRun,
 } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
@@ -30,6 +30,12 @@ export const teamApi = (api: Api) => ({
   retryProvision: (provisionId: string) => api.request<ProvisionOperation>("POST", `/api/bots/provisions/${id(provisionId)}/retry`, {}),
   startCreator: (body: { entrance: "team"; workId: string; tabs?: { title: string; url: string }[] } | { entrance: "repeat"; sessionId: string; tabs?: { title: string; url: string }[] }) =>
     api.request<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }>("POST", "/api/bots/creators", { ...body, activate: true }),
+  /** 0.5.8 51d: a re-entry of the creator (남은 계획 고치기 = amend, 질문을 바꾼다 = reframe); its conversation opens. */
+  startReentry: (body: Pick<ReentryStart, "entrance" | "runId" | "stepId" | "workId" | "lines">) =>
+    api.request<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }>("POST", "/api/bots/creators", { ...body, activate: true }),
+  /** 0.5.8 51d: 「이대로 받기」 — a no-team answer taken, bound to the revision's hash; the line goes into the project note. */
+  acceptNoTeam: (proposalId: string, hash: string, proceed: boolean) =>
+    api.request<NoTeamAcceptance>("POST", `/api/bots/proposals/${id(proposalId)}/accept`, { hash, ...(proceed ? { proceed: true } : {}) }),
   answerStep: (runId: string, stepId: string, input: { choice: string } | { answer: string }) =>
     api.request<AnswerResult>("POST", `/api/bots/runs/${id(runId)}/steps/${id(stepId)}/answer`, input),
   arrived: (runId: string, stepId: string, note: string) =>
@@ -50,6 +56,9 @@ export type TeamApi = ReturnType<typeof teamApi>;
 
 /** The gateway has no such route (an older gateway, or this part not wired): the screens say so instead of failing. */
 export const notThere = (error: unknown) => error instanceof ApiRequestError && (error.status === 404 && /^(not_found|route)/.test(error.code) || error.status === 501);
+
+/** A gateway that keeps this to the PC refused a paired device (an older gateway, or a route not admitted to phones). */
+export const pcOnly = (error: unknown) => error instanceof ApiRequestError && error.status === 403 && (error.code === "pc_only" || error.code === "CAPABILITY_DENIED");
 
 /** A plain line for an error a route answered (its own Korean line), never a code or a status. */
 export function errorLine(error: unknown, fallback = "지금은 할 수 없습니다. 잠시 뒤 다시 해 주세요."): string {

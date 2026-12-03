@@ -63,10 +63,19 @@ if (!searchWorker) console.log("No search worker: the search screens (07-search,
 // 127.0.0.1 and the stand-in keyring — nothing contacts Telegram (as scripts/channel-shots.ts does).
 const relbSet = only?.some((name) => name.startsWith("relb")) ?? false;
 const relbTelegram = relbSet ? await (async () => { const { FAKE_TOKEN, FakeTelegram } = await import("../apps/host/src/channels/fake-telegram.ts"); const fake = new FakeTelegram(); await fake.start(); return { fake, token: FAKE_TOKEN }; })() : null;
+// Finish prototype (--preview, with --serve): the owner's clickable mock-up — the seed below plus a project team whose
+// run waits on a card and an expert with an offer, made through the person's own routes with the stand-in engines
+// (fake-creator / fake-team / fake-cases); the stand-in keyring. Nothing here reaches a real engine or messenger.
+const previewMode = args.includes("--preview");
+const watchedDir = previewMode ? (() => { const path = join(worksDir, "mft-papers"); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "kim2026.md"), "# Kim 2026\n\nK-MFQ 타당도 재검토: 기존 노트의 비교와 다른 결과.\n"); return path; })() : null;
 const child = spawn(process.execPath, [process.env.DESIGN_SHOTS_HOST_ENTRY ?? "apps/host/src/main.ts"], {
   env: {
     ...process.env,
     ...(relbTelegram ? { WORKBENCH_TELEGRAM_API: relbTelegram.fake.url, WORKBENCH_SECRET_BIN: resolve("scripts/fixtures/fake-secret.mjs") } : {}),
+    ...(previewMode ? {
+      WORKBENCH_SECRET_BIN: resolve("scripts/fixtures/fake-secret.mjs"), FAKE_SECRET_OFF: join(dataDir, "keyring-off"), FAKE_ENGINE_STATE: join(dataDir, "fake-engine-state"),
+      FAKE_EXPERT_WATCH: watchedDir!, WORKBENCH_MISSIONS_RIG: "1", FAKE_TEAM_SLOW_MS: "1500", FAKE_TEAM_AFTER_WAIT_MS: "0", WORKBENCH_IEUM_BOOTSTRAP: "0", WORKBENCH_VAULT_SUGGEST: "",
+    } : {}),
     WORKBENCH_DATA_DIR: dataDir,
     // Another build of the UI to compare against (a "before" pass), or this checkout's.
     WORKBENCH_WEB_DIR: process.env.DESIGN_SHOTS_WEB_DIR ?? "apps/web/dist",
@@ -168,6 +177,9 @@ await setPrefs({ onboarding: "done", startScreen: "last", theme: "light", sideba
 // --sets: every pass's set is stored up front as well, so the WebKitGTK pass (which only turns the theme) shows the light and the dark set named.
 if (option("sets")) await setPrefs(Object.assign({}, ...passes.map((pass) => pass.prefs), { theme: "light" }));
 await api("PUT", "/api/pkm/vault", { path: vaultDir });
+// --preview: this machine is shared and its free memory is low; the slot line would hold the team's and the expert's
+// turns behind the seed's waiting conversations. A fixed number of slots (설정 › 고급 › 동시 실행, 직접) lets them run.
+if (previewMode) await api("PUT", "/api/resources/settings", { mode: "manual", manual: 6 });
 const lectures = await api<Folder>("POST", "/api/folders", { name: "강의", parentId: null });
 const term = await api<Folder>("POST", "/api/folders", { name: "2026-2학기", parentId: lectures.id });
 const research = await api<Folder>("POST", "/api/folders", { name: "연구", parentId: null });
@@ -434,6 +446,51 @@ const paneSessions: Session[] = paneSet ? await (async () => {
 // Every work unfolded in the sidebar, so their sessions are rows to click.
 const navWorks = [...(papers ? [papers.id] : []), ...(draft ? [draft.workId] : []), ...(menusScm ? [menusScm.work.id] : [])];
 await setPrefs({ tree: { closedFolders: [], openWorks: [lecture.id, review.id, meeting.id, ...navWorks], closedWorks: [], openDocs: [lecture.id, ...navWorks] } });
+
+// --preview: a project team whose run waits on the person (one card: a member asked for a command outside its 허락 범위),
+// and an expert whose look filed a case it offers as a project (제안). Every step is the person's own route.
+if (previewMode) {
+  const settle = async (what: () => Promise<boolean>, ms = 90_000) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await what()) return true; } catch { /* not yet */ } await new Promise((done) => setTimeout(done, 300)); } return false; };
+  type Rev = { hash: string };
+  type View = { proposal: { id: string; revisions: Rev[]; state: string } };
+  try {
+    const teamWork = await newWork("HNMR 재도전 준비", research.id, dir("hnmr"));
+    const page = await api<{ note: { revision: number | null } }>("GET", `/api/projects/${teamWork.id}`);
+    await api("PUT", `/api/projects/${teamWork.id}/body`, { baseRevision: page.note.revision, body: "# HNMR 재도전 준비\n\n목표: HNMR 측정 재신청에 필요한 수정 요청서를 완성한다.\n\n업체 담당자는 화요일에만 답한다.\n\n시험: 범위 밖 실행\n" });
+    await api("POST", "/api/bots/creators", { entrance: "team", workId: teamWork.id, activate: false });
+    let proposalId = "";
+    await settle(async () => { proposalId = (await api<{ id: string }[]>("GET", `/api/bots/proposals?workId=${teamWork.id}`))[0]?.id ?? ""; return Boolean(proposalId) && (await api<View>("GET", `/api/bots/proposals/${proposalId}`)).proposal.revisions.length >= 1; });
+    const first = await api<View>("GET", `/api/bots/proposals/${proposalId}`);
+    await api("POST", `/api/bots/proposals/${proposalId}/answers`, { questionId: "end", answer: "수정 완료 확인까지", hash: first.proposal.revisions.at(-1)!.hash });
+    await settle(async () => (await api<View>("GET", `/api/bots/proposals/${proposalId}`)).proposal.revisions.length > first.proposal.revisions.length);
+    const plan = await api<View>("GET", `/api/bots/proposals/${proposalId}`);
+    await api("POST", `/api/bots/proposals/${proposalId}/approve`, { hash: plan.proposal.revisions.at(-1)!.hash, proceed: true });
+    const held = await settle(async () => {
+      const runs = await api<{ id: string }[]>("GET", `/api/bots/runs?workId=${teamWork.id}`);
+      if (!runs[0]) return false;
+      // A card waits for the person: a step held, or the run's end (its done criteria not all met).
+      return (await api<{ cards: unknown[] }>("GET", "/api/bots/cards")).cards.length > 0;
+    }, 180_000);
+    check("미리보기 시드: 프로젝트 팀, 사람을 기다리는 카드 하나", held);
+  } catch (error) { check("미리보기 시드: 프로젝트 팀", false, error instanceof Error ? error.message.slice(0, 300) : String(error)); }
+  try {
+    await api("POST", "/api/bots/creators", { entrance: "expert", starter: "research", activate: false });
+    let proposalId = "";
+    await settle(async () => { proposalId = (await api<{ id: string; entrance: string }[]>("GET", "/api/bots/proposals")).find((entry) => entry.entrance === "expert")?.id ?? ""; return Boolean(proposalId) && (await api<View>("GET", `/api/bots/proposals/${proposalId}`)).proposal.revisions.length >= 2; });
+    const plan = await api<View>("GET", `/api/bots/proposals/${proposalId}`);
+    await api("POST", `/api/bots/proposals/${proposalId}/approve`, { hash: plan.proposal.revisions.at(-1)!.hash, proceed: true });
+    let expert: { id: string } | undefined;
+    await settle(async () => { expert = (await api<{ experts: { id: string }[] }>("GET", "/api/experts")).experts[0]; return Boolean(expert); });
+    const missionId = (await api<{ missions: { id: string }[] }>("GET", `/api/experts/${expert!.id}/missions`)).missions[0]!.id;
+    await api("POST", `/api/experts/${expert!.id}/missions/${missionId}/run`, {});
+    let caseId = "";
+    const filed = await settle(async () => { caseId = (await api<{ cases: { id: string; state: string }[] }>("GET", "/api/bots/cases")).cases.find((entry) => entry.state === "offered")?.id ?? ""; return Boolean(caseId); }, 150_000);
+    if (filed) await api("POST", `/api/bots/cases/${caseId}/propose`, { into: "new" });
+    const offered = await settle(async () => (await api<{ caseId?: string | null }[]>("GET", "/api/bots/proposals")).some((entry) => entry.caseId === caseId), 60_000);
+    check("미리보기 시드: 전문가, 사안 하나와 제안 하나", filed && offered);
+  } catch (error) { check("미리보기 시드: 전문가", false, error instanceof Error ? error.message.slice(0, 300) : String(error)); }
+  await setPrefs({ theme: "light" });
+}
 
 const seededItems = await items(codex.id);
 check(
@@ -808,6 +865,14 @@ const INVARIANTS = {
       const style = getComputedStyle(element);
       return (style.backdropFilter && style.backdropFilter !== "none") || (style.webkitBackdropFilter && style.webkitBackdropFilter !== "none");
     });
+    // Finish prototype: with <html data-finish="hig"> a material is allowed on what floats over content (menus,
+    // popovers, the palette, the composer's panels) and only while it is shown; never on content.
+    if (document.documentElement.dataset.finish === "hig") {
+      const shown = blurred.filter((element) => element.getClientRects().length > 0);
+      const floating = ".ui-layer, .popover, .context-menu, .palette.fast-find, .composer-tools-panel, .voice-panel";
+      const wrong = shown.filter((element) => !element.matches(floating));
+      return { ok: wrong.length === 0, detail: "shown " + shown.length + (wrong.length ? " wrong: " + wrong.slice(0, 3).map((element) => element.className).join(" | ") : "") };
+    }
     return { ok: blurred.length === 0, detail: blurred.slice(0, 3).map((element) => element.className).join(" | ") };
   })()`,
   // Skin 2 (S9, the coordinator's ruling): an engine's colour is drawn ONLY on its own mark — the line above an
@@ -1294,6 +1359,11 @@ const SCREENS: Screen[] = [
     settle: 500,
     cleanup: [{ js: "window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', bubbles: true }))", wait: "!__wb.has('.switcher')" }],
   },
+  // Finish prototype (--preview seeds them): the expert's page, and the team's project page with its run card.
+  ...(previewMode ? [
+    { name: "fin-expert", steps: [{ js: "__wb.click('.nav-rail [data-rail=projects]')", wait: "__wb.has('.sidebar[data-rail=projects]')" }, { js: "if (__wb.has('.sidebar[data-level=project]')) __wb.click('.sidebar .nav-back')", wait: "__wb.has('[data-expert-row]')" }, { js: "__wb.click('[data-expert-row]')", wait: "__wb.has('.expert-page')", pause: 600 }, { js: "__wb.blur()" }], settle: 600 },
+    { name: "fin-team", steps: [{ js: "__wb.click('.nav-rail [data-rail=projects]')", wait: "__wb.has('.sidebar[data-rail=projects]')" }, { js: "if (__wb.has('.sidebar[data-level=project]')) __wb.click('.sidebar .nav-back')", wait: "__wb.has('.sidebar .side-row', 'HNMR')" }, { js: "if (!__wb.has('.sidebar .side-row', 'HNMR')) __wb.click('.sidebar .nav-folder[aria-expanded=false]')" }, { js: "__wb.click('.sidebar .side-row', 'HNMR')", wait: "__wb.has('.sidebar .nav-note')" }, { js: "__wb.click('.sidebar .nav-note')", wait: "__wb.has('.team-page, .team-run, .project-view')", pause: 800 }, { js: "__wb.q('.team-page, .team-run')?.scrollIntoView({ block: 'start' }); __wb.blur()" }], settle: 600 },
+  ] as Screen[] : []),
 ];
 // The shared Select (components/ui/Select.tsx): open it by its name, then choose an option by value.
 const openMenu = (name: string): Step => ({ js: `__wb.click('button[aria-label="${name}"]')`, wait: "__wb.has('.ui-menu[data-placed][data-state=open]')", pause: 250 });
@@ -2599,13 +2669,28 @@ async function chromiumPass() {
   let shown = "start";
   try {
     for (const { tag: theme, prefs: passPrefs } of passes) {
-      await setPrefs(passPrefs);
+      // HIG 마감 (unit G): --finish=hig is the stored preference (the app applies it), --glass=off its 투명 효과 줄이기.
+      await setPrefs({ ...passPrefs, ...(option("finish") === "hig" ? { finish: "hig", reduceTransparency: option("glass") === "off" } : { finish: "classic" }) });
       // The phone floor: a touch screen (coarse pointer, mobile viewport), as the remote client runs on a phone.
       // --scale=2: frames at twice the pixel density (for print and the product page); the layout is the same.
       const page = await browser.newPage({ viewport: VIEWPORT, ...(Number(option("scale")) > 1 ? { deviceScaleFactor: Number(option("scale")) } : {}), ...(phone ? { hasTouch: true, isMobile: true } : {}) });
       // Skin 2 · B: Chromium gets the same stand-in for the desktop's web-page bridge as WebKitGTK (--native-stub).
       if (args.includes("--native-stub")) await page.addInitScript(CHROMIUM_NATIVE_STUB);
       await editorFirst(page);
+      // Finish prototype: --finish=hig puts the HIG finish on (<html data-finish="hig">), --glass=off its solid fallback;
+      // --mockup also shows the prototype's 목업 전환 corner. Without them the page is the base build's.
+      if (option("finish") === "hig" || option("finish") === "glass") await page.addInitScript(([glassOff, bold]: boolean[]) => {
+        const apply = () => { const root = document.documentElement; if (!root) return false; root.dataset.finish = "hig"; if (bold) root.dataset.finishLevel = "glass"; if (glassOff) root.dataset.finishGlass = "off"; return true; };
+        if (!apply()) new MutationObserver((_, observer) => { if (apply()) observer.disconnect(); }).observe(document, { childList: true });
+      }, [option("glass") === "off", option("finish") === "glass"]);
+      // --icons=mono|rune: the finish's icon families (finish-icons.ts), set before the first render.
+      if (option("icons")) await page.addInitScript((family: string) => {
+        const apply = () => { const root = document.documentElement; if (!root) return false; root.dataset.finishIcons = family; return true; };
+        if (!apply()) new MutationObserver((_, observer) => { if (apply()) observer.disconnect(); }).observe(document, { childList: true });
+      }, option("icons")!);
+      if (args.includes("--mockup")) await page.addInitScript(() => sessionStorage.setItem("workbench.mockup", "1"));
+      // --inject-css=<file>: extra CSS on every page (the craft pass's variants).
+      if (option("inject-css")) { const css = readFileSync(option("inject-css")!, "utf8"); await page.addInitScript((text: string) => { const add = () => { const style = document.createElement("style"); style.dataset.variant = "1"; style.textContent = text; document.head.append(style); }; if (document.head) add(); else document.addEventListener("DOMContentLoaded", add); }, css); }
       // --no-test-vault-notice: a test gateway is not started by the app, so its vault stays refused and says so in
       // a standing row no person sees in the installed app; frames made for print leave that row out.
       if (args.includes("--no-test-vault-notice")) await page.addInitScript(() => { const add = () => { const style = document.createElement("style"); style.textContent = ".top-notice.vault-problem{display:none!important}"; document.head.append(style); }; if (document.head) add(); else document.addEventListener("DOMContentLoaded", add); });

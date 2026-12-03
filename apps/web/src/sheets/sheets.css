@@ -1,0 +1,37 @@
+/* 0.5.8 55c the pages made by rule (sheets/): quiet text, existing tokens only (styles/tokens.css); no badge, no tone. */
+
+.sheet-keys { display: flex; flex-direction: column; gap: var(--space-2xs); padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+.sheet-keys-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); }
+.sheet-keys-why { font: 400 var(--text-xs)/16px var(--font-ui); }
+.sheet-work { border-top: 0; }
+.sheet-made { display: flex; flex-direction: column; gap: var(--space-2xs); }
+
+.sheet { display: flex; flex-direction: column; gap: 2px; padding: var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-well); background: var(--surface, transparent); max-width: 920px; }
+.sheet-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-sm); margin-bottom: var(--space-xs); color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.sheet-kind { color: var(--text-soft); }
+.sheet-note { margin: 0; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.sheet-body { display: flex; flex-direction: column; gap: 2px; }
+.sheet-h1 { margin: 0 0 var(--space-xs); color: var(--text); font: 600 var(--text-md, 15px)/22px var(--font-ui); word-break: keep-all; }
+.sheet-h2 { margin: var(--space-sm) 0 2px; color: var(--text); font: 600 var(--text-sm)/20px var(--font-ui); word-break: keep-all; }
+.sheet-h3 { margin: var(--space-xs) 0 var(--space-md); color: var(--text-soft); font: 500 var(--text-sm)/20px var(--font-ui); word-break: keep-all; }
+.sheet-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-xs); margin: 0; color: var(--text); font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.sheet-quote { padding-left: var(--space-xs); border-left: 2px solid var(--line); color: var(--muted); font-size: var(--text-xs); line-height: 16px; }
+.sheet-nested { padding-left: 1.5em; }
+.sheet-sources { display: inline-flex; flex-wrap: wrap; gap: 2px var(--space-2xs); }
+.sheet-source { color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.sheet-source::before { content: "← "; }
+.sheet-raw { margin: 0; padding: var(--space-xs); max-height: 520px; overflow: auto; color: var(--text); font: 400 var(--text-xs)/18px var(--font-mono, monospace); white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--radius-well); }
+
+.sheet-now { display: flex; flex-direction: column; gap: var(--space-xs); margin: var(--space-xs) 0; }
+.sheet-now-row { display: flex; flex-direction: column; gap: 2px; padding: var(--space-xs) 0; border-top: 1px solid var(--line); }
+.sheet-now-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-xs); margin: 0; font: 400 var(--text-sm)/20px var(--font-ui); }
+.sheet-now-title { color: var(--text); }
+.sheet-now-keys { display: inline-flex; gap: var(--space-2xs); }
+.sheet-now-why, .sheet-weekly-line { margin: 0; font: 400 var(--text-xs)/16px var(--font-ui); }
+
+.sheet-template { display: flex; flex-direction: column; gap: 2px; margin-top: var(--space-xs); }
+.sheet-template-questions { margin: 0; padding-left: 1.5em; color: var(--text-soft); font: 400 var(--text-sm)/20px var(--font-ui); }
+.sheet-template-form { display: flex; flex-direction: column; gap: var(--space-2xs); }
+.sheet-template-text { width: 100%; font: 400 var(--text-xs)/18px var(--font-mono, monospace); resize: vertical; }
+.sheet-weekly select.pn-input { width: auto; flex: 0 0 auto; }
+.sheet-weekly .said-first-row { flex-wrap: wrap; }

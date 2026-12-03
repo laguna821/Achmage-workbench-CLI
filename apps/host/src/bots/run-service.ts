@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type {
-  CommandReceipt, DoneCriterion, EvidenceRef, GrantSubject, GrantUsage, JournalEntry, PermissionRequest, PolicyDecision, ProjectNote, ProjectWrite, ProposalRevision,
+  AgainInput, CardPlace, CommandReceipt, GiveBackInput, HandAction, HandEvent, HandInInput, HandKind, HandoverChoiceInput, HandoverDoc, HandoverInput, HandReason, RestoreInput,
+  StepAttempt, StepHands, TakeOverInput, DoneCriterion, EvidenceRef, GrantSubject, GrantUsage, JournalEntry, PermissionRequest, PolicyDecision, ProjectNote, ProjectWrite, ProposalRevision,
   RequestActor, RunAction, RunState, RunView, RunWaitingList, Session, StepOutput, StepState, Team, TranscriptItem, Work,
   WorkbenchEvent, WorkflowRun, WorkflowStep,
 } from "@workbench/contracts";
-import { STEP_STATE_LABEL } from "@workbench/contracts";
+import { AGAIN_NOTE_MAX, CARD_CHANGED, CARD_PLACE_LABEL, HAND_OUTPUTS_MAX, HAND_TEXT_MAX, STEP_STATE_LABEL, WHY_MAX, pauseLine } from "@workbench/contracts";
+import { MemoryKept, safeName, sha256Of, writeInProject, type Kept } from "./hands-files.ts";
 import { HttpError } from "../errors.ts";
 import type { Span } from "../project-note.ts";
 import { placeEntries, rebuildSpan } from "./journal-note.ts";
@@ -13,8 +18,11 @@ import { byteBudget, type ByteBudget } from "./file-hash.ts";
 import { checkFile, insideFolder } from "./run-files.ts";
 import { moveStep, type StepEvent, type TurnFacts } from "./run-machine.ts";
 import type { RunStore } from "./run-store.ts";
-import { OVERRULE_DECISION, REPEAT_ALLOWED, REWORK_ALLOWED, REWORK_LINE, TEAM_REPEAT_LINE, repeats, type Earlier } from "./limit-rules.ts";
+import { OVERRULE_DECISION, REPEAT_ALLOWED, REWORK_ALLOWED, REWORK_LINE, TEAM_REPEAT_LINE, questionKey, repeats, type Earlier } from "./limit-rules.ts";
 import { answerRequest, checkRequest, handoverPath, holdRequest, line, nudgeRequest, resumeRequest, stepRequest, type Arrival, type HandoverRef } from "./run-text.ts";
+// 0.5.8 53c (result unit): the rule step, the criterion's link, the run's 쓰임 and the hand-over's basis — named hooks only.
+import { ruleOf, type RuleOutcome } from "./result-convert.ts";
+import { basisLine, checkBasis, upstreamUnknowns } from "./result-basis.ts";
 
 // 일감 · 단계 (0.5.7 B5 / B6 / B7, plan § 3.8 / § 3.9): a project team's run of an approved plan, advanced by the
 // GATEWAY — never by a model. One step at a time: the next starts when the one before is `verified` (or skipped by a
@@ -64,6 +72,16 @@ export type RunHooks = {
    * 회신 옴 — the person's own). Per conversation: a team with members on two engines holds only the full one's steps.
    */
   usageFull?: (sessionId: string) => { line: string; until: number } | null;
+  /**
+   * 0.5.8 53c (E5, HC-18): a `rule` step (a converter step of the plan) is done by the GATEWAY — no request, no engine turn.
+   * The hook makes the form (bots/result-convert.ts `resultRuleStep`); absent: the step needs checking with that line.
+   */
+  ruleStep?: (run: WorkflowRun, step: WorkflowStep) => Promise<RuleOutcome>;
+  /**
+   * 0.5.8 53a: stop the member's turn in this conversation (the person took the step over, or asked for it again). Called
+   * AFTER the step's record no longer points at the turn, so its end is never read as the step's result.
+   */
+  interrupt?: (sessionId: string) => Promise<boolean> | boolean;
 };
 
 export type RunNotes = {
@@ -97,6 +115,14 @@ export type RunOptions = {
   retryMs?: number;
   /** How often outside waits with a date are looked at (default 60 s); 0: only by `tick()`. */
   tickMs?: number;
+  /** 0.5.8 53a: where an attempt set aside keeps its files by hash (default: in memory). */
+  kept?: Kept;
+  /**
+   * 0.5.8 53a: record the file at `absPath` as a revision of a project document (the document registry's `track`): the
+   * member's draft before the person opens it, the person's text result, a corrected hand-over from the messenger. Answers
+   * its id and revision, or null when it is not a document.
+   */
+  touchDocument?: (workId: string, absPath: string, by: "member" | "person", sessionId: string | null, note: string) => { artifactId: string; revision: number } | null;
 };
 
 /** 0.5.7 D2: `workbench-team done --lesson` (one line, this many characters). */
@@ -111,6 +137,12 @@ export const RUN_FILE_BYTES = { perCall: 128 * 1024 * 1024, perRequest: 512 * 10
 export const RUN_LIMITS = { summary: 400, question: 500, choices: 5, choice: 100, awaited: 300, note: 600, answer: 2_000, lesson: 500, lessons: 10, outputs: 10, evidence: 10, key: 120, waitDays: 365, arrivedNote: 2_000 } as const;
 
 const IN_FLIGHT: ReadonlySet<StepState> = new Set(["dispatched", "running"]);
+/** 0.5.8 53a: the states a person may take over from, and 「이 단계 다시」 applies to (as run-machine.ts). */
+const AGAIN_RULE_LINE = "이 단계는 Workbench가 규칙으로 바꾸는 단계라, 말을 붙여 줄 팀원이 없습니다. 앞 단계를 다시 하면 이 단계도 다시 바꿉니다.";
+const TAKEABLE: ReadonlySet<StepState> = new Set(["pending", "rework", "dispatched", "running", "waiting_person", "waiting_external", "failed", "needs_check"]);
+const AGAINABLE: ReadonlySet<StepState> = new Set(["dispatched", "running", "turn_done", "verified", "waiting_person", "waiting_external", "rework", "failed", "needs_check"]);
+/** 0.5.8 53a: the person's one line of why (optional). */
+const whyOf = (value: unknown): string | null => (typeof value === "string" && value.trim() ? line(value, WHY_MAX) : null);
 const FINAL: ReadonlySet<StepState> = new Set(["verified", "skipped"]);
 const ENDED: ReadonlySet<RunState> = new Set(["done", "cancelled"]);
 const HOLD_CHOICES = ["이번만 허용", "범위에 추가", "거절"] as const;
@@ -129,6 +161,42 @@ const commandOf = (runId: string, stepId: string, attempt: number) => `wf.${runI
 const userOf = (item: TranscriptItem) => (item.kind === "user" && item.id.startsWith("user:wf.") ? item.id.slice(5) : null);
 
 export class ToolRefusal extends Error {}
+
+/** A planned step as the run's step (startRun's mapping; 0.5.8 55a: also an amended plan's new steps). */
+export function plannedStep(runId: string, planned: ProposalRevision["steps"][number], member: Team["members"][number] | undefined, seq: number): WorkflowStep {
+  return {
+    id: randomUUID(), runId, seq, memberId: member?.id ?? "", kind: planned.kind, instruction: planned.instruction, handsOver: [...planned.handsOver],
+    state: "pending", attempt: 1, commandId: null, sessionId: member?.sessionId ?? null, waiting: null, outputs: [], summary: null, verdict: null,
+    startedAt: null, endedAt: null, role: planned.role, requestId: null, sent: 0, nudged: false, declared: null, checking: null, problem: null, lessons: [],
+    ...ruleOf(planned), // 0.5.8 53c hook: a converter step is the gateway's
+    ...(planned.stance === "cross_examine" && planned.kind !== "work" ? { stance: planned.stance } : {}), // 0.5.8 54a (C3)
+  };
+}
+
+/**
+ * 0.5.8 55a (B3): an approved amended plan applied to a live run — what the amend service hands `amendRun`. `plan` is
+ * amend-plan.ts's step list; `tx` writes the team, the grant, the amendment's record and the journal INSIDE the same
+ * database transaction as the steps and the run (one recorded transition: a kill comes back before or after it).
+ */
+export type AmendBuild = {
+  plan: import("./amend-plan.ts").StepPlan;
+  team: Team;
+  revision: ProposalRevision;
+  proposalId: string;
+  place: CardPlace | null;
+  why: string;
+  lines: string[];
+  reframed: { stepId: string; goal: string } | null;
+  tx: (run: WorkflowRun) => void;
+};
+
+/** 0.5.8 B5: what a person's action on a paused run is told (nothing is sent until 이어 가기). */
+/** 0.5.8 53a: how long a request waits for a stopped turn of its conversation to end (then it goes anyway). */
+export const STOP_WAIT_MS = 30_000;
+export const PAUSED_LINE = "멈춘 일감입니다. 「이어 가기」를 누른 뒤에 해 주세요.";
+export { questionKey } from "./limit-rules.ts";
+/** The place a decision came from, as the journal's 사람의 결정 line ends (only when the call named its place). */
+const placeSuffix = (place: CardPlace | null | undefined) => (place ? ` · ${CARD_PLACE_LABEL[place]}에서 정함` : "");
 
 export class RunService {
   private readonly options: RunOptions;
@@ -217,7 +285,15 @@ export class RunService {
       return { memberId: member.id, name: member.name, sessionId: member.sessionId, stepId: shown?.id ?? null, state: shown?.state ?? null };
     });
     const actions = this.actionsOf(run, current);
-    return { run, journal: this.store.runJournal(id), members, current: current ? { stepId: current.id, actions: actions.step } : null, actions: actions.run };
+    return { run, journal: this.store.runJournal(id), members, current: current ? { stepId: current.id, actions: actions.step } : null, actions: actions.run,
+      ...(run.paused ? { pause: { at: run.paused.at, place: run.paused.place, line: this.pauseLineOf(run) } } : {}), hands: this.handsOf(run, current) };
+  }
+
+  /** 0.5.8 B5: the one line of what stays as it is while paused. */
+  pauseLineOf(run: WorkflowRun): string {
+    const finished = run.steps.filter((step) => FINAL.has(step.state) || step.state === "turn_done").length;
+    const busy = run.steps.find((step) => IN_FLIGHT.has(step.state) && !step.pausedNudge);
+    return pauseLine(finished, busy ? `${busy.seq}단계 「${line(busy.role ?? "팀원", 40)}」` : null);
   }
 
   private actionsOf(run: WorkflowRun, current: WorkflowStep | null): { run: RunAction[]; step: RunAction[] } {
@@ -225,8 +301,10 @@ export class RunService {
     const step: RunAction[] = [];
     if (current) {
       if (current.state === "waiting_person") step.push("answer", "skip");
-      else if (current.state === "waiting_external") step.push("arrived", "skip");
-      else if (current.state === "needs_check") step.push(current.checking ? "skip" : "check_turn", "retry", "skip");
+      // 53b (review note): a step waiting on a draft is decided on the draft's card — no 「회신 옴」 for it.
+      else if (current.state === "waiting_external") step.push(...(current.waiting?.kind === "external" && current.waiting.outward ? [] : ["arrived" as const]), "skip");
+      // 0.5.8 53c: a rule step has no conversation to ask (no 원본 확인 턴).
+      else if (current.state === "needs_check") step.push(current.checking || current.rule ? "skip" : "check_turn", "retry", "skip");
       else if (current.state === "failed") step.push("retry", "skip");
       else if (!IN_FLIGHT.has(current.state)) step.push("skip");
     }
@@ -241,6 +319,8 @@ export class RunService {
     const list: RunWaitingList = { person: [], external: [], check: [] };
     for (const run of this.store.live()) {
       if (workId && run.workId !== workId) continue;
+      // 0.5.8 B5: a paused run waits for 이어 가기 only (its cards come back then).
+      if (run.paused) continue;
       const team = this.options.team(run.teamId);
       const current = this.current(run.steps);
       const name = (step: WorkflowStep) => team?.members.find((member) => member.id === step.memberId)?.name ?? step.role ?? null;
@@ -278,10 +358,89 @@ export class RunService {
       case "waiting_external": return "waiting_external";
       case "needs_check": return "needs_check";
       case "failed": return "failed";
+      // 0.5.8 B1: the person is doing the step — work going on (theirs); not a stop, so not 「사람 기다림」.
+      case "taken_over": return "running";
       default:
         if (run.steps.every((step) => step.startedAt === null)) return "planned";
         return current.kind === "work" ? "running" : "verifying";
     }
+  }
+
+  // ── 0.5.8 55a (B3): an approved amended plan applied to the live run ───────────────────────
+
+  /**
+   * ONE recorded transition in the run's chain: finished steps untouched (their records byte for byte), in-flight steps the
+   * person let finish untouched, stopped ones set aside (`replaced`) into the new step that takes their place, the rest
+   * replaced by the revision's; the run's goal, criteria (a criterion with the same words keeps its state), 쓰임, proposal
+   * and revision follow; `build.tx` adds the team / grant / record / journal in the same transaction. Only after the
+   * commit are cards closed and stopped turns interrupted (their ends are no longer read), then the run goes on — unless
+   * it is paused (it stays paused). `make` answers null to leave the run as it is.
+   */
+  amendRun(runId: string, make: (run: WorkflowRun) => AmendBuild | null): Promise<WorkflowRun | null> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) return null;
+      const build = make(run);
+      if (!build) return null;
+      const at = this.now();
+      const steps: WorkflowStep[] = [];
+      for (const entry of build.plan.list) {
+        if ("keep" in entry) { steps.push(entry.keep); continue; }
+        if (entry.reuse) { steps.push(entry.reuse.seq === entry.seq ? entry.reuse : { ...entry.reuse, seq: entry.seq }); continue; }
+        const member = build.team.members.find((candidate) => candidate.name === entry.make.role && candidate.state === "active");
+        let step = plannedStep(run.id, entry.make, member, entry.seq);
+        if (entry.replaces) {
+          // The stopped attempt is kept as it was (files by hash), and the loop count starts afresh from here.
+          const attempts = this.setAside(run, entry.replaces, "replaced", build.why);
+          step = { ...step, attempt: entry.replaces.attempt + 1, loopBase: entry.replaces.attempt, attempts };
+          if (build.reframed && build.reframed.stepId === entry.replaces.id) step = { ...step, reframed: { at, goal: build.reframed.goal } };
+        }
+        steps.push(step);
+      }
+      const before = new Map(run.doneCriteria.map((entry) => [entry.text.replace(/\s+/g, " ").trim(), entry]));
+      const doneCriteria: DoneCriterion[] = build.revision.doneCriteria.map((text, index) => {
+        const opens = build.revision.criteriaOpen?.find((entry) => entry.n === index + 1)?.open ?? null;
+        const kept = before.get(text.replace(/\s+/g, " ").trim());
+        return { ...(kept ? { ...kept } : { text, state: "open" as const, evidence: [], checkedBy: null }), id: `c${index + 1}`, ...(opens ? { opens } : {}) };
+      });
+      const known = new Set((run.answers ?? []).map((entry) => entry.question));
+      const answers = [...(run.answers ?? []), ...build.revision.openQuestions.filter((question) => question.answer && question.answeredBy === "person" && !known.has(question.text)).map((question) => ({ question: question.text, answer: question.answer!, from: "plan" as const, at }))];
+      const { steps: _old, ...record } = run;
+      const next: WorkflowRun = {
+        ...record, steps, title: build.revision.title, goal: build.revision.goal, doneCriteria, proposalId: build.proposalId, revisionHash: build.revision.hash,
+        ...(answers.length ? { answers } : {}), use: build.revision.use ?? null,
+        amendments: [...(run.amendments ?? []), { proposalId: build.proposalId, from: run.revisionHash ?? "", to: build.revision.hash, at, place: build.place, lines: build.lines }],
+        updatedAt: at,
+      };
+      this.store.transaction(() => {
+        const ids = new Set(steps.map((step) => step.id));
+        const had = new Set(run.steps.map((step) => step.id));
+        for (const old of run.steps) if (!ids.has(old.id)) this.store.removeStep(old.id);
+        for (const step of steps) {
+          if (!had.has(step.id)) this.store.insertStep(step);
+          else if (run.steps.find((old) => old.id === step.id) !== step) this.store.saveStep(step);
+        }
+        this.store.retarget(run.id, build.revision.hash);
+        this.store.saveRun({ ...next, state: this.derive(next) });
+        build.tx(this.run(run.id));
+      });
+      // After the commit: the stopped steps' cards close, their turns stop (the record no longer points at them).
+      for (const old of build.plan.stopped) {
+        await this.releaseCard(old, "남은 계획을 고친 새 판으로 바뀌어 닫혔습니다");
+        if (IN_FLIGHT.has(old.state) && old.sessionId) await this.interruptSession(old.sessionId);
+      }
+      const fresh = this.run(run.id);
+      this.changed(fresh);
+      this.report(fresh);
+      this.kick(run.id);
+      return fresh;
+    });
+  }
+
+  /** 0.5.8 55a: the journal of a project gets entries another unit wrote (projected into the note as the run's are). */
+  addEntries(workId: string, entries: { entry: JournalEntry; key: string }[]) {
+    for (const { entry, key } of entries) this.store.addEntry(entry, key);
+    this.project(workId);
   }
 
   // ── B3's hook: the run of an approved plan ─────────────────────────────────────────────────
@@ -295,17 +454,17 @@ export class RunService {
     if (existing) { this.kick(existing.id); return existing.id; }
     const at = this.now();
     const runId = randomUUID();
-    const steps: WorkflowStep[] = [...revision.steps].sort((a, b) => a.seq - b.seq).map((planned) => {
-      const member = team.members.find((entry) => entry.name === planned.role);
-      return {
-        id: randomUUID(), runId, seq: planned.seq, memberId: member?.id ?? "", kind: planned.kind, instruction: planned.instruction, handsOver: [...planned.handsOver],
-        state: "pending", attempt: 1, commandId: null, sessionId: member?.sessionId ?? null, waiting: null, outputs: [], summary: null, verdict: null,
-        startedAt: null, endedAt: null, role: planned.role, requestId: null, sent: 0, nudged: false, declared: null, checking: null, problem: null, lessons: [],
-      };
+    const steps: WorkflowStep[] = [...revision.steps].sort((a, b) => a.seq - b.seq).map((planned) => plannedStep(runId, planned, team.members.find((entry) => entry.name === planned.role), planned.seq));
+    const criteria: DoneCriterion[] = revision.doneCriteria.map((text, index) => {
+      // 0.5.8 53c hook (C2): what to open to know the criterion, when the plan named it.
+      const opens = revision.criteriaOpen?.find((entry) => entry.n === index + 1)?.open ?? null;
+      return { id: `c${index + 1}`, text, state: "open", evidence: [], checkedBy: null, ...(opens ? { opens } : {}) };
     });
-    const criteria: DoneCriterion[] = revision.doneCriteria.map((text, index) => ({ id: `c${index + 1}`, text, state: "open", evidence: [], checkedBy: null }));
+    // 0.5.8 Z2 (rule 10): what the person answered in the plan is the record the run reads before asking again.
+    const answers = revision.openQuestions.filter((question) => question.answer && question.answeredBy === "person").map((question) => ({ question: question.text, answer: question.answer!, from: "plan" as const, at }));
     const run: WorkflowRun = { id: runId, workId: team.workId, teamId: team.id, proposalId: team.proposalId, title: revision.title, goal: revision.goal, doneCriteria: criteria,
-      state: "planned", steps, createdAt: at, updatedAt: at, endedAt: null, revisionHash: revision.hash, endedBy: null, journalProblem: null };
+      state: "planned", steps, createdAt: at, updatedAt: at, endedAt: null, revisionHash: revision.hash, endedBy: null, journalProblem: null, ...(answers.length ? { answers } : {}),
+      ...(revision.use ? { use: revision.use } : {}) }; // 0.5.8 53c hook (Z4): the plan's 쓰임
     try {
       this.store.addRun(run);
     } catch (error) {
@@ -333,7 +492,7 @@ export class RunService {
       await this.serial(run.id, async () => {
         const now = this.run(run.id);
         for (const step of now.steps) {
-          if (!IN_FLIGHT.has(step.state)) continue;
+          if (!IN_FLIGHT.has(step.state) || step.pausedNudge) continue;
           this.apply(now, step, "restart");
         }
         await this.advance(run.id);
@@ -422,7 +581,8 @@ export class RunService {
     const cardItemId = `wf-card:${step.id}:${step.attempt}:${cause}:${at}`;
     const question = `${CARD_HEAD[cause]}: ${shown}`;
     const next = this.apply(run, step, "budget", undefined, { waiting: { kind: "person", question, choices: [...BUDGET_CHOICES], askedAt: at, cardItemId, budget: { ...budget, line: shown } } });
-    if (step.sessionId) this.options.upsertItem(step.sessionId, { kind: "notice", id: cardItemId, level: "info", text: `사람 기다림 · 「${line(step.role ?? "팀원", 40)}」의 ${step.seq}단계 요청을 보내지 않았습니다(${CARD_HEAD[cause]}): ${shown} (보기: 이어서 하기 / 여기까지)`, at, ask: "open" });
+    // 0.5.8 D-1 (Z2): a usage wait asks nothing — it goes on by itself at the reset (a passage on 지금), so the conversation says it in one plain line.
+    if (step.sessionId) this.options.upsertItem(step.sessionId, cause === "usage" ? { kind: "notice", id: cardItemId, level: "info", text: `「${line(step.role ?? "팀원", 40)}」의 ${step.seq}단계 요청은 사용 한도로 기다립니다: ${shown} 그때 저절로 이어 갑니다.`, at } : { kind: "notice", id: cardItemId, level: "info", text: `사람 기다림 · 「${line(step.role ?? "팀원", 40)}」의 ${step.seq}단계 요청을 보내지 않았습니다(${CARD_HEAD[cause]}): ${shown} (보기: 이어서 하기 / 여기까지)`, at, ask: "open" });
     this.journal(run, next, { kind: "budget", role: step.role ?? "팀원", seq: step.seq, line: shown, ...(cause !== "budget" ? { cause } : {}) }, [], null, `budget:${cardItemId}`);
     return next;
   }
@@ -441,9 +601,11 @@ export class RunService {
     if (person) return null;
     const full = this.hooks.usageFull?.(sessionId) ?? null;
     if (full) return { line: full.line, cause: "usage", until: full.until };
-    if (why === "rework" && step.attempt - 1 > REWORK_ALLOWED) {
+    // 0.5.8 55a: a step an approved amended plan put in place of an in-flight one counts its rounds afresh (`loopBase`).
+    const rounds = step.attempt - 1 - (step.loopBase ?? 0);
+    if (why === "rework" && rounds > REWORK_ALLOWED) {
       const reviewer = run.steps.filter((entry) => entry.seq > step.seq && entry.declared?.verdict === "rework").at(-1)?.role ?? "검토";
-      return { line: REWORK_LINE(reviewer, step.role ?? "팀원", step.attempt - 1), cause: "repeat", until: null };
+      return { line: REWORK_LINE(reviewer, step.role ?? "팀원", rounds), cause: "repeat", until: null };
     }
     if (text !== undefined) {
       const earlier: Earlier[] = this.options.items(sessionId).flatMap((item) => item.kind === "user" ? [{ text: item.text, at: item.at, person: !item.actor || item.actor.kind === "person" || item.actor.kind === "messenger" }] : []);
@@ -464,6 +626,12 @@ export class RunService {
         this.report(run);
         this.journal(run, null, { kind: "disbanded" }, [], null, `run:${run.id}:disbanded`);
         this.changed(run);
+        return;
+      }
+      // 0.5.8 B5: paused — nothing is handed over and no request goes until 이어 가기 (the state word still follows the steps).
+      if (run.paused) {
+        const state = this.derive(run);
+        if (state !== run.state) { this.store.saveRun({ ...run, state, updatedAt: this.now() }); this.changed(run); }
         return;
       }
       const current = this.current(run.steps);
@@ -518,7 +686,8 @@ export class RunService {
     const before = run.steps.filter((entry) => entry.seq < step.seq);
     const handoverOf = (entry: WorkflowStep): HandoverRef | null => {
       const output = entry.outputs.find((out) => out.handover && out.path);
-      return output ? { path: output.path!, sha256: output.sha256, from: entry.role ?? "팀원", summary: entry.summary } : null;
+      const edits = entry.handoverEdits ?? [];
+      return output ? { path: output.path!, sha256: output.sha256, from: entry.role ?? "팀원", summary: entry.summary, revision: output.revision ?? null, by: entry.by ?? "member", edited: edits.length ? { from: edits[0]!.from } : null } : null;
     };
     let reviewed: { role: string; outputs: string[] } | null = null;
     const handovers: HandoverRef[] = [];
@@ -543,8 +712,12 @@ export class RunService {
    * Sends a request of the step and records it BEFORE sending (a crash after the send is seen as in flight →
    * needs_check). `why`: the step's request (first / retry / rework), or another request of the same attempt.
    */
-  private async dispatch(run: WorkflowRun, step: WorkflowStep, why: "first" | "retry" | "rework" | "nudge" | "answer" | "resume" | "check" | "hold", text?: string,
-    extra: { checking?: { requestId: string; readOnly: boolean } | null; /** F1 D: the person let it go past a limit, once. */ overrule?: boolean; /** F1: the person asked for it now. */ person?: boolean } = {}): Promise<WorkflowStep> {
+  private async dispatch(run: WorkflowRun, step: WorkflowStep, why: "first" | "retry" | "rework" | "nudge" | "answer" | "resume" | "check" | "hold" | "again", text?: string,
+    extra: { checking?: { requestId: string; readOnly: boolean } | null; /** F1 D: the person let it go past a limit, once. */ overrule?: boolean; /** F1: the person asked for it now. */ person?: boolean; /** 0.5.8: where the person decided. */ place?: CardPlace | null } = {}): Promise<WorkflowStep> {
+    // 0.5.8 B5: a paused run sends nothing (the callers check first; this is the last guard).
+    if (this.store.run(run.id)?.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
+    // 0.5.8 53c hook (E5, HC-18): a rule step is done here by the gateway — nothing is sent to any conversation.
+    if (step.rule) return this.ruleDispatch(run, step, why, extra.place ?? null);
     const { sessionId } = this.member(run, step);
     const work = this.workOf(run);
     if (!sessionId) {
@@ -553,23 +726,26 @@ export class RunService {
     }
     // The grant's budget, asked before anything is recorded or sent (B2). A team without a grant is never asked.
     // (F1) Then the engine's usage and the loop guards. The person's 이어서 하기 on such a card lets ONE request past.
-    const gated = why === "first" || why === "rework" || why === "retry" || why === "check" || why === "resume";
+    const gated = why === "first" || why === "rework" || why === "retry" || why === "check" || why === "resume" || why === "again";
     const grantId = gated ? this.grantOf(run) : null;
-    if (gated && !extra.overrule) {
+    // 0.5.8 B4: 「이 단계 다시」 asked the grant's budget itself before changing anything (redo()); it is counted here.
+    if (gated && why !== "again" && !extra.overrule) {
       const person = extra.person ?? (why === "retry" || why === "check");
       const held = this.limitHold(run, step, sessionId, why, text, person);
       if (held) return this.budgetHold(run, step, held.line, { why, from: step.state, text: text ?? null, checking: extra.checking ?? null, ...(held.cause !== "budget" ? { cause: held.cause, until: held.until } : {}) });
     }
     if (grantId) this.store.countDispatch(grantId, dayOf(this.now()));
-    const event: StepEvent = why === "first" || why === "rework" ? "start" : why === "retry" ? "retry" : why === "check" ? "check_turn" : why === "nudge" ? "turn_completed" : why === "resume" ? "signal" : "answer";
-    const fresh = why === "first" || why === "rework" || why === "retry";
-    const attempt = why === "retry" ? step.attempt + 1 : step.attempt;
+    const event: StepEvent = why === "first" || why === "rework" ? "start" : why === "retry" ? "retry" : why === "again" ? "again" : why === "check" ? "check_turn" : why === "nudge" ? "turn_completed" : why === "resume" ? "signal" : "answer";
+    const fresh = why === "first" || why === "rework" || why === "retry" || why === "again";
+    const attempt = why === "retry" || why === "again" ? step.attempt + 1 : step.attempt;
+    // 0.5.8 B4: the person's sentence goes with 「이 단계 다시」 (and a 다시 실행 of that attempt); any other fresh request drops it.
+    const personNote = why === "again" || why === "retry" ? step.personNote ?? null : null;
     const commandId = commandOf(run.id, step.id, attempt);
     const sent = fresh ? 1 : (step.sent ?? 0) + 1;
     const requestId = sent === 1 ? commandId : `${commandId}.${sent}`;
     const body = text ?? stepRequest({
       projectTitle: work.title, runTitle: run.title, goal: run.goal, step: { ...step, attempt }, stepsTotal: run.steps.length,
-      ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value),
+      ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value), use: run.use ?? null, personNote: fresh ? personNote?.text ?? null : null,
     });
     const at = this.now();
     let next: WorkflowStep;
@@ -579,11 +755,13 @@ export class RunService {
     } else {
       next = this.apply(run, step, event, undefined, {
         sessionId, commandId, requestId, sent, declared: null, waiting: null,
-        ...(fresh ? { nudged: false, outputs: [], summary: null, verdict: null, startedAt: at, endedAt: null, checking: null, problem: null } : {}),
+        ...(fresh ? { nudged: false, outputs: [], summary: null, verdict: null, startedAt: at, endedAt: null, checking: null, problem: null, answeredAgain: null, by: "member" as const, personNote, handoverEdits: [], handoverStale: null, takenOver: null } : {}),
         ...(extra.checking !== undefined ? { checking: extra.checking } : {}),
       });
     }
     let receipt: CommandReceipt | null = null;
+    // 0.5.8 53a: behind a turn the person's hands stopped in this conversation, never into its held queue.
+    await this.afterStop(sessionId);
     try {
       receipt = await this.options.submit({ sessionId, commandId: requestId, text: body }, { kind: "team", runId: run.id, stepId: step.id });
     } catch (error) {
@@ -605,12 +783,53 @@ export class RunService {
     const role = step.role ?? "팀원";
     const key = `dispatch:${requestId}`;
     if (why === "first" || why === "retry" || why === "rework" || why === "check") {
-      if (why === "retry" || why === "check") this.journal(run, next, { kind: "person", action: why === "retry" ? "retry" : "check_turn", role, seq: step.seq, attempt, delivery }, [], { kind: "person" }, key);
+      if (why === "retry" || why === "check") this.journal(run, next, { kind: "person", action: why === "retry" ? "retry" : "check_turn", role, seq: step.seq, attempt, delivery }, [], { kind: "person" }, key, extra.place);
       else this.journal(run, next, { kind: "dispatched", role, seq: step.seq, stepKind: step.kind, attempt, delivery, why, line: delivery === "refused" ? receipt.detail : null }, [], { kind: "team", runId: run.id, stepId: step.id }, key);
-    } else if (delivery === "unknown" || delivery === "refused") {
+    } else if (why !== "again" && (delivery === "unknown" || delivery === "refused")) {
       this.journal(run, next, delivery === "unknown" ? { kind: "needs_check", role, seq: step.seq, cause: "lost", missing: [] } : { kind: "failed", role, seq: step.seq, engineLine: receipt.detail, refused: true }, [], null, key);
     }
     return this.store.step(step.id)!;
+  }
+
+  /**
+   * 0.5.8 53c (E5, HC-18): a rule step — the gateway makes the form itself (RunHooks.ruleStep); no request, no turn, no
+   * card when it works. The same machine as a member's step: dispatched → running → turn_done (its outputs found and
+   * hashed by the hook) → verified by the usual rule. A refusal of the converter is `needs_check` with the tool's words —
+   * never done. 다시 실행 makes it again (a new revision of the same document); there is no 원본 확인 턴.
+   */
+  private async ruleDispatch(run: WorkflowRun, step: WorkflowStep, why: string, place: CardPlace | null): Promise<WorkflowStep> {
+    if (why !== "first" && why !== "rework" && why !== "retry") throw new HttpError(409, "rule_step", "규칙 단계는 Workbench가 하는 단계라 팀원 대화가 없습니다. 「다시 실행」이나 「건너뛰기」를 골라 주세요.");
+    const role = step.role ?? "팀원";
+    const attempt = why === "retry" ? step.attempt + 1 : step.attempt;
+    const at = this.now();
+    let current = this.apply(run, step, why === "retry" ? "retry" : "start", undefined, {
+      commandId: null, requestId: null, sent: 0, nudged: false, outputs: [], summary: null, verdict: null, startedAt: at, endedAt: null, checking: null, problem: null, declared: null, waiting: null,
+    });
+    if (why === "retry") this.journal(run, current, { kind: "person", action: "retry", role, seq: step.seq, attempt, delivery: null }, [], { kind: "person" }, `rule-retry:${step.id}:${attempt}`, place);
+    current = this.apply(this.run(run.id), current, "turn_started");
+    let outcome: RuleOutcome;
+    try { outcome = this.hooks.ruleStep ? await this.hooks.ruleStep(this.run(run.id), current) : { ok: false, line: "이 단계를 할 변환 도구가 이 Workbench에 연결되어 있지 않습니다.", tool: null }; }
+    catch (error) { outcome = { ok: false, line: error instanceof Error ? error.message : String(error), tool: null }; }
+    const form = step.rule!.form;
+    if (!outcome.ok) {
+      const problem = line(outcome.line, 600);
+      const checked = this.apply(this.run(run.id), this.step(this.run(run.id), step.id), "lost", undefined, { problem });
+      this.journal(run, checked, { kind: "converted", role, seq: step.seq, form, ok: false, line: problem, tool: outcome.tool, made: [] }, [], null, `rule:${step.id}:${attempt}:failed`);
+      this.kick(run.id);
+      return checked;
+    }
+    const done = this.apply(this.run(run.id), this.step(this.run(run.id), step.id), "turn_completed", { declared: true, outputsOk: true, nudged: false, checking: false }, {
+      outputs: outcome.outputs, summary: line(outcome.summary, RUN_LIMITS.summary), converted: outcome.converted.at(-1) ?? null,
+      declared: { kind: "done", at: this.now(), requestId: `rule.${step.id}.${attempt}` },
+    });
+    const evidence: EvidenceRef[] = outcome.converted.flatMap((made) => [
+      ...(made.source.artifactId ? [{ kind: "document" as const, artifactId: made.source.artifactId, revision: made.source.revision }] : []),
+      ...(made.output.artifactId ? [{ kind: "document" as const, artifactId: made.output.artifactId, revision: made.output.revision }] : [{ kind: "file" as const, path: made.output.path, sha256: made.output.sha256 }]),
+    ]);
+    this.journal(run, done, { kind: "converted", role, seq: step.seq, form, ok: true, line: null, tool: outcome.converted[0] ? `${outcome.converted[0].tool} ${outcome.converted[0].version}` : null,
+      made: outcome.converted.map((made) => ({ from: made.source.path, fromRevision: made.source.revision, to: made.output.path, toRevision: made.output.revision, warnings: made.warnings.length })) }, evidence, null, `rule:${step.id}:${attempt}:made`);
+    this.kick(run.id);
+    return done;
   }
 
   // ── what the gateway observes ──────────────────────────────────────────────────────────────
@@ -688,6 +907,8 @@ export class RunService {
     const move = moveStep(step.state, "turn_completed", { declared: Boolean(declared), outputsOk, nudged: Boolean(step.nudged), checking });
     if (!move.ok) return;
     if (move.ok && move.nudge) {
+      // 0.5.8 B5: paused — the one nudge waits for 이어 가기 (the turn is over; nothing is in flight).
+      if (this.run(run.id).paused) { this.saveStep(run, { ...step, pausedNudge: true }); return; }
       await this.dispatch(run, step, "nudge", nudgeRequest(step));
       return;
     }
@@ -705,7 +926,7 @@ export class RunService {
     if (declared?.kind === "done") {
       const evidence: EvidenceRef[] = [...outputs.filter((output) => output.path && output.sha256).map((output) => ({ kind: "file" as const, path: output.path!, sha256: output.sha256! })),
         ...outputs.filter((output) => output.artifactId).map((output) => ({ kind: "document" as const, artifactId: output.artifactId!, revision: output.revision ?? null })), itemRef];
-      this.journal(run, after, { kind: "done", role, seq: step.seq, outputs: facts, summary: after.summary, reviewer: step.kind === "work" && isReviewer(following) ? following!.role ?? "검토" : null, nextRole, last: index === run.steps.length - 1 }, evidence, { kind: "team", runId: run.id, stepId: step.id }, `done:${step.requestId}`);
+      this.journal(run, after, { kind: "done", role, seq: step.seq, outputs: facts, summary: after.summary, reviewer: step.kind === "work" && isReviewer(following) ? following!.role ?? "검토" : null, nextRole, last: index === run.steps.length - 1, basis: basisLine(after.basis) }, evidence, { kind: "team", runId: run.id, stepId: step.id }, `done:${step.requestId}`);
       await this.advance(run.id);
       return;
     }
@@ -751,7 +972,7 @@ export class RunService {
 
   /** The member's run and its step in flight (or its last step, for `status`). */
   private mine(sessionId: string): { run: WorkflowRun; step: WorkflowStep } | null {
-    const steps = this.store.stepsOf(sessionId, ["dispatched", "running", "waiting_person", "waiting_external", "needs_check", "turn_done", "failed", "rework", "pending", "verified", "skipped"]);
+    const steps = this.store.stepsOf(sessionId, ["dispatched", "running", "waiting_person", "waiting_external", "needs_check", "turn_done", "failed", "rework", "pending", "verified", "skipped", "taken_over"]);
     const live = steps.map((step) => ({ step, run: this.store.run(step.runId) })).filter((entry) => entry.run && !ENDED.has(entry.run.state)) as { step: WorkflowStep; run: WorkflowRun }[];
     const inFlight = live.find((entry) => IN_FLIGHT.has(entry.step.state));
     return inFlight ?? live.find((entry) => entry.step.state === "waiting_person" || entry.step.state === "waiting_external") ?? live.at(-1) ?? null;
@@ -759,6 +980,7 @@ export class RunService {
 
   private inFlight(sessionId: string): { run: WorkflowRun; step: WorkflowStep } {
     const found = this.mine(sessionId);
+    if (found?.step.state === "taken_over") throw new ToolRefusal(TAKEN_LINE);
     if (!found || !IN_FLIGHT.has(found.step.state)) throw new ToolRefusal(found && (found.step.state === "waiting_person" || found.step.state === "waiting_external") ? "이 단계는 지금 기다리는 중입니다. 답이나 회신이 오면 Workbench가 요청을 보냅니다." : "지금 맡은 단계가 없습니다. Workbench가 단계 요청을 보낸 뒤에 쓸 수 있습니다.");
     return found;
   }
@@ -831,8 +1053,12 @@ export class RunService {
         outputs.push({ path: checked.path, artifactId: document?.artifactId ?? null, sha256: checked.sha256, handover: entry.handover, revision: document?.revision ?? null });
       }
       if (problems.length) throw new ToolRefusal(`결과물을 확인하지 못해 받지 않았습니다.\n${problems.map((entry) => `- ${entry}`).join("\n")}`);
+      // 0.5.8 53c hook (A2 by Z4): the hand-over's basis, as much as the run's 쓰임 asks (result-basis.ts); none without a 쓰임.
+      const handed = outputs.find((output) => output.handover && output.path);
+      const basis = handed && now.use ? checkBasis(await readFile(resolve(work.cwd, handed.path!), "utf8"), now.use, upstreamUnknowns(now, step)) : null;
+      if (basis && !basis.ok) throw new ToolRefusal(basis.line);
       const lesson = input.lesson ? line(input.lesson, DONE_LESSON, (text) => this.scrub(text)) || null : null;
-      this.apply(now, step, "declare", undefined, { outputs, summary, declared: { kind: "done", at: this.now(), requestId: step.requestId!, ...(lesson ? { lesson } : {}) } });
+      this.apply(now, step, "declare", undefined, { outputs, summary, declared: { kind: "done", at: this.now(), requestId: step.requestId!, ...(lesson ? { lesson } : {}) }, ...(basis?.ok ? { basis: basis.basis } : {}) });
       return `받았습니다: 결과물 ${outputs.length}개(${outputs.map((output) => `${output.path}${output.handover ? " · 인계" : ""}`).join(", ")}).\n이 턴이 끝나면 Workbench가 파일을 다시 확인합니다. 끝난 것으로 표시하는 것은 그 뒤${run.steps.some((entry) => entry.seq > step.seq && isReviewer(entry)) ? "이고, 다음 검토 단계의 의견도 필요합니다" : "입니다"}.`;
     });
   }
@@ -875,10 +1101,27 @@ export class RunService {
       if (!question) throw new ToolRefusal("--question 에 물을 것을 적어 주세요.");
       if (input.choices.length > RUN_LIMITS.choices) throw new ToolRefusal(`보기는 ${RUN_LIMITS.choices}개까지입니다.`);
       const choices = input.choices.map((choice) => line(choice, RUN_LIMITS.choice, (text) => this.scrub(text))).filter(Boolean);
+      // 0.5.8 Z2 (rule 10, HC-17): the person already answered this very question in this run (or in the plan) — it is
+      // answered from that record, never asked again. The step goes on; the journal and a passage say so.
+      const before = this.answeredBefore(now, question);
+      if (before) {
+        const at = this.now();
+        this.saveStep(now, { ...step, answeredAgain: { question, answer: before.answer, from: before.from, at } });
+        this.journal(now, step, { kind: "answered_again", role: step.role ?? "팀원", seq: step.seq, question, answer: before.answer, from: before.from }, [], null, `again:${step.id}:${step.requestId}:${questionKey(question)}`);
+        return `이 질문에는 사람이 이미 답했습니다${before.from === "plan" ? "(작전지도의 정할 것)" : ""}: ${before.answer}\n그 답대로 이어 가세요. 같은 것을 다시 묻지 마세요. 다른 것이 필요하면 무엇이 다른지 적어 다시 물으세요.`;
+      }
       const waited = this.waitPerson(now, step, question, choices, undefined);
       this.journal(now, waited, { kind: "asked", role: step.role ?? "팀원", seq: step.seq, question, choices: choices.length }, [], { kind: "team", runId: now.id, stepId: step.id }, `ask:${waited.waiting?.kind === "person" ? waited.waiting.cardItemId : step.id}`);
       return "물었습니다. 사람의 답이 오면 Workbench가 이 대화로 보냅니다. 이 턴은 여기서 마치세요.";
     });
+  }
+
+  /** 0.5.8 Z2 (rule 10): the person's earlier answer to the same question in this run, newest first; null when none. */
+  private answeredBefore(run: WorkflowRun, question: string): { answer: string; from: "run" | "plan" } | null {
+    const key = questionKey(question);
+    if (!key) return null;
+    const found = [...(run.answers ?? [])].reverse().find((entry) => questionKey(entry.question) === key);
+    return found ? { answer: found.answer, from: found.from } : null;
   }
 
   private waitPerson(run: WorkflowRun, step: WorkflowStep, question: string, choices: string[], hold: Extract<NonNullable<WorkflowStep["waiting"]>, { kind: "person" }>["hold"], event: StepEvent = "ask"): WorkflowStep {
@@ -918,6 +1161,69 @@ export class RunService {
       const next = this.apply(now, step, "wait", undefined, { waiting: { kind: "external", for: awaited, until, signal: null, since: this.now(), key, folder } });
       this.journal(now, next, { kind: "waits", role: step.role ?? "팀원", seq: step.seq, awaited, until, key: Boolean(key), folder }, [], { kind: "team", runId: now.id, stepId: step.id }, `wait:${step.requestId}`);
       return `기다리기로 했습니다: ${awaited}${until ? ` (${input.until}까지)` : ""}. 회신이 오면 Workbench가 이 대화로 한 번 알려 줍니다. 이 턴은 여기서 마치세요.`;
+    });
+  }
+
+  // ── 0.5.8 53b: a draft of something that goes outside (초안은 AI, 보내는 것은 나) ──────────────────
+  // The draft itself, its card and the hand-off are bots/outward-service.ts. Here only the step: it waits on the person's
+  // card (waiting_external with `outward`, which 「회신 옴」, a date, a key or a folder never ends), and goes on when the
+  // person decided — with the person's own words, never anything that says the member or Workbench sent something.
+
+  /**
+   * `workbench-team draft` (through the outward service): `make` stores the draft for this step (inside the run's
+   * serial section) and names it; the step then waits for the person's card. Refused when no step is in flight here.
+   */
+  async awaitOutward(sessionId: string, make: (run: WorkflowRun, step: WorkflowStep) => { draftId: string; revision: number; fact: Extract<JournalFact, { kind: "drafted" }> }): Promise<{ runId: string; stepId: string }> {
+    const { run } = this.inFlight(sessionId);
+    return this.serial(run.id, () => {
+      const { run: now, step } = this.inFlight(sessionId);
+      const made = make(now, step);
+      const next = this.apply(now, step, "wait", undefined, { waiting: { kind: "external", for: line(`사람이 초안(판 ${made.revision})을 읽고 보내기`, RUN_LIMITS.awaited), until: null, signal: null, since: this.now(), key: null, folder: null, outward: { draftId: made.draftId, revision: made.revision } } });
+      this.journal(now, next, made.fact, [], { kind: "team", runId: now.id, stepId: step.id }, `drafted:${made.draftId}:${made.revision}`);
+      return { runId: now.id, stepId: step.id };
+    });
+  }
+
+  /** 53b (review F6): refused unless this conversation's step is in flight (checked before a draft's files are copied). */
+  assertInFlight(sessionId: string): void { this.inFlight(sessionId); }
+
+  /** The step that waits on this draft revision (null: none — the card is stale). */
+  outwardWaiting(runId: string, stepId: string, draftId: string, revision: number): WorkflowStep | null {
+    const run = this.store.run(runId);
+    const step = run?.steps.find((entry) => entry.id === stepId) ?? null;
+    if (!run || run.state === "done" || run.state === "cancelled" || !step || step.state !== "waiting_external" || step.waiting?.kind !== "external") return null;
+    const outward = step.waiting.outward;
+    return outward && outward.draftId === draftId && outward.revision === revision ? step : null;
+  }
+
+  /**
+   * The person decided on the draft (the outward service calls it after recording the draft's state), bound to the
+   * revision the step waits on. `handed` only journals (the step keeps waiting for 「보냈음」); `sent` journals
+   * "사람이 보냄" and either waits for the answer (`reply`: 회신 대기, 「회신 옴」 ends it) or lets the member go on;
+   * `declined` / `rewrite` let the member go on with the person's words (`text`, the request).
+   */
+  outwardDecided(runId: string, stepId: string, draftId: string, revision: number, outcome: { action: "handed" | "sent" | "declined" | "rewrite"; text: string | null; reply: boolean; awaited: string; fact: Extract<JournalFact, { kind: "outward" }> }, place: CardPlace | null): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (run.paused && outcome.action !== "handed") throw new HttpError(409, "run_paused", PAUSED_LINE);
+      const step = this.outwardWaiting(runId, stepId, draftId, revision);
+      if (!step || step.waiting?.kind !== "external") throw new HttpError(409, "card_changed", "바뀌었습니다. 다시 확인해 주세요.");
+      const key = `outward:${draftId}:${revision}:${outcome.action}`;
+      if (outcome.action === "handed") {
+        this.journal(run, step, outcome.fact, [], { kind: "person" }, key, place);
+        return this.view(runId);
+      }
+      if (outcome.action === "sent" && outcome.reply) {
+        // 회신 대기: the same step waits for the answer, as a member's `wait` would (「회신 옴」 ends it).
+        const next: WorkflowStep = { ...step, waiting: { kind: "external", for: line(outcome.awaited, RUN_LIMITS.awaited), until: null, signal: null, since: this.now(), key: null, folder: null, outward: null } };
+        this.saveStep(run, next);
+        this.journal(run, next, outcome.fact, [], { kind: "person" }, key, place);
+        return this.view(runId);
+      }
+      const marked: WorkflowStep = { ...step, waiting: { ...step.waiting, signal: "person" } };
+      const sent = await this.dispatch(run, marked, "resume", outcome.text ?? undefined, { person: true, place });
+      this.journal(run, sent, { ...outcome.fact, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, key, place);
+      return this.view(runId);
     });
   }
 
@@ -981,10 +1287,11 @@ export class RunService {
   }
 
   /** The person's answer to the step's card (a question, or a held request's three choices). */
-  answer(runId: string, stepId: string, input: { answer?: unknown; choice?: unknown }): Promise<RunView> {
+  answer(runId: string, stepId: string, input: { answer?: unknown; choice?: unknown }, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       const step = this.step(run, stepId);
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
       if (step.state !== "waiting_person" || step.waiting?.kind !== "person") throw new HttpError(409, "step_state", "이 단계는 지금 답을 기다리지 않습니다.");
       const waiting = step.waiting;
       let answer = typeof input.answer === "string" ? input.answer : "";
@@ -996,7 +1303,7 @@ export class RunService {
       const role = step.role ?? "팀원";
       if (waiting.budget) {
         const budget = waiting.budget;
-        if (answer === "여기까지") { this.endNow(run); return this.view(runId); }
+        if (answer === "여기까지") { this.endNow(run, place); return this.view(runId); }
         if (answer !== "이어서 하기") throw new HttpError(400, "budget_choice", "「이어서 하기」 또는 「여기까지」를 골라 주세요.");
         // (F1 D) Still held by the same kind of limit: the PERSON overrules it for this one request (the grant is not
         // changed; the next request is asked again). Freed meanwhile: it goes as before.
@@ -1007,7 +1314,7 @@ export class RunService {
         const restored: WorkflowStep = { ...step, state: budget.from, waiting: null };
         this.saveStep(run, restored);
         const sent = await this.dispatch(this.run(runId), restored, budget.why, budget.text ?? undefined, { ...(budget.checking ? { checking: budget.checking } : {}), overrule });
-        this.journal(run, sent, overrule ? { kind: "budget_overrule", role, seq: step.seq, delivery: this.deliveryOf(sent), line: line(still!.line, 300), cause: still!.cause } : { kind: "budget_continue", role, seq: step.seq, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+        this.journal(run, sent, overrule ? { kind: "budget_overrule", role, seq: step.seq, delivery: this.deliveryOf(sent), line: line(still!.line, 300), cause: still!.cause } : { kind: "budget_continue", role, seq: step.seq, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`, place);
         return this.view(runId);
       }
       if (waiting.hold) {
@@ -1021,15 +1328,18 @@ export class RunService {
         if (how === "turn") {
           const resumed = this.apply(run, step, "answer", undefined, { waiting: null });
           this.saveStep(run, { ...resumed, state: "running" });
-          this.journal(run, resumed, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: "turn_continues" }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+          this.journal(run, resumed, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: "turn_continues" }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`, place);
         } else {
           const sent = await this.dispatch(run, step, "hold", holdRequest(step, waiting.hold.request.title, choice));
-          this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+          this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer, hold: choice, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`, place);
         }
       } else {
         this.closeCard(step, "사람이 답했습니다");
-        const sent = await this.dispatch(run, step, "answer", answerRequest(step, waiting.question, answer, (text) => this.scrub(text)));
-        this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer: line(answer, 600, (text) => this.scrub(text)), hold: null, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`);
+        // 0.5.8 Z2 (rule 10): the answer becomes the record the next question of this run is compared with.
+        const fresh = this.run(runId);
+        this.store.saveRun({ ...fresh, answers: [...(fresh.answers ?? []), { question: waiting.question, answer: line(answer, RUN_LIMITS.answer, (text) => this.scrub(text)), from: "run" as const, at: this.now() }].slice(-50), updatedAt: fresh.updatedAt });
+        const sent = await this.dispatch(this.run(runId), step, "answer", answerRequest(step, waiting.question, answer, (text) => this.scrub(text)));
+        this.journal(run, sent, { kind: "answered", role, seq: step.seq, answer: line(answer, 600, (text) => this.scrub(text)), hold: null, delivery: this.deliveryOf(sent) }, [], { kind: "person" }, `answer:${waiting.cardItemId ?? step.id}`, place);
       }
       return this.view(runId);
     });
@@ -1044,11 +1354,14 @@ export class RunService {
   }
 
   /** 「회신 옴」 (the person), with an optional note and a file of the project. */
-  arrived(runId: string, stepId: string, input: { note?: unknown; file?: unknown }): Promise<RunView> {
+  arrived(runId: string, stepId: string, input: { note?: unknown; file?: unknown }, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       const step = this.step(run, stepId);
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
       if (step.state !== "waiting_external") throw new HttpError(409, "step_state", "이 단계는 지금 회신을 기다리지 않습니다.");
+      // 0.5.8 53b: a draft waiting on the person's card is answered there (내가 보낸다 / 고쳐서 다시 / 보내지 않기), not here.
+      if (step.waiting?.kind === "external" && step.waiting.outward) throw new HttpError(409, "step_outward", "이 단계는 보낼 초안을 기다립니다. 초안 카드에서 정해 주세요.");
       const note = typeof input.note === "string" && input.note.trim() ? input.note.trim().slice(0, RUN_LIMITS.arrivedNote) : null;
       let file: string | null = null;
       const evidence: EvidenceRef[] = [];
@@ -1058,21 +1371,27 @@ export class RunService {
         file = checked.path;
         evidence.push({ kind: "file", path: checked.path, sha256: checked.sha256 });
       }
-      await this.resume(run, step, { signal: "person", note, file, key: null }, evidence);
+      await this.resume(run, step, { signal: "person", note, file, key: null }, evidence, place);
       return this.view(runId);
     });
   }
 
   /** Ends a wait once: the step's request says what arrived; a second signal finds the step no longer waiting. */
-  private async resume(run: WorkflowRun, step: WorkflowStep, arrival: Arrival, evidence: EvidenceRef[] = []): Promise<boolean> {
+  private async resume(run: WorkflowRun, step: WorkflowStep, arrival: Arrival, evidence: EvidenceRef[] = [], place: CardPlace | null = null): Promise<boolean> {
     if (step.state !== "waiting_external" || step.waiting?.kind !== "external") return false;
     const waiting = step.waiting;
+    // 0.5.8 B5: paused — what arrived is kept on the wait (once); 이어 가기 ends the wait with it. Nothing is sent now.
+    if (this.run(run.id).paused) {
+      if (waiting.arrived) return false;
+      this.saveStep(run, { ...step, waiting: { ...waiting, arrived: { signal: arrival.signal, note: arrival.note, file: arrival.file, key: arrival.key, evidence, at: this.now() } } });
+      return true;
+    }
     const marked: WorkflowStep = { ...step, waiting: { ...waiting, signal: arrival.signal } };
     const sent = await this.dispatch(run, marked, "resume", resumeRequest(marked, waiting.for, arrival, (text) => this.scrub(text)), { person: arrival.signal === "person" });
     // The budget held it (nothing sent): its card and entry say so; 이어서 하기 sends this same request.
     if (sent.waiting?.kind === "person" && sent.waiting.budget) return true;
     this.journal(run, sent, { kind: "resumed", role: step.role ?? "팀원", seq: step.seq, signal: arrival.signal, until: waiting.until, file: arrival.file, note: arrival.note, delivery: this.deliveryOf(sent) },
-      evidence, arrival.signal === "person" ? { kind: "person" } : null, `resume:${step.id}:${step.attempt}:${waiting.since}`);
+      evidence, arrival.signal === "person" ? { kind: "person" } : null, `resume:${step.id}:${step.attempt}:${waiting.since}`, place);
     return true;
   }
 
@@ -1127,6 +1446,8 @@ export class RunService {
     let count = 0;
     const now = this.now();
     for (const run of this.store.live()) {
+      // 0.5.8 B5: a paused run is not woken by a date or a freed usage (이어 가기 looks again).
+      if (run.paused) continue;
       for (const step of run.steps) {
         // (F1) A step held for the engine's usage goes on by itself once the usage frees (looked at from `until` on).
         if (step.state === "waiting_person" && step.waiting?.kind === "person" && step.waiting.budget?.cause === "usage" && (step.waiting.budget.until ?? 0) <= now) {
@@ -1160,10 +1481,11 @@ export class RunService {
   }
 
   /** The three actions of `needs_check` (and retry / skip of a failed step). */
-  checkTurn(runId: string, stepId: string): Promise<RunView> {
+  checkTurn(runId: string, stepId: string, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       const step = this.currentOnly(run, stepId);
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
       if (step.state !== "needs_check") throw new HttpError(409, "step_state", "이 단계는 결과 확인이 필요한 상태가 아닙니다.");
       if (step.checking) throw new HttpError(409, "step_state", "원본 확인 턴을 이미 보냈습니다.");
       const { team } = this.member(run, step);
@@ -1173,33 +1495,86 @@ export class RunService {
       if (this.hooks.readOnlyTurn && step.sessionId) {
         try { readOnly = await this.hooks.readOnlyTurn({ sessionId: step.sessionId, requestId, workId: run.workId, subject: { teamId: team?.id ?? run.teamId } }); } catch { readOnly = false; }
       }
-      await this.dispatch(run, step, "check", checkRequest(step, readOnly), { checking: { requestId, readOnly } });
+      await this.dispatch(run, step, "check", checkRequest(step, readOnly), { checking: { requestId, readOnly }, place });
       return this.view(runId);
     });
   }
 
-  retry(runId: string, stepId: string): Promise<RunView> {
+  retry(runId: string, stepId: string, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       const step = this.currentOnly(run, stepId);
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
       const move = moveStep(step.state, "retry");
       if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
       this.closeCard(step, "다시 실행으로 닫혔습니다");
-      await this.dispatch(run, step, "retry");
+      await this.dispatch(run, step, "retry", undefined, { place });
       return this.view(runId);
     });
   }
 
-  skip(runId: string, stepId: string): Promise<RunView> {
+  skip(runId: string, stepId: string, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       const step = this.currentOnly(run, stepId);
-      const skipped = this.apply(run, step, "skip", undefined, { waiting: null, checking: null });
+      const skipped = this.apply(run, step, "skip", undefined, { waiting: null, checking: null, takenOver: null });
       this.closeCard(step, "건너뛰기로 닫혔습니다");
-      this.journal(run, skipped, { kind: "person", action: "skip", role: step.role ?? "팀원", seq: step.seq, attempt: step.attempt, delivery: null }, [], { kind: "person" }, `skip:${step.id}:${step.attempt}`);
+      this.journal(run, skipped, { kind: "person", action: "skip", role: step.role ?? "팀원", seq: step.seq, attempt: step.attempt, delivery: null }, [], { kind: "person" }, `skip:${step.id}:${step.attempt}`, place);
       await this.advance(runId);
       return this.view(runId);
     });
+  }
+
+  // ── 0.5.8 B5: 멈춤 / 이어 가기 ───────────────────────────────────────────────────────────────
+
+  /**
+   * 멈춤: no new request goes to any step of the run (a turn already running may finish; its result is kept and recorded,
+   * but nothing is handed over); dates, deliveries and watched folders do not wake it — what arrives is kept on the wait.
+   * Survives a restart (it is in the run's record). Pausing a paused run answers the same.
+   */
+  pause(runId: string, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      if (run.paused) return this.view(runId);
+      const at = this.now();
+      const paused: WorkflowRun = { ...run, paused: { at, place }, updatedAt: at };
+      this.store.saveRun(paused);
+      this.journal(run, null, { kind: "paused", line: this.pauseLineOf(paused) }, [], { kind: "person" }, `pause:${run.id}:${at}`, place);
+      this.options.publish({ type: "bots.changed", proposalId: run.proposalId, workId: run.workId, teamId: run.teamId, runId: run.id, paused: true, cards: true });
+      return this.view(runId);
+    });
+  }
+
+  /**
+   * 이어 가기: the run goes on from where it stands — what a turn finished while paused is handed over now, a wait whose
+   * answer arrived meanwhile ends with it, the one nudge that waited is sent. A step whose outcome became unknown (a
+   * restart while paused) stays 「결과 확인 필요」: nothing unknown is sent again.
+   */
+  resumeRun(runId: string, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (!run.paused) return this.view(runId);
+      const at = this.now();
+      this.store.saveRun({ ...run, paused: null, updatedAt: at });
+      this.journal(run, null, { kind: "unpaused", since: run.paused.at }, [], { kind: "person" }, `unpause:${run.id}:${at}`, place);
+      this.options.publish({ type: "bots.changed", proposalId: run.proposalId, workId: run.workId, teamId: run.teamId, runId: run.id, paused: false, cards: true });
+      for (const step of this.run(runId).steps) {
+        if (step.pausedNudge) {
+          const now = this.run(runId);
+          const fresh = this.step(now, step.id);
+          this.saveStep(now, { ...fresh, pausedNudge: false });
+          await this.dispatch(this.run(runId), { ...fresh, pausedNudge: false }, "nudge", nudgeRequest(fresh));
+        } else if (step.state === "waiting_external" && step.waiting?.kind === "external" && step.waiting.arrived) {
+          const { arrived, ...waiting } = step.waiting;
+          const cleared: WorkflowStep = { ...step, waiting: { ...waiting, arrived: null } };
+          this.saveStep(this.run(runId), cleared);
+          await this.resume(this.run(runId), cleared, { signal: arrived.signal, note: arrived.note, file: arrived.file, key: arrived.key }, arrived.evidence);
+        }
+      }
+      await this.advance(runId);
+      return this.view(runId);
+    }).then(async (view) => { await this.tick(); return this.view(view.run.id); });
   }
 
   /** Only the step a person acts on now (one step at a time). */
@@ -1212,7 +1587,7 @@ export class RunService {
   }
 
   /** A person marks a done criterion (met / unmet / open again), with an optional evidence file of the project. */
-  tickCriterion(runId: string, criterionId: string, input: { state?: unknown; evidence?: unknown }): Promise<RunView> {
+  tickCriterion(runId: string, criterionId: string, input: { state?: unknown; evidence?: unknown }, place: CardPlace | null = null): Promise<RunView> {
     return this.serial(runId, async () => {
       const run = this.run(runId);
       if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
@@ -1229,7 +1604,7 @@ export class RunService {
       const criteria: DoneCriterion[] = run.doneCriteria.map((criterion, position) => (position === index ? { ...criterion, state, evidence: state === "open" ? [] : evidence, checkedBy: state === "open" ? null : ("person" as const) } : criterion));
       const at = this.now();
       this.store.saveRun({ ...run, doneCriteria: criteria, updatedAt: at });
-      if (state !== "open") this.journal(run, null, { kind: "tick", n: index + 1, text: run.doneCriteria[index]!.text, state, evidence: evidence[0]?.kind === "file" ? evidence[0].path : null }, evidence, { kind: "person" }, null);
+      if (state !== "open") this.journal(run, null, { kind: "tick", n: index + 1, text: run.doneCriteria[index]!.text, state, evidence: evidence[0]?.kind === "file" ? evidence[0].path : null }, evidence, { kind: "person" }, null, place);
       this.changed(run);
       await this.advance(runId);
       return this.view(runId);
@@ -1237,20 +1612,20 @@ export class RunService {
   }
 
   /** 「여기까지」: the person ends the run (not while a step's request is in flight). */
-  end(runId: string): Promise<RunView> {
-    return this.serial(runId, () => { this.endNow(this.run(runId)); return this.view(runId); });
+  end(runId: string, place: CardPlace | null = null): Promise<RunView> {
+    return this.serial(runId, () => { this.endNow(this.run(runId), place); return this.view(runId); });
   }
 
   /** 「여기까지」 inside the run's chain (the route, and a budget card's 여기까지). */
-  private endNow(run: WorkflowRun) {
+  private endNow(run: WorkflowRun, place: CardPlace | null = null) {
     if (ENDED.has(run.state)) return;
     const busy = run.steps.find((step) => IN_FLIGHT.has(step.state));
     if (busy) throw new HttpError(409, "step_busy", `${busy.seq}단계가 일하는 중입니다. 그 턴이 끝난 뒤에 끝내 주세요.`);
     for (const step of run.steps) this.closeCard(step, "일감이 끝나 닫혔습니다");
     const at = this.now();
     const met = run.doneCriteria.filter((criterion) => criterion.state === "met").length;
-    this.store.saveRun({ ...run, state: "done", endedAt: at, updatedAt: at, endedBy: "person" });
-    this.journal(run, null, { kind: "ended", by: "person", met, total: run.doneCriteria.length, lastVerified: run.steps.at(-1)?.state === "verified" }, [], { kind: "person" }, `run:${run.id}:ended`);
+    this.store.saveRun({ ...this.run(run.id), state: "done", endedAt: at, updatedAt: at, endedBy: "person", paused: null });
+    this.journal(run, null, { kind: "ended", by: "person", met, total: run.doneCriteria.length, lastVerified: run.steps.at(-1)?.state === "verified" }, [], { kind: "person" }, `run:${run.id}:ended`, place);
     this.changed(run);
     this.report(run);
     this.ended(run.id);
@@ -1263,10 +1638,579 @@ export class RunService {
     try { void Promise.resolve(this.hooks.ended(run)).catch(() => undefined); } catch { /* a hook's failure never touches the run */ }
   }
 
+  // ── 0.5.8 53a: the person's hands (B1 이 단계는 내가 · B2 인계 문서 고치기 · B4 이 단계 다시) ──────────────
+  //
+  // Each is the person's initiative (never a card). The record is changed FIRST (the step no longer points at the member's
+  // request), then a turn in flight is interrupted, then — when the step is to run again — the new request is sent: so a
+  // turn's end can never be read as the step's result, and nothing unknown is sent again. What a step had made is kept as
+  // an earlier attempt (files by hash in `kept`), never overwritten.
+
+  private readonly memoryKept = new MemoryKept();
+  /** The budget line the last redo went past (handoverChoice says it in its entry). */
+  private lastOverLimit: string | null = null;
+  private get kept(): Kept { return this.options.kept ?? this.memoryKept; }
+
+  private handEvent(step: WorkflowStep, kind: HandKind, place: CardPlace, why: string | null, attempt: number, extra: Partial<HandEvent> = {}): HandEvent[] {
+    return [...(step.hands ?? []), { kind, at: this.now(), place, why, attempt, ...extra }].slice(-100);
+  }
+
+  /**
+   * Started, never awaited inside the run's chain: stopping an engine's turn can take as long as the engine takes, and the
+   * record already moved on (a turn that still ends is not read) — the person's next act must not wait behind it.
+   */
+  private async interruptSession(sessionId: string) {
+    try {
+      const stopping = this.hooks.interrupt?.(sessionId);
+      const settled = (stopping instanceof Promise ? stopping : Promise.resolve(stopping)).then(() => undefined, () => undefined);
+      this.stopping.set(sessionId, { promise: settled, at: this.now() });
+    } catch { /* the record already moved on; a turn that still ends is not read */ }
+  }
+
+  /**
+   * A conversation whose turn the person's hands stopped: the next request to IT waits until that turn has really ended
+   * (bounded) — a stop holds what is queued behind the stopped turn (sessions.ts 「멈췄기 때문에 … 보내지 않았습니다」), and
+   * a team request held there would leave its step 「전달됨」 for ever. Other conversations never wait.
+   */
+  private readonly stopping = new Map<string, { promise: Promise<void>; at: number }>();
+  private async afterStop(sessionId: string) {
+    const stop = this.stopping.get(sessionId);
+    if (!stop) return;
+    const end = Date.now() + STOP_WAIT_MS;
+    await Promise.race([stop.promise, new Promise((done) => { const timer = setTimeout(done, STOP_WAIT_MS); timer.unref?.(); })]);
+    while (Date.now() < end) {
+      const status = this.options.sessions().get(sessionId)?.status;
+      if (!status || status === "idle" || status === "error") break;
+      await new Promise((done) => { const timer = setTimeout(done, 100); timer.unref?.(); });
+    }
+    this.stopping.delete(sessionId);
+  }
+
+  /** A card the step showed is closed (a held request is refused at the broker: it is not run). */
+  private async releaseCard(step: WorkflowStep, said: string) {
+    if (step.waiting?.kind !== "person") return;
+    this.closeCard(step, said);
+    const hold = step.waiting.hold;
+    if (hold && this.hooks.answerHold) { try { await this.hooks.answerHold(hold.id, "deny"); } catch { /* the broker's own expiry ends it */ } }
+  }
+
+  /** The files a step has made so far (declared outputs, and a work step's hand-over at its own place), checked and kept. */
+  private async draftOf(run: WorkflowRun, step: WorkflowStep): Promise<StepOutput[]> {
+    const work = this.workOf(run);
+    const budgets = [byteBudget(RUN_FILE_BYTES.perCall, "넘겨받기")];
+    const wanted = step.outputs.filter((output) => output.path).map((output) => ({ path: output.path!, handover: output.handover }));
+    if (step.kind === "work" && !wanted.some((entry) => entry.handover)) wanted.push({ path: handoverPath(step), handover: true });
+    const found: StepOutput[] = [];
+    for (const entry of wanted) {
+      const checked = await checkFile(work.cwd, entry.path, budgets);
+      if (!checked.ok || found.some((output) => output.path === checked.path)) continue;
+      this.kept.put(checked.abs, checked.sha256);
+      const document = this.documentOf(run.workId, work.cwd, checked.path, checked.abs);
+      found.push({ path: checked.path, artifactId: document?.artifactId ?? null, sha256: checked.sha256, handover: entry.handover, revision: document?.revision ?? null });
+    }
+    return found;
+  }
+
+  private documentOf(workId: string, cwd: string, rel: string, real: string | null = null) {
+    return this.options.documentAt?.(workId, resolve(cwd, rel)) ?? (real ? this.options.documentAt?.(workId, real) ?? null : null);
+  }
+
+  /** An attempt set aside: its files kept by hash, its record added (a step that never ran adds nothing). */
+  private setAside(run: WorkflowRun, step: WorkflowStep, ended: StepAttempt["ended"], why: string | null): StepAttempt[] {
+    const attempts = step.attempts ?? [];
+    if (step.startedAt === null && !step.outputs.length) return attempts;
+    const work = this.options.works().get(run.workId);
+    if (work) for (const output of step.outputs) if (output.path && output.sha256) this.kept.put(resolve(work.cwd, output.path), output.sha256);
+    const record: StepAttempt = { attempt: step.attempt, by: step.by ?? "member", ended, state: step.state, outputs: step.outputs, summary: step.summary, note: step.personNote?.text ?? null, why, at: this.now() };
+    return [...attempts.filter((entry) => entry.attempt !== step.attempt), record].slice(-20);
+  }
+
+  /**
+   * The later steps an earlier step's redo sets back to wait for their turn again. Refused when a later WORK step already
+   * finished (rule 3: a finished result is kept — the person acts on that step instead) or a later step is with the person.
+   */
+  private laterSteps(run: WorkflowRun, step: WorkflowStep): WorkflowStep[] {
+    const back: WorkflowStep[] = [];
+    for (const entry of run.steps.filter((other) => other.seq > step.seq)) {
+      if (entry.state === "pending" || entry.state === "skipped") continue;
+      // 53a × 53c: a finished RULE step is not a result to protect from this — Workbench makes it again from the new result
+      // by the same rule (its file stays as an earlier attempt), and the person has no other way to act on it.
+      if (entry.state === "verified" && entry.kind === "work" && !entry.rule) throw new HttpError(409, "later_done", `뒤 단계(${entry.seq}단계 「${line(entry.role ?? "팀원", 40)}」)가 이미 끝났습니다. 끝난 단계의 결과는 지키므로 앞 단계를 다시 하지 않습니다. 그 단계에서 하거나 「남은 계획 고치기」를 써 주세요.`);
+      if (entry.state === "taken_over") throw new HttpError(409, "later_taken", `뒤 단계(${entry.seq}단계)를 사람이 하는 중입니다. 먼저 그 단계를 끝내거나 팀원에게 다시 맡겨 주세요.`);
+      back.push(entry);
+    }
+    return back;
+  }
+
+  private async setBackSteps(run: WorkflowRun, steps: WorkflowStep[], place: CardPlace, why: string | null, interrupt: string[]): Promise<number[]> {
+    const seqs: number[] = [];
+    for (const entry of steps) {
+      const fresh = this.step(this.run(run.id), entry.id);
+      const attempts = this.setAside(run, fresh, "set_back", why);
+      await this.releaseCard(fresh, "앞 단계를 다시 하기로 해 닫혔습니다");
+      if (IN_FLIGHT.has(fresh.state) && fresh.sessionId) interrupt.push(fresh.sessionId);
+      this.apply(this.run(run.id), fresh, "set_back", undefined, { requestId: null, declared: null, waiting: null, checking: null, outputs: [], summary: null, verdict: null, attempts, takenOver: null,
+        personNote: null, handoverEdits: [], handoverStale: null, pausedNudge: false, hands: this.handEvent(fresh, "set_back", place, why, fresh.attempt + 1) });
+      seqs.push(fresh.seq);
+    }
+    return seqs;
+  }
+
+  /** B1 inside the run's chain: the step is the person's; the member's turn (if any) interrupted after the record moved. */
+  private async takeOverNow(run: WorkflowRun, step: WorkflowStep, why: string | null, place: CardPlace): Promise<WorkflowStep> {
+    const move = moveStep(step.state, "take_over");
+    if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+    const inFlight = IN_FLIGHT.has(step.state);
+    const work = this.workOf(run);
+    const draft = await this.draftOf(run, step);
+    // The member's draft as a document revision of its own (the person opens it in its tab and starts from it).
+    for (const output of draft) {
+      if (!output.path || !/\.md$/i.test(output.path)) continue;
+      const document = this.options.touchDocument?.(run.workId, resolve(work.cwd, output.path), "member", step.sessionId, "팀원의 초안(사람이 넘겨받기 전)") ?? null;
+      if (document) { output.artifactId = document.artifactId; output.revision = document.revision; }
+    }
+    const attempts = this.setAside(run, { ...step, outputs: draft.length ? draft : step.outputs }, "interrupted", why);
+    await this.releaseCard(step, "사람이 이 단계를 직접 하기로 해 닫혔습니다");
+    const at = this.now();
+    const next = this.apply(run, this.step(this.run(run.id), step.id), "take_over", undefined, {
+      requestId: null, declared: null, waiting: null, checking: null, nudged: false, pausedNudge: false, attempts, takenOver: { at, place, why, from: step.state, draft },
+      outputs: draft, summary: null, verdict: null, by: "person", personNote: null, handoverEdits: [], handoverStale: null, hands: this.handEvent(step, "took_over", place, why, step.attempt + 1),
+    });
+    this.journal(run, next, { kind: "taken_over", role: step.role ?? "팀원", seq: step.seq, interrupted: inFlight, draft: draft.map((output) => output.path!), attempt: next.attempt, why }, [], { kind: "person" }, `take:${step.id}:${next.attempt}`, place);
+    if (inFlight && step.sessionId) await this.interruptSession(step.sessionId);
+    return next;
+  }
+
+  /** B1 「이 단계는 내가」: from a step running, waiting or failed (the step a person acts on now). */
+  takeOver(runId: string, stepId: string, input: TakeOverInput = {}, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.currentOnly(run, stepId);
+      await this.takeOverNow(run, step, whyOf(input.why), place);
+      return this.view(runId);
+    });
+  }
+
+  /**
+   * B1 「결과 넣기」: the person's result becomes the step's result, checked as a member's `done` (the files exist inside the
+   * project, hashed by the gateway); the next step receives it as it would a member's. A step not yet taken over is taken
+   * over first (the messenger's 「내가」 + text in one message). `files`: files the MESSENGER adapter downloaded (never from
+   * a route) — a Markdown file becomes a work step's hand-over, others go to 「사람/<n>단계/」 in the project.
+   */
+  handIn(runId: string, stepId: string, input: HandInInput = {}, place: CardPlace = "pc", files: { name: string; path: string }[] = []): Promise<RunView> {
+    return this.serial(runId, async () => {
+      let run = this.run(runId);
+      let step = this.currentOnly(run, stepId);
+      const why = whyOf(input.why);
+      const text = typeof input.text === "string" ? input.text.replace(/\r\n?/g, "\n").trim() : "";
+      if (text.length > HAND_TEXT_MAX) throw new HttpError(400, "hand_text_long", `글은 ${HAND_TEXT_MAX}자까지입니다.`);
+      const named = Array.isArray(input.outputs) ? input.outputs.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim()) : [];
+      if (named.length > HAND_OUTPUTS_MAX) throw new HttpError(400, "hand_outputs", `결과 파일은 ${HAND_OUTPUTS_MAX}개까지 넣을 수 있습니다.`);
+      let handover = typeof input.handover === "string" && input.handover.trim() ? input.handover.trim() : null;
+      const verdict = input.verdict === "pass" || input.verdict === "rework" ? input.verdict : null;
+      const note = typeof input.note === "string" && input.note.trim() ? line(input.note, RUN_LIMITS.note, (value) => this.scrub(value)) : null;
+      if (step.kind !== "work") {
+        if (!verdict) throw new HttpError(400, "hand_verdict", "검토 · 확인 단계는 「통과」 또는 「다시 작업」을 골라 주세요.");
+        if (verdict === "rework" && !note && !text) throw new HttpError(400, "hand_note", "「다시 작업」에는 고칠 점을 한 줄 적어 주세요.");
+      } else if (!text && !handover && !named.length && !files.length && step.state !== "taken_over") {
+        throw new HttpError(400, "hand_empty", "결과가 없습니다. 글을 적거나 결과 파일을 골라 주세요.");
+      }
+      if (step.state !== "taken_over") { step = await this.takeOverNow(run, step, why, place); run = this.run(runId); }
+      const role = step.role ?? "팀원";
+      const index = run.steps.findIndex((entry) => entry.id === step.id);
+      const following = run.steps[index + 1];
+      const nextRole = run.steps.slice(index + 1).find((entry) => !FINAL.has(entry.state))?.role ?? null;
+      if (step.kind !== "work") {
+        const said = note ?? (text ? line(text, RUN_LIMITS.note, (value) => this.scrub(value)) : null);
+        this.store.transaction(() => this.personVerdict(run, step, verdict!, said, why, place));
+        this.journal(run, this.step(this.run(runId), step.id), { kind: "handed_in", role, seq: step.seq, outputs: [], summary: said, verdict: verdict === "pass" ? "passed" : "rework", reviewer: null, nextRole, last: index === run.steps.length - 1 }, [], { kind: "person" }, `handin:${step.id}:${step.attempt}`, place);
+        await this.advance(runId);
+        return this.view(runId);
+      }
+      const work = this.workOf(run);
+      const written: string[] = [];
+      const extra: string[] = [];
+      for (const file of files) {
+        const markdown = /\.md$/i.test(file.name);
+        const rel = markdown && !handover ? handoverPath(step) : `사람/${step.seq}단계/${safeName(file.name)}`;
+        let data: Buffer;
+        try { data = readFileSync(file.path); } catch { throw new HttpError(400, "hand_file", `${safeName(file.name)}: 받은 파일을 읽지 못했습니다.`); }
+        const done = writeInProject(work.cwd, rel, data);
+        if (!done.ok) throw new HttpError(400, "hand_file", done.line);
+        written.push(rel);
+        if (markdown && !handover) handover = rel; else extra.push(rel);
+      }
+      if (text && !handover) {
+        const rel = handoverPath(step);
+        const done = writeInProject(work.cwd, rel, `${text}\n`);
+        if (!done.ok) throw new HttpError(400, "hand_file", done.line);
+        written.push(rel);
+        handover = rel;
+      }
+      // Nothing named: the draft as the person left it (e.g. the member's hand-over corrected in its tab).
+      if (!handover && !named.length && !extra.length) {
+        handover = step.outputs.find((output) => output.handover && output.path)?.path ?? null;
+        named.push(...step.outputs.filter((output) => !output.handover && output.path).map((output) => output.path!));
+      }
+      if (!handover && !named.length && !extra.length) throw new HttpError(400, "hand_empty", "결과가 없습니다. 글을 적거나 결과 파일을 골라 주세요.");
+      for (const rel of written) this.options.touchDocument?.(run.workId, resolve(work.cwd, rel), "person", null, "사람이 직접 한 결과");
+      const budgets = [byteBudget(RUN_FILE_BYTES.perCall, "사람의 결과")];
+      const outputs: StepOutput[] = [];
+      const facts: OutputFact[] = [];
+      const problems: string[] = [];
+      const all = [...named.map((path) => ({ path, handover: false })), ...extra.map((path) => ({ path, handover: false })), ...(handover ? [{ path: handover, handover: true }] : [])];
+      for (const entry of all) {
+        const checked = await checkFile(work.cwd, entry.path, budgets);
+        if (!checked.ok) { problems.push(`${line(checked.path, 200)}: ${checked.line}`); continue; }
+        if (entry.handover && !/\.md$/i.test(checked.path)) { problems.push(`${checked.path}: 인계 문서는 Markdown(.md) 파일이어야 합니다.`); continue; }
+        const same = outputs.find((output) => output.path === checked.path);
+        if (same) { if (entry.handover) same.handover = true; continue; }
+        this.kept.put(checked.abs, checked.sha256);
+        const document = this.documentOf(run.workId, work.cwd, checked.path, checked.abs);
+        outputs.push({ path: checked.path, artifactId: document?.artifactId ?? null, sha256: checked.sha256, handover: entry.handover, revision: document?.revision ?? null });
+        facts.push({ path: checked.path, sha256: checked.sha256, problem: null });
+      }
+      if (problems.length) throw new HttpError(400, "hand_files", `결과물을 확인하지 못해 받지 않았습니다. 이 단계는 그대로 사람에게 있습니다.\n${problems.map((entry) => `- ${entry}`).join("\n")}`);
+      // The first line of the person's text (a Markdown heading mark dropped) is the summary the next step reads.
+      const first = text.split("\n").map((entry) => entry.replace(/^\s*#+\s*/, "").trim()).find(Boolean);
+      const summary = line(first ?? (handover ? `인계 문서 ${handover}` : "사람이 직접 한 결과"), RUN_LIMITS.summary, (value) => this.scrub(value));
+      const after = this.apply(run, this.step(this.run(runId), step.id), "hand_in", undefined, { outputs, summary, by: "person", takenOver: null, declared: null, verdict: null, handoverEdits: [], hands: this.handEvent(step, "handed_in", place, why, step.attempt) });
+      const evidence: EvidenceRef[] = [...outputs.filter((output) => output.sha256).map((output) => ({ kind: "file" as const, path: output.path!, sha256: output.sha256! })),
+        ...outputs.filter((output) => output.artifactId).map((output) => ({ kind: "document" as const, artifactId: output.artifactId!, revision: output.revision ?? null }))];
+      this.journal(run, after, { kind: "handed_in", role, seq: step.seq, outputs: facts, summary, verdict: null, reviewer: isReviewer(following) ? following!.role ?? "검토" : null, nextRole, last: index === run.steps.length - 1 }, evidence, { kind: "person" }, `handin:${step.id}:${after.attempt}`, place);
+      await this.advance(runId);
+      return this.view(runId);
+    });
+  }
+
+  /** A review / verify step the person did: pass or rework, applied at once (one transaction with the hand-in). */
+  private personVerdict(run: WorkflowRun, step: WorkflowStep, verdict: "pass" | "rework", note: string | null, why: string | null, place: CardPlace) {
+    const index = run.steps.findIndex((entry) => entry.id === step.id);
+    const target = [...run.steps.slice(0, index)].reverse().find((entry) => entry.kind === "work" && entry.state !== "skipped") ?? null;
+    const at = this.now();
+    const handed = this.apply(this.run(run.id), this.step(this.run(run.id), step.id), "hand_in", undefined, { outputs: [], summary: note, by: "person", takenOver: null, verdict: verdict === "pass" ? "passed" : "rework",
+      declared: { kind: "verdict", at, requestId: `person:${step.id}:${step.attempt}`, verdict: verdict === "pass" ? "passed" : "rework", note }, hands: this.handEvent(step, "handed_in", place, why, step.attempt) });
+    if (verdict === "pass" || !target) {
+      this.apply(this.run(run.id), handed, "pass");
+      const reviewed = target ? this.step(this.run(run.id), target.id) : null;
+      if (reviewed && reviewed.state === "turn_done") this.apply(this.run(run.id), reviewed, "pass", undefined, { verdict: "passed" });
+      return;
+    }
+    this.apply(this.run(run.id), this.step(this.run(run.id), target.id), "rework", undefined, { verdict: "rework" });
+    for (const between of this.run(run.id).steps.filter((entry) => entry.seq > target.seq && entry.seq <= step.seq)) {
+      if (between.state === "turn_done" || between.state === "verified") this.apply(this.run(run.id), between, "reset", undefined, between.id === step.id ? { verdict: "rework", summary: note } : {});
+    }
+  }
+
+  /** B1 「팀원에게 다시 맡기기」: before it is finished; what the person had made stays as an earlier attempt. */
+  giveBack(runId: string, stepId: string, input: GiveBackInput = {}, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.currentOnly(run, stepId);
+      const move = moveStep(step.state, "give_back");
+      if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+      const why = whyOf(input.why);
+      const draft = await this.draftOf(run, step);
+      const attempts = this.setAside(run, { ...step, outputs: draft, startedAt: step.startedAt ?? step.takenOver?.at ?? this.now() }, "given_back", why);
+      const next = this.apply(run, step, "give_back", undefined, { takenOver: null, outputs: [], summary: null, by: "member", attempts, hands: this.handEvent(step, "given_back", place, why, step.attempt + 1) });
+      this.journal(run, next, { kind: "given_back", role: step.role ?? "팀원", seq: step.seq, attempt: next.attempt, why }, [], { kind: "person" }, `giveback:${step.id}:${next.attempt}`, place);
+      await this.advance(runId);
+      return this.view(runId);
+    });
+  }
+
+  /** B4 「이 단계 다시」 with the person's one sentence (the step a person acts on, or an earlier one whose later steps may wait again). */
+  again(runId: string, stepId: string, input: AgainInput, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
+      const step = this.step(run, stepId);
+      // 53a × 53c: a rule step has no member to hand a sentence to (its 「다시 실행」, or redoing the step before it, converts again).
+      if (step.rule) throw new HttpError(409, "again_rule", AGAIN_RULE_LINE);
+      const note = typeof input?.note === "string" ? line(input.note, AGAIN_NOTE_MAX, (value) => this.scrub(value)) : "";
+      if (!note) throw new HttpError(400, "again_note", "한 문장을 적어 주세요. 그 말을 붙여 이 단계를 다시 합니다.");
+      await this.redo(run, step, { note, why: whyOf(input.why), place, kind: "again" });
+      return this.view(runId);
+    });
+  }
+
+  private async redo(run: WorkflowRun, step: WorkflowStep, opts: { note: string | null; why: string | null; place: CardPlace; kind: "again" | "handover_again" }): Promise<WorkflowStep> {
+    const move = moveStep(step.state, "again");
+    if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+    const back = this.laterSteps(run, step);
+    const grantId = this.grantOf(run);
+    // The person asked for this one request: past the grant's budget it goes once as the person's decision (as 이어서 하기
+    // on a budget card does), the grant unchanged — said in the journal. Nothing here waits for a second press.
+    const refusal = grantId && this.hooks.budgetRefusal ? this.hooks.budgetRefusal(grantId) : null;
+    const overLimit = refusal ? line(refusal, 300) : null;
+    const interrupt: string[] = [];
+    const setBack = await this.setBackSteps(run, back, opts.place, opts.why, interrupt);
+    const fresh = this.step(this.run(run.id), step.id);
+    const inFlight = IN_FLIGHT.has(fresh.state);
+    const attempts = this.setAside(run, fresh, "replaced", opts.why);
+    await this.releaseCard(fresh, "사람이 이 단계를 다시 하기로 해 닫혔습니다");
+    const personNote = opts.note ? { text: opts.note, why: opts.why, at: this.now(), place: opts.place } : null;
+    const prepared: WorkflowStep = { ...fresh, requestId: null, declared: null, attempts, personNote, handoverStale: null, pausedNudge: false,
+      hands: this.handEvent(fresh, opts.kind, opts.place, opts.why, fresh.attempt + 1, opts.note ? { note: opts.note } : {}) };
+    this.saveStep(this.run(run.id), prepared);
+    if (inFlight && fresh.sessionId) interrupt.push(fresh.sessionId);
+    for (const sessionId of new Set(interrupt)) await this.interruptSession(sessionId);
+    const sent = await this.dispatch(this.run(run.id), prepared, "again", undefined, { overrule: true, person: true, place: opts.place });
+    if (opts.kind === "again") this.journal(run, sent, { kind: "again", role: step.role ?? "팀원", seq: step.seq, attempt: sent.attempt, note: opts.note ?? "", why: opts.why, delivery: this.deliveryOf(sent), setBack, overLimit }, [], { kind: "person" }, `again:${step.id}:${sent.attempt}`, opts.place);
+    this.lastOverLimit = overLimit;
+    return sent;
+  }
+
+  /** B4 「이전 결과로 되돌리기」: an earlier attempt's result (its files put back from what was kept) becomes the step's result. */
+  restore(runId: string, stepId: string, input: RestoreInput, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      const step = this.step(run, stepId);
+      if (step.kind !== "work") throw new HttpError(409, "restore_review", "검토 · 확인 단계는 되돌리지 않습니다. 「이 단계 다시」를 써 주세요.");
+      const n = Number(input?.attempt);
+      const record = (step.attempts ?? []).find((entry) => entry.attempt === n);
+      if (!record) throw new HttpError(404, "attempt_missing", "그 시도를 찾지 못했습니다.");
+      if (!record.outputs.some((output) => output.path && output.sha256)) throw new HttpError(409, "attempt_empty", `시도 ${n}에는 되돌릴 결과물이 없습니다.`);
+      const move = moveStep(step.state, "restore");
+      if (!move.ok) throw new HttpError(409, "step_state", move.refusal);
+      const back = this.laterSteps(run, step);
+      const work = this.workOf(run);
+      const budgets = [byteBudget(RUN_FILE_BYTES.perCall, "되돌리기")];
+      // Every file of that attempt can be put back — checked before anything changes.
+      const writes: { rel: string; data: Buffer }[] = [];
+      for (const output of record.outputs) {
+        if (!output.path || !output.sha256) continue;
+        const now = await checkFile(work.cwd, output.path, budgets);
+        if (now.ok && now.sha256 === output.sha256) continue;
+        const data = this.kept.get(output.sha256);
+        if (!data) throw new HttpError(409, "restore_missing", `시도 ${n}의 ${line(output.path, 200)}를 다시 만들 수 없습니다(따로 남긴 사본이 없습니다). 아무것도 바꾸지 않았습니다.`);
+        if (now.ok) this.kept.put(now.abs, now.sha256);
+        writes.push({ rel: output.path, data });
+      }
+      const why = whyOf(input.why);
+      const interrupt: string[] = [];
+      const setBack = await this.setBackSteps(run, back, place, why, interrupt);
+      const fresh = this.step(this.run(runId), stepId);
+      const attempts = this.setAside(run, fresh, "replaced", why);
+      await this.releaseCard(fresh, "이전 결과로 되돌려 닫혔습니다");
+      this.saveStep(this.run(runId), { ...fresh, requestId: null, declared: null });
+      if (IN_FLIGHT.has(fresh.state) && fresh.sessionId) interrupt.push(fresh.sessionId);
+      for (const sessionId of new Set(interrupt)) await this.interruptSession(sessionId);
+      for (const entry of writes) {
+        const done = writeInProject(work.cwd, entry.rel, entry.data);
+        if (!done.ok) throw new HttpError(409, "restore_write", done.line);
+        this.options.touchDocument?.(run.workId, done.abs, record.by, null, `시도 ${n}의 결과로 되돌림`);
+      }
+      const outputs = record.outputs.map((output) => {
+        const document = output.path ? this.documentOf(run.workId, work.cwd, output.path) : null;
+        return document ? { ...output, artifactId: document.artifactId, revision: document.revision } : output;
+      });
+      const after = this.apply(this.run(runId), this.step(this.run(runId), stepId), "restore", undefined, { outputs, summary: record.summary, by: record.by, takenOver: null, requestId: null, declared: null, waiting: null, checking: null,
+        personNote: null, verdict: null, attempts, handoverEdits: [], handoverStale: null, hands: this.handEvent(fresh, "restored", place, why, fresh.attempt + 1, { from: n }) });
+      this.journal(run, after, { kind: "restored", role: step.role ?? "팀원", seq: step.seq, restored: n, attempt: after.attempt, why, setBack }, [], { kind: "person" }, `restore:${step.id}:${after.attempt}`, place);
+      await this.advance(runId);
+      return this.view(runId);
+    });
+  }
+
+  /** Whether a step started (in its current attempt) with what it reads — a corrected hand-over then asks the person. */
+  private startedWith(step: WorkflowStep) {
+    return step.startedAt !== null && AGAINABLE.has(step.state) && step.state !== "rework";
+  }
+
+  /** The hand-over document a step left (pure: nothing is recorded). */
+  private handoverInfo(run: WorkflowRun, step: WorkflowStep): HandoverDoc | null {
+    const output = step.outputs.find((entry) => entry.handover && entry.path);
+    if (!output || step.state === "taken_over") return null;
+    const work = this.options.works().get(run.workId);
+    const document = work ? this.documentOf(run.workId, work.cwd, output.path!) : null;
+    const index = run.steps.findIndex((entry) => entry.id === step.id);
+    const next = run.steps.slice(index + 1).find((entry) => entry.state !== "skipped") ?? null;
+    return { runId: run.id, stepId: step.id, seq: step.seq, role: step.role ?? "팀원", path: output.path!, artifactId: document?.artifactId ?? output.artifactId, revision: output.revision ?? null,
+      current: document?.revision ?? null, sha256: output.sha256, by: step.by ?? "member", next: next ? { stepId: next.id, seq: next.seq, role: next.role ?? "팀원", started: this.startedWith(next) } : null };
+  }
+
+  /**
+   * B2 「인계 문서 고치기」: the hand-over as a document the person can open in its tab. The revision the next step reads is
+   * recorded first (a file that was not a document yet becomes one, its bytes kept), so the person's save is a NEW revision.
+   */
+  openHandover(runId: string, stepId: string): Promise<HandoverDoc> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      const step = this.step(run, stepId);
+      const info = this.handoverInfo(run, step);
+      if (!info) throw new HttpError(404, "handover_missing", "이 단계에는 넘긴 인계 문서가 없습니다.");
+      const work = this.workOf(run);
+      const checked = await checkFile(work.cwd, info.path, [byteBudget(RUN_FILE_BYTES.perCall, "인계 문서")]);
+      if (checked.ok && checked.sha256 === info.sha256) this.kept.put(checked.abs, checked.sha256);
+      if (checked.ok && (info.revision === null || !info.artifactId)) {
+        const document = this.options.touchDocument?.(run.workId, resolve(work.cwd, info.path), step.by ?? "member", step.sessionId, "인계 문서(사람이 고치기 전)") ?? null;
+        if (document && checked.sha256 === info.sha256) {
+          const outputs = step.outputs.map((output) => (output.handover && output.path === info.path ? { ...output, artifactId: document.artifactId, revision: document.revision } : output));
+          this.saveStep(run, { ...step, outputs });
+        }
+      }
+      return this.handoverInfo(this.run(runId), this.step(this.run(runId), stepId))!;
+    });
+  }
+
+  /** B2's bar in a document tab: the live hand-overs this document is (none: no bar). */
+  handoverOf(artifactId: string): HandoverDoc[] {
+    const found: HandoverDoc[] = [];
+    for (const run of this.store.live()) for (const step of run.steps) {
+      const info = this.handoverInfo(run, step);
+      if (info && info.artifactId === artifactId && info.next && (step.state === "turn_done" || step.state === "verified")) found.push(info);
+    }
+    return found;
+  }
+
+  /** B2 「고친 판을 넘기기」: the revision the person saved (and saw) becomes what the next step reads. */
+  editHandover(runId: string, stepId: string, input: HandoverInput, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      await this.editHandoverNow(this.run(runId), stepId, Number(input?.revision), whyOf(input?.why), place);
+      return this.view(runId);
+    });
+  }
+
+  /**
+   * B2 from the messenger: the WHOLE corrected file (never a free-text instruction) written at the hand-over's place as a
+   * new revision, bound to the revision the notice showed (`shown`): a hand-over that moved meanwhile answers 「바뀌었습니다」.
+   */
+  editHandoverWith(runId: string, stepId: string, input: { data: Buffer; shown: number | typeof NOT_A_DOCUMENT | null; why?: string | null }, place: CardPlace): Promise<RunView> {
+    return this.serial(runId, async () => {
+      // 0.5.8 54c (review F1): every refusal is decided BEFORE a byte is written or a revision recorded — the same rules
+      // editHandoverNow applies afterwards (run not ended, the step's state, a next step to hand to), the revision shown
+      // (F2: a number = the revision the gateway has now; NOT_A_DOCUMENT = "it had no revision", accepted only while that
+      // is still true; null = the messenger's notice, which named none), an empty or unchanged file.
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      const step = this.step(run, stepId);
+      if (step.state !== "turn_done" && step.state !== "verified") throw new HttpError(409, "step_state", "이 단계의 결과가 아직 없어 인계 문서를 고칠 수 없습니다.");
+      const info = this.handoverInfo(run, step);
+      if (!info) throw new HttpError(404, "handover_missing", "이 단계에는 넘긴 인계 문서가 없습니다.");
+      if (!info.next) throw new HttpError(409, "handover_last", "다음 단계가 없어 넘길 곳이 없습니다.");
+      if (input.shown === NOT_A_DOCUMENT ? info.revision !== null : input.shown !== null && (info.revision ?? null) !== input.shown) throw new HttpError(409, "card_changed", CARD_CHANGED);
+      if (!input.data.length) throw new HttpError(400, "handover_empty", "빈 파일은 인계 문서로 받지 않습니다.");
+      if (info.sha256 && sha256Of(input.data) === info.sha256) throw new HttpError(409, "handover_same", "보낸 파일이 지금 인계 문서와 같습니다. 고친 파일을 보내 주세요.");
+      const work = this.workOf(run);
+      const current = await checkFile(work.cwd, info.path, [byteBudget(RUN_FILE_BYTES.perCall, "인계 문서")]);
+      if (!current.ok) throw new HttpError(409, "handover_file", `${current.path}: ${current.line}`);
+      // The bytes the next step reads now: kept, and put back if anything after the write refuses.
+      this.kept.put(current.abs, current.sha256);
+      const before = readFileSync(current.abs);
+      if (info.revision === null || !info.artifactId) this.options.touchDocument?.(run.workId, resolve(work.cwd, info.path), step.by ?? "member", step.sessionId, "인계 문서(사람이 고치기 전)");
+      const written = writeInProject(work.cwd, info.path, input.data);
+      if (!written.ok) throw new HttpError(400, "handover_write", written.line);
+      try {
+        const document = this.options.touchDocument?.(run.workId, written.abs, "person", null, "사람이 고친 인계 문서") ?? null;
+        await this.editHandoverNow(this.run(runId), stepId, document?.revision ?? Number.NaN, whyOf(input.why), place, document ? null : sha256Of(input.data));
+      } catch (error) {
+        writeInProject(work.cwd, info.path, before);
+        throw error;
+      }
+      return this.view(runId);
+    });
+  }
+
+  private async editHandoverNow(run: WorkflowRun, stepId: string, revision: number, why: string | null, place: CardPlace, plainSha: string | null = null) {
+    if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+    const step = this.step(run, stepId);
+    if (step.state !== "turn_done" && step.state !== "verified") throw new HttpError(409, "step_state", "이 단계의 결과가 아직 없어 인계 문서를 고칠 수 없습니다.");
+    const info = this.handoverInfo(run, step);
+    if (!info) throw new HttpError(404, "handover_missing", "이 단계에는 넘긴 인계 문서가 없습니다.");
+    if (!info.next) throw new HttpError(409, "handover_last", "다음 단계가 없어 넘길 곳이 없습니다.");
+    const work = this.workOf(run);
+    const checked = await checkFile(work.cwd, info.path, [byteBudget(RUN_FILE_BYTES.perCall, "인계 문서")]);
+    if (!checked.ok) throw new HttpError(409, "handover_file", `${checked.path}: ${checked.line}`);
+    const document = this.documentOf(run.workId, work.cwd, info.path, checked.abs);
+    if (!plainSha) {
+      if (!document) throw new HttpError(409, "handover_document", "인계 문서가 아직 문서로 열리지 않았습니다. 「인계 문서 고치기」로 연 뒤 저장해 주세요.");
+      if (!Number.isSafeInteger(revision) || document.revision !== revision) throw new HttpError(409, "card_changed", CARD_CHANGED);
+    } else if (checked.sha256 !== plainSha) throw new HttpError(409, "card_changed", CARD_CHANGED);
+    if (checked.sha256 === info.sha256) throw new HttpError(409, "handover_same", "고친 것이 없습니다. 문서를 고쳐 저장한 뒤 넘겨 주세요.");
+    this.kept.put(checked.abs, checked.sha256);
+    const to = document?.revision ?? (info.revision ?? 0) + 1;
+    const from = info.revision;
+    const at = this.now();
+    const outputs = step.outputs.map((output) => (output.handover && output.path === info.path ? { ...output, sha256: checked.sha256, artifactId: document?.artifactId ?? output.artifactId, revision: to } : output));
+    const next = this.step(run, info.next.stepId);
+    const started = this.startedWith(next);
+    this.store.transaction(() => {
+      this.saveStep(run, { ...step, outputs, handoverEdits: [...(step.handoverEdits ?? []), { path: info.path, artifactId: document?.artifactId ?? null, from, to, sha256: checked.sha256, at, place, why }],
+        hands: this.handEvent(step, "handover_edited", place, why, step.attempt, { from, to }) });
+      if (started) this.saveStep(this.run(run.id), { ...this.step(this.run(run.id), next.id), handoverStale: { fromStepId: step.id, fromSeq: step.seq, path: info.path, from, to, at } });
+    });
+    const evidence: EvidenceRef[] = [{ kind: "file", path: info.path, sha256: checked.sha256 }, ...(document ? [{ kind: "document" as const, artifactId: document.artifactId, revision: to }] : [])];
+    this.journal(run, step, { kind: "handover_edited", role: step.role ?? "팀원", seq: step.seq, path: info.path, from, to, why, nextRole: next.role ?? null, nextStarted: started }, evidence, { kind: "person" }, `handover:${step.id}:${to}:${checked.sha256.slice(0, 16)}`, place);
+  }
+
+  /** B2: the next step had started with the earlier revision — 「고친 판으로 이 단계 다시」 or 「그대로 두기」 (never a silent replay). */
+  handoverChoice(runId: string, stepId: string, input: HandoverChoiceInput, place: CardPlace = "pc"): Promise<RunView> {
+    return this.serial(runId, async () => {
+      const run = this.run(runId);
+      if (ENDED.has(run.state)) throw new HttpError(409, "run_ended", "이 일감은 끝났습니다.");
+      const step = this.step(run, stepId);
+      const stale = step.handoverStale;
+      if (!stale) throw new HttpError(409, "handover_choice", "고를 것이 없습니다(이미 골랐습니다).");
+      const role = step.role ?? "팀원";
+      if (input?.choice === "keep") {
+        this.saveStep(run, { ...step, handoverStale: null, hands: this.handEvent(step, "handover_kept", place, null, step.attempt, { from: stale.from, to: stale.to }) });
+        this.journal(run, step, { kind: "handover_choice", role, seq: step.seq, choice: "keep", path: stale.path, to: stale.to, delivery: null }, [], { kind: "person" }, `handover-choice:${step.id}:${stale.at}`, place);
+        return this.view(runId);
+      }
+      if (input?.choice !== "again") throw new HttpError(400, "handover_choice", "「고친 판으로 이 단계 다시」 또는 「그대로 두기」를 골라 주세요.");
+      if (run.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
+      const sent = await this.redo(run, step, { note: null, why: null, place, kind: "handover_again" });
+      this.journal(run, sent, { kind: "handover_choice", role, seq: step.seq, choice: "again", path: stale.path, to: stale.to, delivery: this.deliveryOf(sent), overLimit: this.lastOverLimit }, [], { kind: "person" }, `handover-choice:${step.id}:${stale.at}`, place);
+      return this.view(runId);
+    });
+  }
+
+  /** What the person's hands may do on each step now (the screens offer only these). */
+  private handsOf(run: WorkflowRun, current: WorkflowStep | null): StepHands[] {
+    const ended = ENDED.has(run.state);
+    return run.steps.map((step) => {
+      const actions: HandAction[] = [];
+      const handover = this.handoverInfo(run, step);
+      if (!ended) {
+        let laterOk = true;
+        try { this.laterSteps(run, step); } catch { laterOk = false; }
+        if (current?.id === step.id && TAKEABLE.has(step.state)) actions.push("take_over");
+        if (step.state === "taken_over") actions.push("hand_in", "give_back");
+        if (AGAINABLE.has(step.state) && step.startedAt !== null && laterOk && !run.paused && !step.rule) actions.push("again");
+        if (step.kind === "work" && step.state !== "skipped" && laterOk && (step.attempts ?? []).some((entry) => entry.outputs.some((output) => output.path && output.sha256))) actions.push("restore");
+        if (handover?.next && (step.state === "turn_done" || step.state === "verified")) actions.push("edit_handover");
+        if (step.handoverStale) actions.push("handover_again", "handover_keep");
+      }
+      return { stepId: step.id, actions, handover, attempts: step.attempts ?? [], stale: step.handoverStale ?? null, by: step.startedAt !== null || step.state === "taken_over" ? step.by ?? "member" : null };
+    });
+  }
+
+  /** E3: the person's reasons beside the results of a run (only where a why was given), with the condition by rule. */
+  reasons(runId: string): HandReason[] {
+    const run = this.run(runId);
+    const out: HandReason[] = [];
+    for (const step of run.steps) for (const event of step.hands ?? []) {
+      if (!event.why) continue;
+      const attempt = (step.attempts ?? []).find((entry) => entry.attempt === event.attempt - 1);
+      const condition = event.kind === "took_over" ? (step.takenOver?.draft.length || attempt?.outputs.length ? `팀원의 초안 ${(attempt?.outputs.length ?? step.takenOver?.draft.length) ?? 0}개에서 시작` : "빈 데서 시작")
+        : event.kind === "handover_edited" ? `인계 문서 ${event.from ?? "?"}판 → ${event.to ?? "?"}판`
+        : event.kind === "again" ? `사람의 말: ${event.note ?? ""}`
+        : event.kind === "restored" ? `시도 ${event.from ?? "?"}의 결과로`
+        : event.kind === "given_back" ? "팀원에게 돌려줌"
+        : event.kind === "set_back" ? "앞 단계를 다시 해서 차례를 다시 기다림" : "";
+      out.push({ runId, stepId: step.id, seq: step.seq, role: step.role ?? "팀원", kind: event.kind, why: event.why, condition, attempt: event.attempt, place: event.place, at: event.at });
+    }
+    return out.sort((a, b) => a.at - b.at);
+  }
+
   // ── journal ─────────────────────────────────────────────────────────────────────────────────
 
-  private journal(run: Pick<WorkflowRun, "id" | "workId">, step: WorkflowStep | null, fact: JournalFact, evidence: EvidenceRef[], actor: RequestActor | null, key: string | null): JournalEntry {
-    const text = journalText(fact);
+  private journal(run: Pick<WorkflowRun, "id" | "workId">, step: WorkflowStep | null, fact: JournalFact, evidence: EvidenceRef[], actor: RequestActor | null, key: string | null, place: CardPlace | null = null): JournalEntry {
+    const base = journalText(fact);
+    // 0.5.8 (rule 16 ③): where the person decided, when the call named it (the cards' one function always does).
+    const text = place && base.decision ? { ...base, decision: `${base.decision}${placeSuffix(place)}` } : base;
     const entry: JournalEntry = { id: randomUUID(), workId: run.workId, runId: run.id, stepId: step?.id ?? null, ...text, actor, evidence, at: this.now() };
     const { entry: kept, added } = this.store.addEntry(entry, key);
     if (added) this.project(run.workId);
@@ -1349,5 +2293,10 @@ export class RunService {
     return { entries: entries.length };
   }
 }
+
+/** 0.5.8 53a: what a member's tool call hears once the person took its step over. */
+/** 0.5.8 54c (review F2): a hand-over edit made while the hand-over had no document revision says so by this value. */
+export const NOT_A_DOCUMENT = "not_a_document" as const;
+export const TAKEN_LINE = "사람이 이 단계를 넘겨받아 직접 하고 있습니다. 이 단계에서 더 하지 말고 이 턴을 마치세요.";
 
 export const FOREIGN_JOURNAL = "노트에 사람이 쓴 「## 업무일지」 절이 있어 그 안에 쓰지 않았습니다. 그 절의 제목을 바꾸면 Workbench가 따로 업무일지를 덧붙입니다.";

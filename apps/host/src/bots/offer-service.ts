@@ -7,11 +7,12 @@ import { HttpError } from "../errors.ts";
 import type { ChannelExtension, ChannelMessage, ChannelReach } from "../channels/core.ts";
 import type { Binding, ButtonRow, ChannelStore } from "../channels/store.ts";
 import type { ChannelAdapter, Inbound } from "../channels/types.ts";
+import type { SaidFirst } from "./attention.ts";
 import type { CaseService } from "./case-service.ts";
 import type { OfferRow } from "./offer-store.ts";
 import {
   NARROW_LABEL, OFFER_LABEL, OFFER_LINES, caseCreatorRequest, caseNoticeText, casePlanStarted, narrowChoices, narrowGrant, narrowText, offerText, outsideLine, plainPlan,
-  replacedLine, snoozedLine, statusLine, type NarrowChoice,
+  readinessFixes, replacedLine, snoozedLine, statusLine, type NarrowChoice,
 } from "./offer-text.ts";
 import { grantLines } from "./plan-markdown.ts";
 import type { ProvisionService } from "./provision-service.ts";
@@ -41,7 +42,7 @@ export const OFFER_SETTING = "offers.messenger";
 const OPEN = new Set<ProjectProposal["state"]>(["draft", "offered", "interviewing"]);
 const MADE = new Set<ProjectProposal["state"]>(["approved", "provisioning", "active"]);
 const LIVE = new Set<OfferMessage["state"]>(["sending", "held", "sent", "unknown"]);
-const KIND = { view: "offer-view", narrow: "offer-narrow", pick: "offer-narrow-pick", make: "offer-make", snooze: "offer-snooze", recheck: "offer-recheck", casePlan: "offer-case-plan", caseSnooze: "offer-case-snooze" } as const;
+const KIND = { view: "offer-view", narrow: "offer-narrow", pick: "offer-narrow-pick", make: "offer-make", snooze: "offer-snooze", recheck: "offer-recheck", casePlan: "offer-case-plan", caseSnooze: "offer-case-snooze", accept: "offer-accept" } as const;
 const KINDS = new Set<string>(Object.values(KIND));
 const BUTTON_TTL = 14 * 86_400_000;
 
@@ -80,6 +81,13 @@ export class OfferService implements ChannelExtension {
   private readonly background = new Set<Promise<unknown>>();
   private unsubscribe: (() => void) | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /**
+   * (0.5.8 52a, rule 14) The attention number (bots/attention.ts), set by talk-wire.ts: a case's notice and a proposal's
+   * first message are said FIRST by the system, so each goes to the messenger only when the number admits it; what is
+   * over it stays on the PC (the case's notice item, the proposal on the screen). 그대로 진행 and presses are the
+   * person's own and are not counted. Absent (0.5.7 tests): everything goes as before.
+   */
+  attention: SaidFirst | null = null;
 
   constructor(deps: OfferDeps) { this.deps = deps; }
 
@@ -241,8 +249,12 @@ export class OfferService implements ChannelExtension {
     const mine = rows.filter((row) => row.hash === hash);
     const proceed = mine.some((row) => row.proceed);
     if (mine.some((row) => LIVE.has(row.state) || row.state === "undeliverable" || row.state === "narrowed")) return;
-    if (!current.revision.roles.length || !current.revision.steps.length) return;
+    // A no-team answer (unit 51d) has no roles or steps and goes too: it is taken with 「이대로 받기」 (STEP 2e).
+    const noTeam = this.deps.service.isNoTeamAnswer(proposalId, hash);
+    if (!noTeam && (!current.revision.roles.length || !current.revision.steps.length)) return;
     if (!proceed && current.revision.openQuestions.some((question) => !question.answer)) return;
+    // (rule 14) Said first by the system: only when the number admits it (the same proposal answers the same).
+    if (!proceed && this.attention && this.bindings().length && !this.attention.admit("offer", this.now(), `offer:${proposalId}`)) return;
     // Snoozed ones whose day came: a new message (the old one is over).
     for (const row of mine) if (row.state === "snoozed") this.offers.update(row.id, { state: "replaced" }, this.now());
     await this.sendRevision(proposalId, hash, proceed);
@@ -256,7 +268,7 @@ export class OfferService implements ChannelExtension {
       if (!OPEN.has(record.state)) throw new HttpError(409, "proposal_closed", OFFER_LINES.closed);
       const current = this.deps.store.current(proposalId);
       if (!current || typeof hash !== "string" || current.revision.hash !== hash) throw new HttpError(409, "proposal_changed", OFFER_LINES.changed);
-      if (!current.revision.roles.length || !current.revision.steps.length) throw new HttpError(409, "proposal_incomplete", "역할과 단계가 정해지지 않아 보낼 수 없습니다.");
+      if (!this.deps.service.isNoTeamAnswer(proposalId, hash) && (!current.revision.roles.length || !current.revision.steps.length)) throw new HttpError(409, "proposal_incomplete", "역할과 단계가 정해지지 않아 보낼 수 없습니다.");
       const rows = this.offers.forProposal(proposalId);
       for (const row of rows) if (LIVE.has(row.state)) await this.retire(row, "replaced", replacedLine("revision"));
       await this.sendRevision(proposalId, hash, true);
@@ -291,12 +303,15 @@ export class OfferService implements ChannelExtension {
     const finders = entry ? [...new Set(entry.discoveries.map((discovery) => this.deps.expert(discovery.expertId)?.name ?? null).filter((name): name is string => Boolean(name)))] : [];
     const target = found.revision.targetWorkId ?? record.workId ?? null;
     const ready = view.readiness.length > 0 && view.readiness.every((item) => item.ok);
+    // 0.5.8 51d / 51c STEP 2e: a no-team answer is taken with 「이대로 받기」, never 「프로젝트 만들기」.
+    const noTeam = this.deps.service.isNoTeamAnswer(row.proposalId, row.hash);
     const text = offerText({ revision: found.revision, number: found.number, case: entry, finders, project: target ? this.deps.works().get(target)?.title ?? null : null,
       expertName: (id) => this.deps.expert(id)?.name ?? null, readiness: view.readiness, scrub: this.deps.scrub });
     const data = { p: row.proposalId, h: row.hash! };
     const buttons = [
       [this.spec(row, OFFER_LABEL.view, KIND.view, "view", data), this.spec(row, OFFER_LABEL.narrow, KIND.narrow, "narrow", data)],
-      [ready ? this.spec(row, OFFER_LABEL.make, KIND.make, "decide", data) : this.spec(row, OFFER_LABEL.recheck, KIND.recheck, "decide", data), this.spec(row, OFFER_LABEL.snooze, KIND.snooze, "decide", data)],
+      // 0.5.8 51c (inventory D4): 프로젝트 만들기 is shown also while not ready; pressed then, it answers what is missing.
+      [noTeam ? this.spec(row, OFFER_LABEL.accept, KIND.accept, "decide", data) : this.spec(row, OFFER_LABEL.make, KIND.make, "decide", data), this.spec(row, OFFER_LABEL.snooze, KIND.snooze, "decide", data)],
     ];
     return { ready, message: { text, buttons, group: { sessionId: `offer:${row.id}` } } };
   }
@@ -382,6 +397,8 @@ export class OfferService implements ChannelExtension {
     const noticeAt = entry.notice.at;
     for (const row of rows) if (LIVE.has(row.state) && row.noticeAt !== noticeAt) await this.retire(row, "replaced", "이 사안의 새 알림을 아래에 보냈습니다.");
     if (!this.setting().messenger || rows.some((row) => row.noticeAt === noticeAt)) return;
+    // (rule 14) A case's notice is said first: over the number it stays the PC's notice only (0.5.7's hourly cap stays under it).
+    if (this.attention && this.bindings().length && !this.attention.admit("case_notice", this.now(), `case:${caseId}:${noticeAt}`)) return;
     for (const binding of this.bindings()) {
       const at = this.now();
       const row = this.offers.add({ id: randomUUID(), kind: "case", proposalId: null, caseId, hash: null, revision: null, bindingId: binding.id, messenger: binding.kind, state: "sending",
@@ -435,6 +452,7 @@ export class OfferService implements ChannelExtension {
         case KIND.narrow: return this.pressNarrow(binding, event, offer, current.revision, current.number, ack);
         case KIND.pick: return this.pressPick(binding, offer, current.revision, data.x, ack, reply);
         case KIND.make: return this.pressMake(binding, offer, proposalId, hash, ack, reply);
+        case KIND.accept: return this.pressAccept(binding, offer, proposalId, hash, ack, reply);
         case KIND.snooze: return this.pressSnooze(binding, offer, proposalId, ack);
         case KIND.recheck: return this.pressRecheck(binding, offer, proposalId, hash, ack, reply);
       }
@@ -493,9 +511,10 @@ export class OfferService implements ChannelExtension {
   private async pressMake(binding: Binding, offer: OfferRow, proposalId: string, hash: string, ack: (note?: string) => Promise<unknown>, reply: (text: string, part?: string) => unknown) {
     const view = await this.deps.service.view(proposalId);
     if (!view.readiness.every((item) => item.ok)) {
+      // 0.5.8 51c (inventory D4): answered with what is missing and how to fix it; the message and its button stay.
+      this.reach?.audit(binding, "refused", { target: proposalId, result: "not_ready" });
       await ack(OFFER_LINES.notReady);
-      await this.retire(offer, "replaced", "준비가 바뀌었습니다. 아래 새 메시지를 확인해 주세요.");
-      await this.sendRevision(proposalId, hash, offer.proceed, binding);
+      await reply(`${OFFER_LINES.notReady} 고칠 것:\n${readinessFixes(view.readiness)}\n고친 뒤 [프로젝트 만들기]를 다시 누르면 됩니다.`);
       return;
     }
     try {
@@ -519,6 +538,31 @@ export class OfferService implements ChannelExtension {
     await this.follow(proposalId);
     // In the background: the press is answered at once; each step's change edits the message (bots.changed → follow).
     this.track(this.deps.provisions.start(proposalId).then(() => this.serial(() => this.follow(proposalId))));
+  }
+
+  /**
+   * 0.5.8 51c STEP 2e — 「이대로 받기」 for a no-team answer (unit 51d `acceptNoTeam`): bound to THIS message's hash like
+   * approving; nothing is provisioned; the line goes into the project note; every message of the proposal says so.
+   */
+  private async pressAccept(binding: Binding, offer: OfferRow, proposalId: string, hash: string, ack: (note?: string) => Promise<unknown>, reply: (text: string, part?: string) => unknown) {
+    let accepted;
+    try { accepted = this.deps.service.acceptNoTeam(proposalId, hash, offer.proceed); } catch (error) {
+      const line = error instanceof Error ? error.message : String(error);
+      this.reach?.audit(binding, "refused", { target: proposalId, result: error instanceof HttpError ? error.code : "failed" });
+      await ack(line.slice(0, 180));
+      await reply(line);
+      return;
+    }
+    this.reach?.audit(binding, "offer.accept", { target: proposalId, result: hash.slice(0, 12) });
+    await ack("받았습니다");
+    const line = `받았습니다(팀 없이) · ${binding.kind === "slack" ? "Slack" : "텔레그램"}에서: ${accepted.line}${accepted.problem ? `\n${accepted.problem}` : ""}`;
+    for (const row of this.offers.forProposal(proposalId)) if (LIVE.has(row.state) || row.state === "snoozed") await this.retire(row, "approved", line, { approvedVia: "messenger" });
+  }
+
+  /** 0.5.8 51c STEP 2c: this module's own message carries the plan in the messenger (no second message from the cards). */
+  ownsPlan(proposalId: string): boolean {
+    if (!this.setting().messenger) return false;
+    return Boolean(this.deps.store.record(proposalId)?.caseId) || this.offers.forProposal(proposalId).length > 0;
   }
 
   /** 보류: the proposal and its case put off for a day; the message says when it comes back. */

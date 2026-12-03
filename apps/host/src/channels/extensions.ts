@@ -20,5 +20,20 @@ export function joinExtensions(first: ChannelExtension, second: ChannelExtension
     reopened: async (binding) => { await first.reopened?.(binding); await second.reopened?.(binding); },
     paired: async (binding) => { await first.paired?.(binding); await second.paired?.(binding); },
     ...(first.vault ? { vault: first.vault.bind(first) } : {}),
+    // 0.5.8 51c (the mobile command module): a module's own places, lines said in them, the Home tab, a conversation's place.
+    ...(first.placeOf || second.placeOf ? { placeOf: (chat) => first.placeOf?.(chat) ?? second.placeOf?.(chat) ?? null } : {}),
+    ...(first.placed || second.placed ? {
+      placed: async (adapter, binding, event, reply) => Boolean((await first.placed?.(adapter, binding, event, reply)) || (await second.placed?.(adapter, binding, event, reply))),
+    } : {}),
+    ...(first.home || second.home ? { home: async (adapter, binding) => { await first.home?.(adapter, binding); await second.home?.(adapter, binding); } } : {}),
+    ...(first.stopIn || second.stopIn ? { stopIn: async (adapter, binding, event) => (await first.stopIn?.(adapter, binding, event)) ?? (await second.stopIn?.(adapter, binding, event)) ?? null } : {}),
+    ...(first.pressedBefore || second.pressedBefore ? { pressedBefore: async (adapter, binding, event, row) => Boolean((await first.pressedBefore?.(adapter, binding, event, row)) || (await second.pressedBefore?.(adapter, binding, event, row))) } : {}),
+    ...(first.placeFor || second.placeFor ? { placeFor: (binding, sessionId) => first.placeFor?.(binding, sessionId) ?? second.placeFor?.(binding, sessionId) ?? null } : {}),
+    ...(first.answerPlace || second.answerPlace ? { answerPlace: (binding, sessionId) => first.answerPlace?.(binding, sessionId) ?? second.answerPlace?.(binding, sessionId) ?? null } : {}),
   };
+}
+
+/** 0.5.8 51c: any number of modules, joined in order (the first keeps what only one can own). */
+export function joinAll(list: ChannelExtension[]): ChannelExtension | null {
+  return list.length ? list.reduce((joined, next) => joinExtensions(joined, next)) : null;
 }

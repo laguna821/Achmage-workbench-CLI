@@ -4,6 +4,9 @@ import { HttpError } from "../errors.ts";
 import { shownArg } from "../spool-folders.ts";
 import { EXPERT_STARTERS, EXPERT_STARTER_LABEL, type ExpertStarter } from "@workbench/contracts";
 import { creatorRequest, creatorShownText, expertCreatorRequest, readTabs, type CreatorExpert, type CreatorProject, type CreatorTab } from "./creator.ts";
+import { NO_TEAM_LINE_PREFIX, isNoTeam, isReentry, type NoTeamAcceptance } from "@workbench/contracts";
+import { earlierAnswers, startReentry, type NoteWriter } from "./reentry.ts";
+import { questionKey, settleQuestions } from "./plan-guard.ts";
 import { checkExpertReadiness, expertPlanMarkdown, starterDraft, starterLine } from "./expert-draft.ts";
 import { DRAFT_LIMITS, readDraft } from "./draft.ts";
 import { provisionId } from "./hash.ts";
@@ -49,6 +52,8 @@ export type BotServiceOptions = {
   creatorHome?: () => Work;
   /** (C4) What the expert creator reads first: the person's projects, the experts and their missions, skills per engine. */
   expertCatalog?: () => Promise<{ projects: CreatorProject[]; experts: CreatorExpert[]; skills: { provider: Provider; names: string[] }[] }>;
+  /** 0.5.8 51d: puts a no-team answer's line into the project note (absent: the acceptance says it could not be written). */
+  writeNoTeam?: NoteWriter;
 };
 
 /** (C4) The longest description a person gives 「전문가 만들기」. */
@@ -103,8 +108,10 @@ export class BotService {
    * conversation, then sends the first request: what to do first and the project's record as material.
    * `activate`: whether the new conversation becomes the project's current one (the caller decides).
    */
-  async startCreator(input: { entrance: ProposalEntrance; workId?: unknown; sessionId?: unknown; tabs?: unknown; provider?: unknown; activate?: unknown; description?: unknown; starter?: unknown }): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
+  async startCreator(input: { entrance: ProposalEntrance; workId?: unknown; sessionId?: unknown; tabs?: unknown; provider?: unknown; activate?: unknown; description?: unknown; starter?: unknown; runId?: unknown; stepId?: unknown; lines?: unknown }): Promise<{ proposal: ProjectProposal; session: Session; sent: boolean; problem: string | null }> {
     if (input.entrance === "expert") return this.startExpertCreator(input);
+    // 0.5.8 51d: the creator called back (amend / reframe / shorten / tools-changed) — reentry.ts.
+    if (isReentry(input.entrance)) return startReentry(this.reentryDeps(), { ...input, entrance: input.entrance });
     const works = this.options.works(), sessions = this.options.sessions();
     let work: Work | undefined, from: Session | undefined;
     if (input.entrance === "team") {
@@ -139,6 +146,8 @@ export class BotService {
         from: from ? { session: from, items: this.options.items(from.id) } : null, scrub: this.options.scrub,
         // (C4) Entrance C may propose a mission more for an existing expert instead of a team.
         experts: from && this.options.expertCatalog ? (await this.options.expertCatalog().catch(() => null))?.experts ?? [] : [],
+        // 0.5.8 51d (rule 10): what the person already answered in this project.
+        earlier: earlierAnswers(this.options.store, work.id, id),
       });
       await this.options.send(session.id, `creator-${id}`, creatorShownText(input.entrance), text);
     } catch (error) {
@@ -216,7 +225,11 @@ export class BotService {
       const more = read.errors.length > shown.length ? [`- 그 밖에 ${read.errors.length - shown.length}개`] : [];
       return fail(`제안을 받지 못했습니다. 고칠 칸:\n${[...shown, ...more].join("\n")}`);
     }
-    const draft = this.keepPersonAnswers(record.id, read.draft);
+    // 0.5.8 51d (rule 10, HC-17; Z4): a question the person already answered is filled with that answer (기록에서 확인),
+    // not asked again; one round of questions for a result used once.
+    const settled = settleQuestions(this.keepPersonAnswers(record.id, read.draft), this.options.store.revisions(record.id), record.workId ? earlierAnswers(this.options.store, record.workId, record.id) : null);
+    if (settled.errors.length) return fail(`제안을 받지 못했습니다. 고칠 칸:\n${settled.errors.slice(0, DRAFT_LIMITS.errorsShown).map((line) => `- ${shownArg(line, 300)}`).join("\n")}`);
+    const draft = settled.draft;
     const work = record.workId ? this.options.works().get(record.workId) : undefined;
     const { roles, items } = await this.readiness(draft, work?.cwd ?? null);
     let result;
@@ -232,6 +245,8 @@ export class BotService {
     const lines = [
       result.appended ? `제안을 받았습니다 · 판 ${result.number}` : `같은 내용이라 판 ${result.number} 그대로입니다`,
       `해시: ${result.revision.hash}`,
+      ...(settled.filled ? [`이미 답한 질문 ${settled.filled}개는 묻지 않고 그 답으로 채웠습니다(기록에서 확인). 다시 묻지 마세요.`] : []),
+      ...(settled.hinted ? [`앞에서 답한 질문과 말이 달라진 질문 ${settled.hinted}개는 열어 두고, 사람에게 전의 답을 함께 보여 줍니다.`] : []),
       ...readinessLines(result.revision.readiness),
       ...questionLines(result.revision),
       "사람은 화면에서 이 계획을 보고 고치거나 승인합니다. 승인은 사람만 합니다.",
@@ -254,16 +269,23 @@ export class BotService {
     return { code: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
   }
 
-  /** A person's answers given at the screen stay when the creator's next draft leaves the same question unanswered. */
+  /**
+   * A person's answers given at the screen stay when the creator's next draft leaves the same question unanswered.
+   * 0.5.8 51d (rule 10; the coordinator's D5, this function edited by unit 51d): "the same question" is the same words
+   * after NFC, space folding, case folding and the closing ?.!… removed (plan-guard.ts `questionKey`, unit 51a's rule),
+   * under any id — a reworded-only question keeps the person's answer. Any of the person's answers in this proposal
+   * counts, not only the newest revision's.
+   */
   private keepPersonAnswers(proposalId: string, draft: ProposalDraft): ProposalDraft {
-    const current = this.options.store.current(proposalId)?.revision;
-    if (!current) return draft;
-    const answered = new Map(current.openQuestions.filter((question) => question.answer && question.answeredBy === "person").map((question) => [question.id, question]));
+    const revisions = this.options.store.revisions(proposalId);
+    if (!revisions.length) return draft;
+    const answered = new Map<string, string>();
+    for (const revision of revisions) for (const question of revision.openQuestions) if (question.answer && question.answeredBy === "person") answered.set(questionKey(question.text), question.answer);
     return {
       ...draft,
       openQuestions: draft.openQuestions.map((question) => {
-        const person = answered.get(question.id);
-        return person && person.text === question.text && (!question.answer || question.answer === person.answer) ? { ...question, answer: person.answer, answeredBy: "person" as const } : question;
+        const answer = answered.get(questionKey(question.text));
+        return answer !== undefined && (!question.answer || question.answer === answer) ? { ...question, answer, answeredBy: "person" as const } : question;
       }),
     };
   }
@@ -335,6 +357,7 @@ export class BotService {
   approve(id: string, hash: unknown, proceed = false): ProposalApproval {
     if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) throw new HttpError(400, "hash", "어느 판을 승인하는지 알 수 없습니다. 계획을 다시 열어 주세요.");
     this.record(id);
+    this.refuseNoTeam(id, hash);
     const pid = provisionId(id, hash);
     const record = this.options.store.approve(id, hash, pid, this.now(), (now, current) => {
       // The same approval again (also once its provisioning started or finished: 0.5.7 B3) answers the same result.
@@ -353,6 +376,62 @@ export class BotService {
     });
     this.changed(id, record.workId ?? null);
     return { proposalId: id, hash: record.approvedHash!, provisionId: record.provisionId!, approvedAt: record.approvedAt!, state: record.state };
+  }
+
+  // ── 0.5.8 51d: a no-team answer (없애기 · 도구 하나) and the re-entries ──────────────────────────────
+
+  /** The revision of `hash` (or the approved / newest one) is a no-team answer: nothing may be provisioned from it. */
+  isNoTeamAnswer(id: string, hash?: string | null): boolean {
+    const record = this.options.store.record(id);
+    if (!record) return false;
+    const want = hash ?? record.approvedHash ?? this.options.store.current(id)?.revision.hash ?? null;
+    const revision = want ? this.options.store.revisions(id).find((entry) => entry.hash === want) : null;
+    return Boolean(revision && revision.kind !== "new_expert" && isNoTeam(revision));
+  }
+
+  /** Approving (= making a team) is refused for a no-team answer; it is taken with `acceptNoTeam`. */
+  refuseNoTeam(id: string, hash?: string | null) {
+    if (this.isNoTeamAnswer(id, hash)) throw new HttpError(409, "no_team", NO_TEAM_REFUSAL);
+  }
+
+  /** Whether a proposal is a re-entry (its approved revision is applied by a later unit, never provisioned here). */
+  reentryOf(id: string) { const record = this.options.store.record(id); return record && isReentry(record.entrance) ? record.entrance : null; }
+
+  /**
+   * 「이대로 받기」 for a no-team answer: bound to the revision's hash exactly like approving (an older hash: 409 with
+   * PROPOSAL_CHANGED; open questions block unless 그대로 진행), kept as approved WITHOUT a provisioning id, and the line
+   * 「이 일은 팀 없이: …」 written into the project note. Twice: the same result, the line once.
+   */
+  acceptNoTeam(id: string, hash: unknown, proceed = false): NoTeamAcceptance {
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) throw new HttpError(400, "hash", "어느 판을 받는지 알 수 없습니다. 계획을 다시 열어 주세요.");
+    this.record(id);
+    const record = this.options.store.approve(id, hash, null, this.now(), (now, current) => {
+      if ((now.state === "approved" || now.state === "provisioning" || now.state === "active") && now.approvedHash === hash) return;
+      if (now.state === "approved" || now.state === "provisioning" || now.state === "active") throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+      if (!OPEN_STATES.has(now.state)) throw new HttpError(409, "proposal_closed", closedLine(now));
+      if (!current) throw new HttpError(409, "proposal_empty", "아직 계획이 없습니다.");
+      if (current !== hash) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+      if (!this.isNoTeamAnswer(id, hash)) throw new HttpError(409, "team_plan", "팀을 꾸리는 계획입니다. 승인으로 진행해 주세요.");
+      const revision = this.options.store.current(id)!.revision;
+      const open = revision.openQuestions.filter((question) => !question.answer);
+      if (open.length && !proceed) throw new HttpError(409, "proposal_questions", `답하지 않은 질문이 ${open.length}개 있습니다. 답하거나 "그대로 진행"을 골라 주세요.`);
+    });
+    const revision = this.options.store.revisions(id).find((entry) => entry.hash === hash)!;
+    const line = `${NO_TEAM_LINE_PREFIX}${(revision.way?.instead ?? "").replace(/\s+/g, " ").trim()}`;
+    const work = record.workId ? this.options.works().get(record.workId) : undefined;
+    let written = false, problem: string | null = null;
+    if (!work) problem = "이 계획의 프로젝트를 찾지 못해 노트에 적지 못했습니다.";
+    else if (!this.options.writeNoTeam) problem = "프로젝트 노트에 적는 기능이 없습니다.";
+    else {
+      try { ({ written, problem } = this.options.writeNoTeam(work, { proposalId: id, hash, line, title: revision.title })); }
+      catch (error) { problem = error instanceof Error ? error.message : String(error); }
+    }
+    this.changed(id, record.workId ?? null);
+    return { proposalId: id, hash, state: record.state, line, written, problem };
+  }
+
+  private reentryDeps() {
+    return { options: this.options, now: () => this.now(), changed: (proposalId: string | null, workId: string | null) => this.changed(proposalId, workId), plan: (proposalId: string, revision: ProposalRevision, number: number) => this.plan(proposalId, revision, number) };
   }
 
   decline(id: string): ProjectProposal {
@@ -377,6 +456,9 @@ export class BotService {
 }
 
 class Closed extends Error {}
+
+/** 0.5.8 51d: approving a no-team answer (it would make a team of nobody). */
+export const NO_TEAM_REFUSAL = "이 계획은 팀 없이 끝나는 답이라 만들 팀이 없습니다. 「이대로 받기」로 프로젝트 노트에 남겨 주세요.";
 
 const STATE_WORD: Record<ProjectProposal["state"], string> = {
   draft: "쓰는 중", offered: "제안함", interviewing: "묻고 쓰는 중", approved: "승인됨", provisioning: "만드는 중", active: "진행 중",

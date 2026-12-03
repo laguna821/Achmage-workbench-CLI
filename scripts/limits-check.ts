@@ -5,7 +5,7 @@
 //   B. a mission that wakes on its watched folder: a file dropped there → ONE wake naming it; the same file written again
 //      (same content) and an editor's lock file → no wake; the next new file → one more wake naming only that file.
 //   C. the Codex stand-in reports its 5-hour usage at 95 %: a project team's review step (Codex member) is not sent and
-//      waits with the budget-style card; the Claude member's step went; 이어서 하기 sends it ONCE (the person's
+//      waits — since 0.5.8 (Z2, D-1) as one plain line in the conversation, no open card; the Claude member's step went; 이어서 하기 sends it ONCE (the person's
 //      decision, in the journal); the next review request is asked again and waits again.
 //   D. the automation API sends the same request four times into one conversation: three go, the fourth is refused.
 // Real parts: the built gateway (apps/host/dist), its routes, schedules, the broker, the folder watcher (real fs.watch).
@@ -136,8 +136,11 @@ try {
   check("C: the Claude member's step went; the Codex review step waits for the usage (budget-style card)", await wait(usageHeld) && (await stepOf(1)).state === "turn_done", (await runView()).run.steps.map((step) => `${step.seq}:${step.state}`).join(" "));
   const held = await stepOf(2);
   check("C: …nothing reached the Codex member", (await users(reviewer)).length === 0);
-  const card = (await items(reviewer)).find((item) => item.kind === "notice" && item.ask === "open");
-  check("C: …one card in its conversation naming the usage and when it frees", Boolean(card && card.kind === "notice" && /요청을 보내지 않았습니다\(사용 한도\): 사용 한도가 거의 찼습니다\(5시간 사용량 9\d%\)\. .*풀립니다\. \(보기: 이어서 하기 \/ 여기까지\)/.test(card.text)), card?.kind === "notice" ? card.text : "");
+  // 0.5.8 Z2 (D-1, unit 51b): a usage wait asks nothing — it goes on by itself at the reset (a passage on 지금). The
+  // conversation says it in ONE plain line, no open card (0.5.7 pinned an open card with 이어서 하기 / 여기까지 here).
+  const notices = (await items(reviewer)).filter((item) => item.kind === "notice");
+  const card = notices.find((item) => /사용 한도로 기다립니다: 사용 한도가 거의 찼습니다\(5시간 사용량 9\d%\)\. .*풀립니다\. 그때 저절로 이어 갑니다\.$/.test(item.kind === "notice" ? item.text : ""));
+  check("C: …one plain line in its conversation naming the usage and when it frees; no open card", Boolean(card) && !notices.some((item) => item.kind === "notice" && item.ask === "open"), notices.map((item) => (item.kind === "notice" ? item.text : "")).join(" | "));
   const waitingList = await api<RunWaitingList>("/api/bots/runs/waiting");
   check("C: 지금 lists it under 사람 with its line", waitingList.person.some((entry) => entry.line.startsWith("사용 한도: ")), JSON.stringify(waitingList.person).slice(0, 200));
   await api(`/api/bots/runs/${runId}/steps/${held.id}/answer`, "POST", { choice: "이어서 하기" });

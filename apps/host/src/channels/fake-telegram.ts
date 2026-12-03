@@ -89,6 +89,16 @@ export class FakeTelegram {
   failDelete = 0;
   /** Other bots this stand-in knows (their getMe only): a token of a different bot. */
   readonly others = new Set<string>();
+  /** 0.5.8 51c: setMySettings answers 400 while set (a Bot API without private-chat topics, or refused). */
+  topicsRefused = false;
+  /** 0.5.8 51c: whether the bot turned topics on in private chats (setMySettings has_topics_enabled), and the topics made. */
+  topicsEnabled = false;
+  readonly topics: { chatId: number; threadId: number; name: string }[] = [];
+  /** 0.5.8 51c: pinned message ids per chat. */
+  readonly pinned = new Map<number, number[]>();
+  private nextThread = 900;
+  /** 0.5.8 51c: messages Telegram no longer lets the bot edit. */
+  readonly editClosed = new Set<number>();
 
   constructor(token = FAKE_TOKEN) {
     this.token = token;
@@ -129,9 +139,21 @@ export class FakeTelegram {
     return { id: userId, is_bot: false, first_name: name, last_name: last, username };
   }
 
-  message(text: string, options: { userId?: number; chatId?: number; chatType?: string; date?: number; extra?: Json } = {}) {
+  message(text: string, options: { userId?: number; chatId?: number; chatType?: string; date?: number; extra?: Json; thread?: number; replyTo?: number; forwarded?: boolean } = {}) {
     const userId = options.userId ?? 555, chatId = options.chatId ?? userId;
-    return this.push({ message: { message_id: this.nextMessage++, from: this.person(userId), chat: { id: chatId, type: options.chatType ?? "private" }, date: options.date ?? Math.floor(Date.now() / 1000), ...(text ? { text } : {}), ...options.extra } });
+    // 0.5.8 51c: inside a private-chat topic (Bot API 9.3), as a reply, as a forwarded message.
+    const place: Json = {
+      ...(options.thread ? { message_thread_id: options.thread, is_topic_message: true } : {}),
+      ...(options.replyTo ? { reply_to_message: { message_id: options.replyTo, chat: { id: chatId, type: "private" }, date: 0 } } : {}),
+      ...(options.forwarded ? { forward_origin: { type: "user", date: 0, sender_user: this.person(777, "남", "김", "kim") } } : {}),
+    };
+    return this.push({ message: { message_id: this.nextMessage++, from: this.person(userId), chat: { id: chatId, type: options.chatType ?? "private" }, date: options.date ?? Math.floor(Date.now() / 1000), ...(text ? { text } : {}), ...place, ...options.extra } });
+  }
+
+  /** 0.5.8 51c: what a message of the bot was sent into (its topic id), by the stand-in's message id. */
+  threadOf(messageId: number): number | null {
+    const call = this.calls.find((entry) => entry.method === "sendMessage" && entry.messageId === messageId);
+    return call && typeof call.params.message_thread_id === "number" ? call.params.message_thread_id : null;
   }
 
   /** The person edits a message they sent (Telegram sends the whole message again, with its id). */
@@ -242,6 +264,9 @@ export class FakeTelegram {
     if (!text.trim()) return "Bad Request: message text is empty";
     if (text.length > 4096) return "Bad Request: message is too long";
     if (params.parse_mode !== undefined && params.entities !== undefined) return "Bad Request: can't use parse_mode together with entities";
+    // 0.5.8 51c: callback_data is 1–64 BYTES (Bot API InlineKeyboardButton).
+    const rows = (params.reply_markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard ?? [];
+    for (const button of rows.flat()) if (button.callback_data !== undefined && (Buffer.byteLength(button.callback_data, "utf8") > 64 || !button.callback_data)) return "Bad Request: BUTTON_DATA_INVALID";
     if (params.entities === undefined) return null;
     if (this.refuseFormatted > 0) {
       this.refuseFormatted -= 1;
@@ -306,7 +331,7 @@ export class FakeTelegram {
           this.calls.pop();
           return void req.socket.destroy();
         }
-        const malformed = this.malformed(params);
+        const malformed = this.malformed(params) ?? (params.message_thread_id !== undefined && !this.topics.some((topic) => topic.chatId === Number(params.chat_id) && topic.threadId === Number(params.message_thread_id)) ? "Bad Request: message thread not found" : null);
         if (malformed) {
           this.calls.pop();
           return this.fail(res, 400, malformed);
@@ -324,6 +349,7 @@ export class FakeTelegram {
         return ok(message);
       }
       case "editMessageText": {
+        if (this.editClosed.has(Number(params.message_id))) return this.fail(res, 400, "Bad Request: message can't be edited");
         if (this.nextSend[0] === "unchanged") {
           this.nextSend.shift();
           return this.fail(res, 400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message");
@@ -354,6 +380,25 @@ export class FakeTelegram {
           return this.fail(res, 400, "Bad Request: message can't be deleted");
         }
         return ok(true);
+      case "setMySettings":
+        if (this.topicsRefused) return this.fail(res, 400, "Bad Request: method is not available");
+        if (typeof params.has_topics_enabled === "boolean") this.topicsEnabled = params.has_topics_enabled;
+        return ok(true);
+      case "createForumTopic": {
+        const chatId = Number(params.chat_id);
+        // In a private chat only when the bot turned topics on (Bot API 9.4 / 10.5).
+        if (chatId > 0 && !this.topicsEnabled) return this.fail(res, 400, "Bad Request: the chat is not a forum");
+        const name = String(params.name ?? "");
+        if (!name || name.length > 128) return this.fail(res, 400, "Bad Request: TOPIC_NAME_INVALID");
+        const threadId = this.nextThread++;
+        this.topics.push({ chatId, threadId, name });
+        return ok({ message_thread_id: threadId, name, icon_color: 7322096 });
+      }
+      case "pinChatMessage": {
+        const chatId = Number(params.chat_id);
+        this.pinned.set(chatId, [...(this.pinned.get(chatId) ?? []), Number(params.message_id)]);
+        return ok(true);
+      }
       case "answerCallbackQuery":
       case "sendChatAction":
       case "leaveChat":

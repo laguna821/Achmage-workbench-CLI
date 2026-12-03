@@ -1,4 +1,5 @@
 import type { DeviceGrant, DevicePermission } from "@workbench/contracts";
+import { matchPhoneRoute, PHONE_WORDS, phonePermission } from "@workbench/contracts";
 import type { SequencedEvent, Snapshot } from "@workbench/contracts";
 import type { SessionManager } from "../sessions.ts";
 import { realpathSync } from "node:fs";
@@ -59,7 +60,11 @@ export function scopedEvent(event: SequencedEvent, manager: SessionManager, gran
     case "folder.removed": return (grant.folderIds ?? []).includes(event.folderId) ? event : null;
     case "attention.changed": case "provider.status": case "tools.status": case "experts.changed": return event;
     // 사안 (0.5.7 D1): a phone hears that a case changed (only its id; proposals, teams and runs stay at the PC).
-    case "bots.changed": return event.caseId ? { ...event, proposalId: null, workId: null, teamId: null, runId: null } : null;
+    // 0.5.8 54c: a change of one of its projects' teams, runs or cards reaches the phone as it is (its screens read again);
+    // one of no project (an expert's case, plan or memory) without its ids; another project's never.
+    case "bots.changed":
+      if (work(event.workId)) return event;
+      return event.caseId || !event.workId ? { ...event, proposalId: null, workId: null, teamId: null, runId: null } : null;
     default: return null;
   }
 }
@@ -75,8 +80,75 @@ export type ScopedRoute = { permission: DevicePermission; workId?: string; newWo
   /** The answer as the device may see it (a list cut to its projects). */
   filter?: (value: unknown, grant: DeviceGrant) => unknown };
 const cut = (value: unknown, size = 80) => typeof value === "string" ? Array.from(value).slice(0, size).join("") : "";
+/**
+ * 0.5.8 54c: whose project a team's run, a proposal or a card is — read by the gateway from its own records (main.ts
+ * wires them; devices/phone-bots.ts). `undefined`: not known (refused); `null`: no project (an expert's card or plan).
+ */
+export type PhoneBots = {
+  runWork(runId: string): string | undefined;
+  proposalWork(proposalId: string): string | null | undefined;
+  cardWork(cardId: string): string | null | undefined;
+};
+/**
+ * Review F3 / F4: whether the device holds EVERY project of this PC now (an approval is an explicit list; there is no
+ * "all projects" grant). Only such a device may see or decide what belongs to no single project (an expert's case or
+ * memory, a plan for a new project or a new expert) or change an expert's role note — what it may decide, it may read.
+ * A project made later makes this false again until the person approves the device anew.
+ */
+export const holdsEvery = (manager: Pick<SessionManager, "view">, grant: DeviceGrant) => [...manager.view.works.keys()].every(id => grant.workIds.includes(id));
+/** A card's project as a paired device may see it: one of its projects; no project only when it holds every project. */
+export const visibleTo = (grant: DeviceGrant, workId: string | null | undefined, every = false) => (workId === null ? every : typeof workId === "string" && grant.workIds.includes(workId));
+type CardsShape = { cards?: { id: string; subject: { workId: string | null } }[]; passages?: { id: string; subject: { workId: string | null } }[]; decided?: { cardId: string }[] };
+/** The ONE cards list cut to what the device may see (HC-26: with every project granted it is the PC's list). */
+export function phoneCards(value: unknown, grant: DeviceGrant, bots: PhoneBots, every = false): unknown {
+  const list = (value ?? {}) as CardsShape;
+  return { ...list,
+    cards: (list.cards ?? []).filter(card => visibleTo(grant, card.subject.workId, every)),
+    passages: (list.passages ?? []).filter(entry => visibleTo(grant, entry.subject.workId, every)),
+    ...(list.decided ? { decided: list.decided.filter(entry => visibleTo(grant, bots.cardWork(entry.cardId), every)) } : {}) };
+}
+/** The lines a device hears when what it asks belongs to no single project and it does not hold every project. */
+export const NOT_EVERY_PROJECT = {
+  role: "이 전문가는 이 휴대폰에 없는 프로젝트에서도 일합니다. 역할 노트는 PC에서 고쳐 주세요.",
+  card: "이 카드는 한 프로젝트에 속하지 않아, 모든 프로젝트를 허용한 휴대폰에서만 정합니다. PC에서 정해 주세요.",
+} as const;
+const notAllowedHere = () => new HttpError(403, "permission_denied", PHONE_WORDS.notAtThisLevel);
+/**
+ * 0.5.8 54c: a route of PHONE_ROUTES (packages/contracts/src/phone.ts) — the ONLY way a device reaches /api/bots,
+ * /api/grants or /api/experts/:id/role beyond what 0.5.7 admitted. The project comes from the gateway's records, the
+ * permission from the route's action and what the person allowed the device; the place is written by the PC's route
+ * from the device channel (`x-workbench-device`, set by DeviceGateway only), never from the body.
+ */
+function phoneRoute(manager: SessionManager, method: string, url: URL, body: Record<string, unknown>, context: { grant: DeviceGrant; bots: PhoneBots }): ScopedRoute | null {
+  const found = matchPhoneRoute(method, url.pathname);
+  if (!found) return null;
+  const { route, params } = found, { grant, bots } = context;
+  const permission = phonePermission(route.action, grant.permissions, typeof body.choiceId === "string" ? body.choiceId : null);
+  if (!permission) throw notAllowedHere();
+  const project = (workId: string | null | undefined, line: string = NOT_EVERY_PROJECT.card): ScopedRoute => {
+    if (workId === undefined) throw missing();
+    // No single project (an expert's card or plan, an expert's role note): only a device holding every project (F3 / F4).
+    if (workId === null) {
+      if (!holdsEvery(manager, grant)) throw new HttpError(403, "work_scope_denied", line);
+      return { permission, grantCheck: live => { if (!holdsEvery(manager, live)) throw new HttpError(403, "work_scope_denied", line); } };
+    }
+    if (!manager.view.works.has(workId)) throw missing();
+    return { permission, workId };
+  };
+  switch (route.scope) {
+    case "card":
+      if (route.method === "GET") return { permission, filter: (value, live) => phoneCards(value, live, bots, holdsEvery(manager, live)) };
+      return project(bots.cardWork(params.cardId!));
+    case "run": return project(bots.runWork(params.runId!) ?? undefined);
+    case "workQuery": return project(url.searchParams.get("workId") || undefined);
+    case "workParam": return project(params.workId);
+    // A plan of no project (a new project or a new expert) is read by a device that may decide its card (F4).
+    case "proposal": return project(bots.proposalWork(params.proposalId!));
+    case "expert": return project(null, NOT_EVERY_PROJECT.role);
+  }
+}
 /** Admit only existing routes whose resource identity is resolved by the host. */
-export function scopedRoute(manager: SessionManager, method: string, path: string, body: Record<string, unknown>, context?: { grant: DeviceGrant; headers: Record<string, string>; media: RemoteMediaAccess; voice?: Pick<import("../voice.ts").VoiceService, "getCapture" | "speechSessionId"> }): ScopedRoute {
+export function scopedRoute(manager: SessionManager, method: string, path: string, body: Record<string, unknown>, context?: { grant: DeviceGrant; headers: Record<string, string>; media: RemoteMediaAccess; voice?: Pick<import("../voice.ts").VoiceService, "getCapture" | "speechSessionId">; bots?: PhoneBots }): ScopedRoute {
   const url = new URL(path, "http://workbench.invalid");
   if (url.origin !== "http://workbench.invalid" || !path.startsWith("/api/") || url.pathname !== path.split("?")[0] || /%2f|%5c|\\/i.test(url.pathname)) throw denied();
   const parts = url.pathname.slice(5).split("/").map(decodeURIComponent);
@@ -85,13 +157,18 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
     const s = typeof id === "string" ? manager.view.sessions.get(id) : null;
     if (!s) throw missing(); return s.workId;
   };
+  // 0.5.8 54c: the phone screen's teams, cards and hands — exactly PHONE_ROUTES, nothing else of these families.
+  if (context?.bots) { const phone = phoneRoute(manager, method, url, body, { grant: context.grant, bots: context.bots }); if (phone) return phone; }
   // The Hangul converter's choices (presets, templates by name): the same for every project.
   if (read && url.pathname === "/api/hangul-convert/choices") return { permission: "read" };
   if (read && ["/api/snapshot", "/api/protocol", "/api/tasks", "/api/host", "/api/attention", "/api/agent-profiles", "/api/tools", "/api/prefs"].includes(url.pathname)) return { permission: "read" };
   if (url.pathname === "/api/prefs" && method === "PUT") return { permission: "read" };
   // 전문가 (0.5.7): a phone reads experts and takes or drops a memory candidate (one tap is the owner's rule); it never
-  // makes, retires or pauses an expert, nor writes its role note or memory lines (bots/expert-http.ts).
+  // makes, retires or pauses an expert, nor writes its memory lines (bots/expert-http.ts). Its role note: 0.5.8 54c,
+  // PUT …/role through PHONE_ROUTES above (level 전부, bound to the revision shown), nothing else here.
   if (parts[0] === "experts") {
+    // 0.5.8 54c (F3): one expert's view says whether this device may change its role note (it holds every project).
+    if (read && parts.length === 2 && parts[1] !== "promote" && context?.bots) return { permission: "read", filter: (value, live) => ({ ...(value as object), deviceEdits: holdsEvery(manager, live) }) };
     if (read && (parts.length === 1 || parts.length === 2) && parts[1] !== "promote") return { permission: "read" };
     if (method === "POST" && parts.length === 6 && parts[2] === "memory" && parts[3] === "candidates" && (parts[5] === "take" || parts[5] === "drop")) return { permission: "send", grantCheck: () => undefined };
     // 상시 임무 (C3): a phone reads missions and their runs, and pauses or resumes one; it never makes, edits, ends,

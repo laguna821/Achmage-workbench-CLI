@@ -1,0 +1,41 @@
+/* 0.5.8 the person's ledger (ledger/): quiet text only — a record, not a score. Existing tokens only (styles/tokens.css);
+   no new colour, no attention / success tone, no bar, no badge. Numbers are plain tabular figures. */
+
+.ledger-run { display: flex; flex-direction: column; gap: var(--space-2xs); padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+
+.ledger-line-box { margin: 0; }
+.ledger-line-box > summary { display: block; cursor: pointer; color: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; list-style: none; }
+.ledger-line-box > summary::-webkit-details-marker { display: none; }
+.ledger-line-box > summary::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); }
+.ledger-line-box[open] > summary::before { content: "▾"; }
+.ledger-line-box > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-well); }
+.ledger-title { margin-right: var(--space-xs); color: var(--text-soft); font-weight: 500; }
+.ledger-live { margin-right: var(--space-xs); color: var(--text-soft); }
+.ledger-live::after { content: " ·"; color: var(--muted); }
+.ledger-line { color: var(--muted); }
+
+.ledger-list { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); column-gap: var(--space-sm); row-gap: 2px; margin: var(--space-xs) 0 0 1em; font: 400 var(--text-sm)/20px var(--font-ui); word-break: keep-all; overflow-wrap: anywhere; }
+.ledger-list dt { grid-column: 1; color: var(--text-soft); font-weight: 500; font-variant-numeric: tabular-nums; }
+.ledger-list dd { grid-column: 2; margin: 0; color: var(--muted); }
+.ledger-list dt + dd { margin-top: 0; }
+.ledger-list .ledger-quiet { color: var(--muted); }
+
+.ledger-outside { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-sm); row-gap: 2px; padding: var(--space-2xs) 0 0 1em; font: 400 var(--text-sm)/20px var(--font-ui); }
+.ledger-outside-question { color: var(--text-soft); }
+.ledger-outside-keys { display: inline-flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.ledger-outside-some { display: inline-flex; flex: 1 1 320px; align-items: center; gap: var(--space-2xs); }
+.ledger-outside-field { flex: 1 1 auto; min-width: 0; resize: none; }
+.ledger-outside-why, .ledger-outside-problem { flex-basis: 100%; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+
+.ledger-page .ledger-lead, .ledger-page .ledger-foot { margin: 0 0 var(--space-xs); color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.ledger-page .ledger-foot { margin: var(--space-xs) 0 0; }
+.ledger-table-wrap { overflow-x: auto; }
+.ledger-table { border-collapse: collapse; min-width: 100%; font: 400 var(--text-sm)/20px var(--font-ui); font-variant-numeric: tabular-nums; }
+.ledger-table th, .ledger-table td { padding: var(--space-2xs) var(--space-xs); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; color: var(--text); }
+.ledger-table th, .ledger-table td { padding-inline: var(--space-2xs); }
+.ledger-table thead th { color: var(--muted); font: 500 var(--text-xs)/16px var(--font-ui); white-space: normal; word-break: keep-all; vertical-align: bottom; }
+.ledger-table tbody th { font-weight: 400; min-width: 9em; }
+.ledger-row-when { display: block; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); }
+.ledger-table td { white-space: nowrap; }
+.ledger-row-key { text-align: left; }
+.ledger-row-open td { white-space: normal; padding-left: var(--space-sm); }

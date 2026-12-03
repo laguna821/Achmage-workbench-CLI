@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   AgentProfile, CreateSessionRequest, CreateWorkRequest, GrantDraft, GrantSubject, ProjectNote, ProjectWrite, ProposalRevision, ProposalRole,
   ProvisionOperation, ProvisionStepName, Provider, Schedule, Session, Team, TeamMember, Work, WorkbenchEvent,
@@ -85,6 +85,8 @@ class NeedsPerson extends Error {}
 
 const LIVE_PROPOSAL = new Set(["approved", "provisioning", "active"]);
 export const TEAM_RELEASED = "팀이 해산되어 이 팀원 대화는 자동 요청이나 다른 대화가 넘기는 일을 받지 않습니다. 직접 쓰는 것은 그대로 됩니다.";
+/** 0.5.8 55a: a member's conversation after an approved amended plan dropped its role (kept, never deleted). */
+export const MEMBER_LEFT = "이 일감에서 빠짐 — 고친 계획에 이 역할이 없어 자동 요청이나 다른 대화가 넘기는 일을 받지 않습니다. 대화는 지우지 않았고, 직접 쓰는 것은 그대로 됩니다.";
 
 /** The role's text as the member's instructions (its own profile, marked as the team's). */
 export function memberInstructions(role: ProposalRole, title: string): string {
@@ -531,7 +533,44 @@ export class ProvisionService {
     const team = this.store.team(session.teamMember.teamId);
     if (!team || team.state === "disbanded") return TEAM_RELEASED;
     const member = team.members.find((entry) => entry.id === session.teamMember!.memberId);
+    // 0.5.8 55a: a member an approved amended plan no longer has (its conversation kept, marked).
+    if (member?.left) return MEMBER_LEFT;
     return !member || member.state === "released" ? TEAM_RELEASED : null;
+  }
+
+  /**
+   * 0.5.8 55a (B3): the conversations of the roles an approved amended plan adds, made as provisioning makes a member's
+   * (a lent expert's settings, the role's profile, else a team profile of its own; access 자동; never shown in place of
+   * the person's). Idempotent over a kill: the member's id is derived from the team, the amendment and the role, and a
+   * conversation already marked for that member is taken. The team row is NOT written here — the amend service writes it
+   * in the same transaction as the run (a member made but not yet in the team takes no automated request).
+   */
+  amendMembers(team: Team, revision: ProposalRevision, key: string): TeamMember[] {
+    const manager = this.options.manager;
+    const work = manager.view.works.get(team.workId);
+    if (!work) throw new HttpError(404, "work_missing", "프로젝트를 찾지 못했습니다.");
+    const active = new Set(team.members.filter((member) => member.state === "active").map((member) => member.name));
+    const made: TeamMember[] = [];
+    for (const role of revision.roles) {
+      if (active.has(role.name)) continue;
+      const memberId = `m-${createHash("sha256").update(`${team.id}\0${key}\0${role.name}`).digest("hex").slice(0, 24)}`;
+      const found = [...manager.view.sessions.values()].find((session) => session.teamMember?.teamId === team.id && session.teamMember.memberId === memberId);
+      let provider: Provider = role.provider, profileId: string | null = null, model: string | null = null, effort: string | null = null;
+      let lent: string | undefined;
+      if (role.expertId) {
+        const settings = this.hooks.expertRunSettings?.(role.expertId, role, work.id) ?? null;
+        if (settings) { provider = settings.provider; profileId = settings.profileId; model = settings.model ?? null; effort = settings.effort ?? null; lent = role.expertId; }
+      }
+      if (found) { made.push({ id: memberId, name: role.name, profileId: found.profileId ?? profileId, expertId: lent ?? null, provider: found.provider, sessionId: found.id, state: "active" }); continue; }
+      if (!profileId && role.profileId) { try { manager.profiles.get(role.profileId, provider); profileId = role.profileId; } catch { /* the role's own text below */ } }
+      const session = this.options.transaction(() => {
+        if (!profileId) profileId = manager.profiles.saveTeamProfile(team.id, `team-${team.id}-${memberId}`, { name: `${role.name} · 팀원`, instructions: memberInstructions(role, work.title) }).id;
+        const created = manager.createSession(work.id, { provider, purpose: role.name.slice(0, 80), profileId, model, effort, access: "auto" }, false);
+        return manager.markTeamMember(created.id, { teamId: team.id, memberId }, lent);
+      });
+      made.push({ id: memberId, name: role.name, profileId, expertId: lent ?? null, provider, sessionId: session.id, state: "active" });
+    }
+    return made;
   }
 }
 

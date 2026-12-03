@@ -14,7 +14,17 @@ import { BotStore } from "./bots/store.ts";
 import { ExpertStore } from "./bots/expert-store.ts";
 import { GrantStore } from "./bots/grant-store.ts";
 import { MissionStore } from "./bots/mission-store.ts";
+import { AttentionStore } from "./bots/attention-store.ts";
+import { TalkStore } from "./bots/talk-store.ts";
+import { AskStore } from "./bots/ask-store.ts";
+import { TableStore } from "./bots/table-store.ts";
 import { LimitStore } from "./bots/limit-store.ts";
+import { CardStore } from "./bots/card-store.ts";
+import { OutwardStore } from "./bots/outward-store.ts";
+import { LedgerStore } from "./bots/ledger-store.ts";
+import { AmendStore } from "./bots/amend-store.ts";
+import { ResultStore } from "./bots/result-store.ts";
+import { SheetStore } from "./bots/sheet-store.ts";
 
 // Local state only: works, folders, sessions, transcript items and request ids.
 // Never place this database in Dropbox (live SQLite must not be synced).
@@ -150,6 +160,22 @@ export class Store {
     this.grants = new GrantStore(this.db);
     this.missions = new MissionStore(this.db);
     this.limits = new LimitStore(this.db);
+    this.cards = new CardStore(this.db);
+    // 0.5.8 53b: members' drafts of what goes outside (new table only).
+    this.outward = new OutwardStore(this.db);
+    // 0.5.8 52a: topics, talks and the attention number (new tables only).
+    this.talk = new TalkStore(this.db);
+    // 0.5.8 54a: 원탁 rooms, turns and their messenger places (new tables only).
+    this.table = new TableStore(this.db);
+    this.attention = new AttentionStore(this.db);
+    // 0.5.8 54b: 이 일에 대해 묻기 and 되살리기 (new tables only).
+    this.ask = new AskStore(this.db);
+    this.ledger = new LedgerStore(this.db);
+    this.results = new ResultStore(this.db);
+    // 0.5.8 55c: the pages made by rule (new tables only).
+    this.sheets = new SheetStore(this.db, { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) });
+    // 0.5.8 55a: amended plans, 「더 짧게」, tools-changed (bots/amend-store.ts; new tables only).
+    this.amend = new AmendStore(this.db);
     this.search = new SearchIndex(this.db);
     if (this.getMeta("search.version") !== SEARCH_VERSION) this.rebuildSearch();
     this.db.exec(`PRAGMA user_version = ${STORE_SCHEMA_VERSION}`);
@@ -171,6 +197,26 @@ export class Store {
   readonly missions: MissionStore;
   /** Kept mission wakes and the files watched folders already woke for (0.5.7 F1 / F3, bots/limit-store.ts). */
   readonly limits: LimitStore;
+  /** The person's decisions on cards (0.5.8 51a, bots/card-store.ts). */
+  readonly cards: CardStore;
+  /** Members' drafts of what goes outside (0.5.8 53b, bots/outward-store.ts). */
+  readonly outward: OutwardStore;
+  /** 이야깃거리 and 커피챗 (0.5.8 52a, bots/talk-store.ts). */
+  readonly talk: TalkStore;
+  /** 이 일에 대해 묻기 and 되살리기 (0.5.8 54b, bots/ask-store.ts). */
+  readonly ask: AskStore;
+  /** 원탁 (0.5.8 54a, bots/table-store.ts). */
+  readonly table: TableStore;
+  /** 먼저 꺼낸 말 (0.5.8 52a, rule 14; bots/attention-store.ts). */
+  readonly attention: AttentionStore;
+  /** The person's ledger: the outside answer of ended runs and the note's state (0.5.8 51e, bots/ledger-store.ts). */
+  readonly ledger: LedgerStore;
+  /** What a person did with a result: revisions opened, 「이 결과로 넘긴다」 (0.5.8 53c, bots/result-store.ts). */
+  readonly results: ResultStore;
+  /** 넘겨주는 글 · 보여 줄 한 장 · 주간 돌아보기 (0.5.8 55c, bots/sheet-store.ts). */
+  readonly sheets: SheetStore;
+  /** 0.5.8 55a: amended plans applied to runs, 「더 짧게」 suggestions, tools-changed baselines (bots/amend-store.ts). */
+  readonly amend: AmendStore;
 
   /** What the project layer adds to a work's search entry (aliases, tags, properties); see search-index.ts. */
   workExtras: ((workId: string) => WorkExtras | null) | null = null;

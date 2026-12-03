@@ -4,8 +4,11 @@ import { DesktopTargetPicker } from "./components/DesktopTargetPicker.tsx";
 import { createShownReporter, SHOWN_CLIENT } from "./engine-shown.ts";
 import { teamApi } from "./team/team-api.ts";
 import { PLAN_MIN, PlanPanel } from "./team/PlanPanel.tsx";
+import { takeCardLink } from "./phone/card-link.ts";
 import { ExpertPage } from "./experts/ExpertPage.tsx";
 import { OffersSwitch } from "./experts/OffersSwitch.tsx";
+import { SaidFirstSetting } from "./talk/SaidFirst.tsx";
+import { WeeklySetting } from "./sheets/Sheets.tsx";
 import { expertsApi } from "./experts/experts-api.ts";
 import { forgetUnread, keepUnread } from "./kept-unread.ts";
 import { MobilePushSettings } from "./components/MobilePushSettings.tsx";
@@ -159,7 +162,7 @@ const DocumentView = lazy(() => import("./components/docs/DocumentView.tsx"));
 const Reader = lazy(() => import("./components/Reader.tsx"));
 const TerminalView = lazy(() => import("./components/TerminalView.tsx"));
 import { AppearanceContext, DEFAULT_APPEARANCE, engineTheme, lookStyle, readAppearance, type AppearanceApi } from "./appearance.ts";
-import { isThemePref, readPalettes, readUiFont, readUsagePlace, resolveTheme, setRootPalette, setRootTheme, setRootUiFont, useSystemTheme, type PaletteSet, type ThemePref } from "./theme.ts";
+import { isThemePref, readFinish, readFinishPaint, readPalettes, readUiFont, readUsagePlace, resolveTheme, setRootFinish, setRootPalette, setRootTheme, setRootUiFont, useSystemTheme, type PaletteSet, type ThemePref } from "./theme.ts";
 
 const PREFS_CACHE_KEY = "workbench.prefsCache";
 /** The shell's two widths (Hallmark U4): the sidebar lies over the work below 60rem, and narrows below 75rem. */
@@ -830,6 +833,11 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   // 글꼴 (설정 › 화면): the app's UI face through the one font token; old records = Pretendard.
   const uiFont = readUiFont(prefs.uiFont);
   useEffect(() => setRootUiFont(uiFont), [uiFont]);
+  // 마감 (unit G): 클래식 or HIG, and 투명 효과 줄이기; old records = 클래식.
+  const finish = readFinish(prefs.finish);
+  const reduceTransparency = prefs.reduceTransparency === true;
+  const finishPaint = readFinishPaint(prefs.finishPaint);
+  useEffect(() => setRootFinish(finish, reduceTransparency, finishPaint), [finish, reduceTransparency, finishPaint]);
   const chatWidth = readChatWidth(prefs.chatWidth);
   useEffect(() => setRootChatWidth(chatWidth), [chatWidth]);
   // 사용 한도 표시 (설정 › 화면): 목록 칸 아래 (old records), 창 아래 줄, 숨기기.
@@ -3291,7 +3299,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           savePrefs({ shortcuts: saved });
         }} />}
         onOnboarding={fromSettings(() => setOnboardingAgain(true))} />;
-      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
+      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs({ finish: next })} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
         windowKeys={windowShell.shell ? { value: windowKeysPref, note: windowKeysNote(windowShell.shell), onChange: (next) => savePrefs({ windowKeys: next }) } : undefined} />;
       case "engines": return <EnginesSection providers={state.providers} connected={state.connected} engineActions={engineActions}
         onRefresh={() => void api.refreshProviders().catch(fail)} browser={state.browser} browserActions={browserActions}
@@ -3302,7 +3310,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       case "devices": return <DevicesSection local={!api.isRemote} panel={devicePanel?.()} onConnections={onConnections ? fromSettings(onConnections) : undefined}
         onPush={fromSettings(() => setPushSettingsOpen(true))} onMessenger={api.isRemote ? undefined : () => showSettingsSection("messenger")} />;
       // 0.5.7 C4/D2: 「전문가의 제안을 메신저로 받기」 under the messengers.
-      case "messenger": return <><PhoneMessenger key={messengerKind ?? "both"} kind={messengerKind ?? undefined} embedded api={api} openExternal={openExternal} copy={copyText} readClipboard={() => navigator.clipboard.readText()} onClose={closeSettings} /><OffersSwitch api={api} /></>;
+      case "messenger": return <><PhoneMessenger key={messengerKind ?? "both"} kind={messengerKind ?? undefined} embedded api={api} openExternal={openExternal} copy={copyText} readClipboard={() => navigator.clipboard.readText()} onClose={closeSettings} /><OffersSwitch api={api} /><SaidFirstSetting api={api} version={String(state.pkm.experts ?? 0)} /><WeeklySetting api={api} version={state.pkm.bots ?? 0} /></>;
       case "vault": return <VaultPanel api={api} />;
       case "documents": return <DocumentsSection tools={state.tools} onInstallIeum={fromSettings(() => setIeumAppOpen(true))} onRefreshTools={() => void api.refreshTools().catch(fail)}
         onOfficeSettings={fromSettings(() => setOfficeSettingsOpen(true))} onDropbox={fromSettings(() => setDropboxOpen(true))}
@@ -3350,6 +3358,18 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     else if (place === "search") setPaletteOpen("palette");
     else showList(place);
   };
+  // 0.5.8 54c 「화면에서 열기」: a messenger card's link (`#card=`) opens 지금, where that card is scrolled to (phone/card-link.ts).
+  const cardLinked = useRef<string | null | undefined>(undefined);
+  if (cardLinked.current === undefined) cardLinked.current = takeCardLink();
+  const railPlace = useRef(onRailPlace);
+  railPlace.current = onRailPlace;
+  useEffect(() => {
+    if (cardLinked.current) railPlace.current("now");
+    // A tab already open on the phone when the link comes in: the address's hash changes, nothing loads again.
+    const linked = () => { if (takeCardLink()) railPlace.current("now"); };
+    window.addEventListener("hashchange", linked);
+    return () => window.removeEventListener("hashchange", linked);
+  }, []);
   const railSettings = (
     <div className="anchor rail-settings">
       <button type="button" className={`rail-key${settingsAt ? " pressed" : ""}`} data-rail="settings" tabIndex={-1} aria-label={updateMarked(appUpdate.status) ? "설정, 새 버전이 나왔습니다" : "설정"} title="설정 (Ctrl+,)" aria-haspopup="dialog" onClick={() => openSettings()}>

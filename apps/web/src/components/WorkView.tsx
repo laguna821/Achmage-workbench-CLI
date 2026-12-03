@@ -41,6 +41,8 @@ import { paneDrag, usePaneActions, useNoteDrop } from "../panedrag.ts";
 import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
 import { MemberCards } from "../team/StepCards.tsx";
+import { TalkHeader } from "../talk/TalkHeader.tsx";
+import { AskHeader } from "../ask/Ask.tsx";
 import { RawNote } from "./note/RawNote.tsx";
 import { useDocumentReferences } from "../document-references.ts";
 import { NoteBanner } from "../conversation/NoteBanner.tsx";
@@ -547,12 +549,22 @@ export function WorkView({
     <ConversationsMenu work={work} sessions={sessions} active={active} onSelect={(session) => actions.selectSession(work, session)}
       onBeside={panes ? (session) => panes.openBeside({ kind: "session", id: session.id }) : undefined} onLook={openMenu} />
   ) : null;
-  const head = (
+  const noteHead = (
     <ConversationHead state={state} work={work} session={active} actions={actions} cwd={cwd} inherited={inherited}
       raw={raw} onRaw={(next) => setRawFor(next && active ? active.id : null)} menuButton={noteMenu.trigger("head")}
       renaming={Boolean(active && titleEdit === active.id)} onRenaming={(on) => setTitleEdit(on && active ? active.id : null)} readOnly={Boolean(readOnly)}
       conversations={conversations} stateWord={headState} />
   );
+  // 0.5.8 52b: a talk (커피챗) of an expert carries a slim header under its title: topic, evidence, 줄거리, 내 말 남기기, 해 보자.
+  const talkHead = active?.expert?.talkId && !readOnly ? (
+    <TalkHeader api={api} state={state} session={active} onOpenSession={(session) => actions.selectSession(state.works[session.workId] ?? work, session)}
+      onOpenPath={(path) => api.openFile(work.id, path).then((artifact) => artifact.id)} onOpenArtifact={(artifactId) => actions.openBeside(artifactId)} />
+  ) : null;
+  // 0.5.8 54b: an ask (이 일에 대해 묻기) carries its header: what it is about, that it reads only, the answers read by rule.
+  const askHead = active?.ask && !readOnly ? (
+    <AskHeader api={api} state={state} session={active} onOpenPath={(path) => api.openFile(work.id, path).then((artifact) => artifact.id)} onOpenArtifact={(artifactId) => actions.openBeside(artifactId)} />
+  ) : null;
+  const head = talkHead || askHead ? <>{noteHead}{talkHead}{askHead}</> : noteHead;
   // While the head is out of view, the pinned band carries its essentials at its right end.
   const band = active ? { title: sessionLabel(active), tail: <>{headState}<WorktreeProp session={active} actions={actions} />{noteMenu.trigger("band")}</> } : undefined;
   // The raw note is fetched again when an item completes, and at the end of the turn.
@@ -637,7 +649,7 @@ export function WorkView({
         <Transcript
           head={head}
           band={band}
-          foot={active.teamMember ? <MemberCards api={api} state={state} session={active} /> : undefined}
+          foot={active.teamMember ? <MemberCards api={api} state={state} session={active} onOpenDocument={actions.openArtifact} /> : undefined}
           sessionId={active.id}
           items={transcript?.items ?? []}
           provider={active.provider}

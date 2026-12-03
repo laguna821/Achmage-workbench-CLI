@@ -8,6 +8,7 @@ import type { EventBus } from "../bus.ts";
 import { findSessionName } from "../find-tool.ts";
 import { readSpoolRequest, SpoolFolders, shownArg, writeSpoolAnswer } from "../spool-folders.ts";
 import { CREATOR_INSTRUCTIONS } from "./creator.ts";
+import { toolLineWords } from "./policy-command.ts";
 import { CASE_USAGE, EXPERT_TOOL_INSTRUCTIONS, NOT_HERE } from "./case-text.ts";
 import { DRAFT_LIMITS } from "./draft.ts";
 import type { ToolAnswer } from "./service.ts";
@@ -157,6 +158,10 @@ const ALL_TOOLS = [
   { kind: "creator", name: "plan_status", description: "이 대화의 제안: 상태, 지금 판, 답을 기다리는 질문, 실행 준비 상태.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { kind: "expert", name: "case_file", description: "찾은 일을 사안으로 올립니다. filing: { matterKey(같은 일이면 같은 열쇠), title, summary, impact: low|medium|high, deadline?: YYYY-MM-DD, sources: [{ kind: file|document|url|message|event, ref }] (첫째가 주 자료) }. Workbench가 자료를 직접 읽고 같은 일을 하나로 묶습니다. 프로젝트로 만들거나 합치는 일은 사람이 합니다.", inputSchema: { type: "object", properties: { filing: { type: "object" } }, required: ["filing"], additionalProperties: false } },
   { kind: "expert", name: "remember", description: "다음에도 쓸모 있을 교훈 한 줄을 기억 후보로 올립니다. 기억에 넣는 것은 사람입니다. sources: 근거(파일 경로, https 주소, document:<id>).", inputSchema: { type: "object", properties: { text: { type: "string" }, sources: { type: "array", items: { type: "string" } } }, required: ["text"], additionalProperties: false } },
+  { kind: "talk", name: "talk_offer", description: "사람과 이야기할 만한 이야깃거리 하나를 올립니다. kind: link(뜻밖의 연결) | counter(반례) | old_note(옛 노트) | now_possible(이제 가능해진 것), title(한 줄), body(두세 문장), evidence(근거 이름 목록, 이름=경로 가능). 초대할지는 사람이 정한 빈도에 따라 Workbench가 정합니다.", inputSchema: { type: "object", properties: { kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, evidence: { type: "array", items: { type: "string" } } }, required: ["kind", "title", "body"], additionalProperties: false } },
+  { kind: "talk", name: "talk_thread", description: "커피챗 대화에서: 줄거리(우리가 어디까지 이야기했나)에 남길 한 줄을 제안합니다. 파일의 「AI가 적은 줄」 아래에 붙고 사람이 고칩니다.", inputSchema: { type: "object", properties: { line: { type: "string" } }, required: ["line"], additionalProperties: false } },
+  { kind: "talk", name: "talk_summary", description: "커피챗 대화에서: 사람이 대화를 남길 때 쓸 AI의 짧은 정리를 올립니다(「AI 작성 · 내가 읽었다는 뜻이 아님」으로 따로 적힘).", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false } },
+  { kind: "table", name: "remember", description: "다음에도 쓸모 있을 교훈 한 줄을 기억 후보로 올립니다. 기억에 넣는 것은 사람입니다. 원탁의 말을 방 밖으로 보내는 도구가 아닙니다.", inputSchema: { type: "object", properties: { text: { type: "string" }, sources: { type: "array", items: { type: "string" } } }, required: ["text"], additionalProperties: false } },
   { kind: "expert", name: "expert_status", description: "이 전문가의 열린 사안과 이번 실행에서 올린 사안.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
 ];
 const KINDS = String(process.env.WORKBENCH_BOT_KINDS ?? "").split(",").filter(Boolean);
@@ -176,6 +181,16 @@ function call(name, input) {
     const sources = Array.isArray(input.sources) ? input.sources.filter((entry) => typeof entry === "string") : [];
     return ask(["remember", "--text", input.text, ...sources.flatMap((entry) => ["--source", entry])], "");
   }
+  // (0.5.8 52a) The talk tools; any other talk_* name (a project, an approval …) reaches the gateway, which refuses it in one line.
+  if (name === "talk_offer" && input && typeof input === "object") {
+    const evidence = Array.isArray(input.evidence) ? input.evidence.filter((entry) => typeof entry === "string") : [];
+    return ask(["talk", "offer", "--kind", String(input.kind ?? ""), "--title", String(input.title ?? ""), "--body", String(input.body ?? ""), ...evidence.flatMap((entry) => ["--evidence", entry])], "");
+  }
+  if (name === "talk_thread" && input && typeof input.line === "string") return ask(["talk", "thread", "--line", input.line], "");
+  if (name === "talk_summary" && input && typeof input.text === "string") return ask(["talk", "summary", "--text", input.text], "");
+  if (typeof name === "string" && /^talk_[a-z_]{1,40}$/.test(name)) return ask(["talk", name.slice(5)], "");
+  // (0.5.8 54a) Any table_* name (call another seat, pass a turn …) reaches the gateway, which refuses it in one line.
+  if (typeof name === "string" && /^table_[a-z_]{1,40}$/.test(name)) return ask(["table", name.slice(6)], "");
   return { code: 1, stdout: "", stderr: "workbench-bot: " + USAGE + "\n" };
 }
 
@@ -205,20 +220,10 @@ else if (!argv.length || argv.includes("--help") || argv.includes("-h")) {
  * --flag value …`, `remember --text … [--source …]`. The gateway lets it run without a card in a conversation that may
  * use the tool (a conversation under a grant is decided by the broker instead).
  */
-export function isPlainBotCommand(line: string): boolean {
-  let text = line.trim();
-  const wrapped = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+'([^']*)'$/.exec(text) ?? /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+"([^"$`\\]*)"$/.exec(text);
-  if (wrapped) text = wrapped[1]!.trim();
-  if (/[\n\r]/.test(text)) return false;
-  const token = /\s*(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"`$;&|<>\\(){}*?!#~]+))(?=\s|$)/y;
-  const words: string[] = [];
-  for (let at = 0; at < text.length;) {
-    token.lastIndex = at;
-    const match = token.exec(text);
-    if (!match) { if (/^\s*$/.test(text.slice(at))) break; return false; }
-    words.push(match[1] ?? match[2] ?? match[3] ?? "");
-    at = token.lastIndex;
-  }
+export function isPlainBotCommand(line: string, platform: NodeJS.Platform = process.platform): boolean {
+  // (0.5.8 51g fix round, finding 3) The same character rule as the grant path (policy-command.ts `toolLineWords`).
+  const words = toolLineWords(line, platform);
+  if (!words) return false;
   if (words[0] !== "workbench-bot") return false;
   const [, command, ...rest] = words;
   const flags = (from: string[]) => from.length % 2 === 0 && from.every((word, index) => index % 2 === 1 || /^--[a-z][a-z-]*$/.test(word)) && from.every((word, index) => index % 2 === 0 || Boolean(word));
@@ -226,6 +231,10 @@ export function isPlainBotCommand(line: string): boolean {
   if (command === "propose") return rest.length === 2 && rest[0] === "--file" && Boolean(rest[1]);
   if (command === "case") return rest[0] === "file" && rest.length > 1 && flags(rest.slice(1));
   if (command === "remember") return rest.length > 1 && flags(rest);
+  // (0.5.8 54a) table … answers one refusing line whatever follows (no shell syntax still required above).
+  if (command === "table") return true;
+  // (0.5.8 52a) talk offer / thread / summary with flags (project and the like are refused by the gateway in one line).
+  if (command === "talk") return ["offer", "thread", "summary", "project"].includes(rest[0] ?? "") && (rest[0] === "project" ? rest.length === 1 : rest.length > 1 && flags(rest.slice(1)));
   return false;
 }
 
@@ -279,14 +288,23 @@ export type ConversationToolSpec = {
 
 /** (0.5.7 D1) Which expert conversations the tool reaches: set by the cases unit (`BotTool.attachExperts`); none before. */
 type ExpertReach = { eligible: ((session: Session) => boolean) | null;
+  /** (0.5.8 52a) The talk commands are attached: an expert's conversation is also of the kind `talk` (its MCP tools are listed). */
+  talk?: boolean;
+  /** (0.5.8 54a) The 원탁 command is attached: a seat's conversation is of the kind `table` ONLY (remember, and a refusal). */
+  table?: boolean;
   /** (0.5.7 C4) A creator conversation's instructions by its entrance (entrance A adds the expert part); absent: the team creator's. */
   creatorText?: ((session: Session) => string) | null };
 
 /** The kinds of a conversation `workbench-bot` reaches: a creator's interview, an expert's conversation (or both). */
 function botKinds(session: Session, experts: ExpertReach): string[] {
+  // 0.5.8 54b: an ask (이 일에 대해 묻기) only reads — no workbench-bot there (no case, memory line, topic or plan from it).
+  if (session.ask) return [];
+  // (0.5.8 54a) A seat of a 원탁: `table` only — no case, no talk, no creator (nothing reaches out of the room).
+  if (session.expert?.tableId) return experts.table && !session.archivedAt && experts.eligible?.(session) ? ["table"] : [];
   const kinds: string[] = [];
   if (session.creator && !session.archivedAt) kinds.push("creator");
   if (session.expert && !session.archivedAt && experts.eligible?.(session)) kinds.push("expert");
+  if (kinds.includes("expert") && experts.talk) kinds.push("talk");
   return kinds;
 }
 
@@ -471,6 +489,18 @@ export class BotTool extends ConversationTool {
   /** (0.5.7 D1) The expert conversations it reaches and their commands (`case`, `remember`, the shared `status`). */
   attachExperts(eligible: (session: Session) => boolean, commands: Record<string, BotCommand>) {
     this.experts.eligible = eligible;
+    this.addCommands(commands);
+  }
+
+  /** (0.5.8 52a) The talk commands (`talk offer | thread | summary`, bots/talk-tool.ts) for the experts' conversations. */
+  attachTalk(commands: Record<string, BotCommand>) {
+    this.experts.talk = true;
+    this.addCommands(commands);
+  }
+
+  /** (0.5.8 54a) The 원탁 command (bots/table-tool.ts: always one refusing line) for the seats' conversations. */
+  attachTable(commands: Record<string, BotCommand>) {
+    this.experts.table = true;
     this.addCommands(commands);
   }
 }

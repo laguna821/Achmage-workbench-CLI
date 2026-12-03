@@ -14,7 +14,11 @@ type Json = Record<string, unknown>;
 export type SlackCall = { method: string; params: Json; token: "bot" | "app" | null; at: number };
 /** How one call answers: `refuse` ok:false with `error`, `limit` 429 with Retry-After, `busy` 500, `cut-before` / `cut-after` drop the connection before / after doing the work. */
 export type SlackFault = { kind: "refuse"; error: string } | { kind: "limit" } | { kind: "busy" } | { kind: "cut-before" } | { kind: "cut-after" };
-export type SlackMessage = { ts: string; channel: string; user?: string; bot_id?: string; text: string; blocks?: Json[]; files?: Json[]; subtype?: string; edited?: boolean };
+export type SlackMessage = { ts: string; channel: string; user?: string; bot_id?: string; text: string; blocks?: Json[]; files?: Json[]; subtype?: string; edited?: boolean; thread_ts?: string; broadcast?: boolean };
+
+/** 0.5.8 51c: the scopes of the manifest Workbench hands out from 0.5.8 (0.5.7's five + the optional four). */
+export const SCOPES_057 = ["chat:write", "im:history", "files:read", "files:write", "users:read"];
+export const SCOPES_058 = [...SCOPES_057, "groups:write", "groups:write.invites", "groups:history", "pins:write"];
 
 /** Made-up tokens in the shapes Slack uses; they were never issued. */
 export const FAKE_BOT_TOKEN = "xoxb-7000000001-7000000002-" + "Fk".repeat(6) + "LoopbackOnly01";
@@ -49,8 +53,19 @@ export class FakeSlack {
   others = 0;
   /** Envelopes not acknowledged when a socket closed are sent again on the next one (Slack's retry). */
   redeliverUnacked = true;
-  /** The scopes auth.test reports in its header. */
-  scopes = ["chat:write", "im:history", "files:read", "files:write", "users:read"];
+  /** The scopes auth.test reports in its header (0.5.7's set by default; SCOPES_058 for a re-installed app). */
+  scopes = [...SCOPES_057];
+  /** 0.5.8 51c: the Home tab as views.publish left it, per user. */
+  readonly homes = new Map<string, Json>();
+  /** 0.5.8 51c: private channels the bot made (conversations.create), with who is in them. */
+  readonly channels: { id: string; name: string; members: string[] }[] = [];
+  /** 0.5.8 51c: pinned message ts per conversation. */
+  readonly pins = new Map<string, string[]>();
+  /** 0.5.8 51c: messages whose edit window the workspace closed (chat.update answers edit_window_closed). */
+  readonly editClosed = new Set<string>();
+  /** 0.5.8 51c: views.publish answers ok:false with this while set. */
+  homeRefusal: string | null = null;
+  private nextChannel = 1;
   /** users.info answers after this long (a slow name lookup). */
   userDelayMs = 0;
   /** bots.info answers this app id (another app's bot token when changed). */
@@ -118,11 +133,13 @@ export class FakeSlack {
 
   /** The person writes in a conversation (a DM with the bot by default). Delivered over the socket when one is open; kept in the history either way. */
   /** `userTeam`: the sender's own organisation as a shared conversation's event carries it (Slack's `user_team`; absent by default). */
-  message(text: string, options: { user?: string; channel?: string; channelType?: string; files?: Json[]; subtype?: string; ts?: string; deliver?: boolean; team?: string; userTeam?: string } = {}): SlackMessage & { envelopeId: string | null } {
+  message(text: string, options: { user?: string; channel?: string; channelType?: string; files?: Json[]; subtype?: string; ts?: string; deliver?: boolean; team?: string; userTeam?: string; thread?: string; shared?: boolean } = {}): SlackMessage & { envelopeId: string | null } {
     const user = options.user ?? "U0HONG", channel = options.channel ?? `D${user.slice(1)}`;
-    const message: SlackMessage = { ts: options.ts ?? this.ts(), channel, user, text, ...(options.files ? { files: options.files } : {}), ...(options.subtype ? { subtype: options.subtype } : {}) };
+    const message: SlackMessage = { ts: options.ts ?? this.ts(), channel, user, text, ...(options.files ? { files: options.files } : {}), ...(options.subtype ? { subtype: options.subtype } : {}), ...(options.thread ? { thread_ts: options.thread } : {}) };
     this.messages.push(message);
-    const event = { type: "message", channel, user, text, ts: message.ts, channel_type: options.channelType ?? (channel.startsWith("D") ? "im" : "channel"), ...(options.files ? { files: options.files } : {}), ...(options.subtype ? { subtype: options.subtype } : {}), ...(options.userTeam ? { user_team: options.userTeam } : {}) };
+    const made = this.channels.find((entry) => entry.id === channel);
+    const event = { type: "message", channel, user, text, ts: message.ts, channel_type: options.channelType ?? (channel.startsWith("D") ? "im" : made ? "group" : "channel"), ...(options.files ? { files: options.files } : {}), ...(options.subtype ? { subtype: options.subtype } : {}), ...(options.userTeam ? { user_team: options.userTeam } : {}),
+      ...(options.thread ? { thread_ts: options.thread } : {}), ...(options.shared ? { attachments: [{ is_share: true, text: "다른 곳의 메시지" }] } : {}) };
     const envelopeId = options.deliver === false ? null : this.send("events_api", { type: "event_callback", team_id: options.team ?? this.teamId, api_app_id: this.appId, event, event_id: `Ev${message.ts.replace(".", "")}`, event_time: Math.floor(Number(message.ts)) });
     return { ...message, envelopeId };
   }
@@ -151,6 +168,14 @@ export class FakeSlack {
       actions: [{ type: "button", action_id: options.actionId ?? "b0_0", block_id: "r0", value, action_ts: this.ts() }],
     });
   }
+
+  /** 0.5.8 51c: the person opens the app's Home tab (app_home_opened, tab "home"). */
+  openHome(user = "U0HONG") {
+    return this.send("events_api", { type: "event_callback", team_id: this.teamId, api_app_id: this.appId, event: { type: "app_home_opened", user, channel: `D${user.slice(1)}`, tab: "home", event_ts: this.ts() }, event_id: `EvH${this.nextEnvelope}`, event_time: Math.floor(Date.now() / 1000) });
+  }
+
+  /** 0.5.8 51c: the bot's messages in a thread (replies to `ts`), oldest first. */
+  thread(channel: string, ts: string) { return this.messages.filter((message) => message.channel === channel && message.thread_ts === ts); }
 
   /** A modal of someone else's (another callback id) is submitted. */
   submitView(values: Json, user = "U0HONG") {
@@ -400,14 +425,19 @@ export class FakeSlack {
       }
       case "chat.postMessage": {
         if (this.postDelayMs) await new Promise((done) => setTimeout(done, this.postDelayMs));
-        const message: SlackMessage = { ts: this.ts(), channel: String(params.channel), bot_id: this.botId, text: String(params.text ?? ""), ...(params.blocks ? { blocks: JSON.parse(String(params.blocks)) as Json[] } : {}) };
+        const message: SlackMessage = { ts: this.ts(), channel: String(params.channel), bot_id: this.botId, text: String(params.text ?? ""), ...(params.blocks ? { blocks: JSON.parse(String(params.blocks)) as Json[] } : {}),
+          ...(params.thread_ts ? { thread_ts: String(params.thread_ts) } : {}), ...(params.reply_broadcast === "true" ? { broadcast: true } : {}) };
         if (!message.channel.startsWith("D") && !message.channel.startsWith("C")) return refuse("channel_not_found");
+        // Text above 4,000 characters is refused here as Slack advises (msg_too_long; Slack itself truncates above 40,000).
+        if (message.text.length > 4000) return refuse("msg_too_long");
+        if (message.thread_ts && !this.messages.some((entry) => entry.ts === message.thread_ts && entry.channel === message.channel)) return refuse("thread_not_found");
         this.messages.push(message);
         return ok({ channel: message.channel, ts: message.ts, message: { text: message.text } });
       }
       case "chat.update": {
         const message = this.messages.find((entry) => entry.ts === params.ts && entry.channel === params.channel);
         if (!message || !message.bot_id) return refuse(message ? "cant_update_message" : "message_not_found");
+        if (this.editClosed.has(message.ts)) return refuse("edit_window_closed");
         message.text = String(params.text ?? "");
         message.blocks = params.blocks ? (JSON.parse(String(params.blocks)) as Json[]) : [];
         message.edited = true;
@@ -434,6 +464,40 @@ export class FakeSlack {
         const id = `V0VIEW${this.nextView++}`;
         this.views.push({ id, user: trigger.user, view, openedAt: Date.now() });
         return ok({ view: { id, ...view } });
+      }
+      case "views.publish": {
+        if (this.homeRefusal) return refuse(this.homeRefusal);
+        const view = JSON.parse(String(params.view ?? "{}")) as Json;
+        if (view.type !== "home" || !Array.isArray(view.blocks) || view.blocks.length > 100) return refuse("invalid_arguments");
+        if (JSON.stringify(view).length > 250_000) return refuse("view_too_large");
+        this.homes.set(String(params.user_id), view);
+        return ok({ view: { id: `VH${String(params.user_id)}`, ...view } });
+      }
+      case "conversations.create": {
+        if (!this.scopes.includes("groups:write")) return refuse("missing_scope");
+        const name = String(params.name ?? "");
+        if (!/^[a-z0-9_-]{1,80}$/.test(name)) return refuse("invalid_name_specials");
+        if (this.channels.some((entry) => entry.name === name)) return refuse("name_taken");
+        const id = `C0PRIV${this.nextChannel++}`;
+        this.channels.push({ id, name, members: [this.botUserId] });
+        return ok({ channel: { id, name, is_private: params.is_private === "true" } });
+      }
+      case "conversations.invite": {
+        if (!this.scopes.includes("groups:write.invites")) return refuse("missing_scope");
+        const made = this.channels.find((entry) => entry.id === params.channel);
+        if (!made) return refuse("channel_not_found");
+        if (!made.members.includes(this.botUserId)) return refuse("not_in_channel");
+        const users = String(params.users ?? "").split(",").filter(Boolean);
+        if (users.every((user) => made.members.includes(user))) return refuse("already_in_channel");
+        for (const user of users) if (!made.members.includes(user)) made.members.push(user);
+        return ok({ channel: { id: made.id } });
+      }
+      case "pins.add": {
+        if (!this.scopes.includes("pins:write")) return refuse("missing_scope");
+        const list = this.pins.get(String(params.channel)) ?? [];
+        if (list.includes(String(params.timestamp))) return refuse("already_pinned");
+        this.pins.set(String(params.channel), [...list, String(params.timestamp)]);
+        return ok({});
       }
       case "chat.postEphemeral":
         this.ephemeral.push({ channel: String(params.channel), user: String(params.user), text: String(params.text) });

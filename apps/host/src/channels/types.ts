@@ -20,6 +20,15 @@ export type Inbound =
        * its own with no text, before those that run.
        */
       skipped?: { count: number; since: number; more?: boolean };
+      /**
+       * 0.5.8 51c: the place inside the chat — Telegram's private-chat topic (`message_thread_id`), Slack's thread
+       * (`thread_ts` of the parent). Absent: the chat's main line.
+       */
+      thread?: string;
+      /** 0.5.8 51c: the message this one answers (Telegram's reply chain; Slack: absent). */
+      replyTo?: string;
+      /** 0.5.8 51c: the message was forwarded from elsewhere (it says nothing of the person's own decision). */
+      forwarded?: boolean;
     }
   | {
       type: "button"; eventId: string; chat: ChatRef; from: Sender; token: string; ackHandle: string; at: number;
@@ -35,6 +44,8 @@ export type Inbound =
    * found the input ended before the person was told), or an app word sent as a reply to a hand-over.
    * `shape`: what a caught line looked like ("code", "link"; absent: caught because it found the end).
    */
+  /** 0.5.8 51c: the person opened the app's Home tab (Slack `app_home_opened`, tab "home"). Carries nothing else. */
+  | { type: "home"; eventId: string; chat: ChatRef; from: Sender; at: number }
   | { type: "secret"; eventId: string; chat: ChatRef; from: Sender; handoffId: string; field: number; messageId: string; outcome: "value" | "sealed" | "cancel" | "refused" | "stray" | "held" | "caught" | "word"; at: number; shape?: "code" | "link" };
 
 /** `token`: a random value from the core's table; it carries no meaning of its own. */
@@ -55,6 +66,17 @@ export type Out = {
   head?: string;
   /** The whole answer is attached as a file: a table too wide for the chat becomes one line saying so (format.ts TABLE_IN_FILE); adapters never see it. */
   tablesInFile?: boolean;
+  /**
+   * 0.5.8 51c: where in the chat — Telegram: the topic (`message_thread_id`); Slack: the thread (`thread_ts`). An adapter
+   * that has no such place sends to the chat's main line.
+   */
+  thread?: string;
+  /** 0.5.8 51c: answer this message (Telegram `reply_parameters`; the reply chain where topics cannot be enabled). */
+  replyTo?: string;
+  /** 0.5.8 51c: Slack only — a thread reply also shown in the conversation (`reply_broadcast`), used once per card. */
+  broadcast?: boolean;
+  /** Security round, finding 6: Slack shows the text as plain_text (no mrkdwn: no bold, strike, quotes, links, mentions). */
+  plain?: boolean;
 };
 /** `continues`: the stretch goes on in the next part of a text cut into several messages. */
 export type Mark = { type: "bold" | "italic" | "strike" | "code" | "pre" | "link" | "quote"; offset: number; length: number; url?: string; language?: string; continues?: boolean };
@@ -155,6 +177,22 @@ export interface ChannelAdapter {
   /** One plain sentence why no form is offered now although the messenger could have one (Slack: other connections of the app), else null. */
   secretFormsWhyNot?(): string | null;
   openSecretForm?(eventId: string, form: SecretForm): Promise<"opened" | "unavailable" | "retry">;
+  /** 0.5.8 51c: pin a message of the chat (Telegram `pinChatMessage`; Slack `pins.add`, an optional scope). */
+  pin?(chat: ChatRef, messageId: string): Promise<boolean>;
+  /** 0.5.8 51c, Telegram: turn on topics in the bot's private chats (`setMySettings`); false when it could not. */
+  enableTopics?(): Promise<boolean>;
+  /** 0.5.8 51c, Telegram: a new topic in a private chat (`createForumTopic`): its thread id, or null when refused. */
+  createTopic?(chat: ChatRef, name: string): Promise<string | null>;
+  /** 0.5.8 51c, Slack: the person's Home tab (`views.publish`, at most 100 blocks); false when refused. */
+  publishHome?(userId: string, blocks: Record<string, unknown>[]): Promise<boolean>;
+  /** 0.5.8 51c, Slack: a private channel made by the bot (`conversations.create`): its id, or null when refused. */
+  createChannel?(name: string): Promise<string | null>;
+  /** 0.5.8 51c, Slack: invite the paired person to a channel the bot made (`conversations.invite`). */
+  invite?(channelId: string, userId: string): Promise<boolean>;
+  /** 0.5.8 51c, Slack: the bot token's scopes as Slack last reported them (`x-oauth-scopes`), or null before it was read. */
+  scopes?(): string[] | null;
+  /** 0.5.8 51c, Slack: read the bot token's scopes again (auth.test); the list, or null when it could not be read. */
+  readScopes?(): Promise<string[] | null>;
   /** Leave a chat that is not a direct one (the channel works in direct chats only). */
   leave?(chat: ChatRef): Promise<void>;
   status(): ChannelStatus;

@@ -1,5 +1,6 @@
 // Lucide SVG source (ISC). See ../vendor/lucide/LICENSE and mapping.json.
 import type { ReactNode } from "react";
+import { runeMarkup, useHigFinish } from "../finish-icons.ts";
 
 const GLYPHS = {
   trash: <><path d="M10 11v6" />
@@ -232,5 +233,8 @@ export type IconName = keyof typeof GLYPHS;
 export const iconName = (name: string | null | undefined): IconName | null => name && Object.hasOwn(GLYPHS, name) ? name as IconName : null;
 
 export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
+  // HIG 마감 (unit G): the slot's Rune glyph where Rune has one (finish-icons.ts); 클래식 draws today's glyph, unchanged.
+  const rune = runeMarkup(name, useHigFinish());
+  if (rune) return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true" focusable="false" data-family="rune" dangerouslySetInnerHTML={{ __html: rune }} />;
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true" focusable="false">{GLYPHS[name]}</svg>;
 }

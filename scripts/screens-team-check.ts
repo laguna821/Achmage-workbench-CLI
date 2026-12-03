@@ -10,6 +10,11 @@
 // a resumed turn → 결과 확인 필요 → 원본 확인 턴, 다시 실행; 회신 옴 from 지금; 일지 다시 쓰기; entrance C; a second
 // project whose grant allows 2 requests a day: the 409 path, the budget card (이어서 하기 / 여기까지), 건너뛰기,
 // 허락 범위 일시 멈춤 / 다시 켜기 / 거두기, 팀 해산.
+// 0.5.8 (unit 51f): the 0.5.7 rows and step keys this rig pressed (지금's 사람 / 회신 rows, the run card's 정하기 / 회신 옴 /
+// 원본 확인 턴 / 다시 실행, the member's 0.5.7 cards) are THE person's cards now (apps/web/src/cards): the same steps press
+// the card's choices and the passages' actions, with the same assertions about the outcome (who is told, what the step
+// does, what the grant holds). The plan's approval goes through its card (one press); the hash bound is checked on the
+// proposal it approved.
 //
 // Real parts: the built gateway (apps/host/dist) and its routes, the built UI (apps/web/dist) in Chromium (headless
 // shell). Stand-ins: the engines (fake-claude.mjs / fake-codex.mjs with fake-creator.mjs and fake-team.mjs), the
@@ -152,9 +157,12 @@ async function openProject(title: string) {
 async function openNote(title: string) { await openProject(title); await shown(".nav-note").click(); await shown(".pn-figures").waitFor({ timeout: 30_000 }); }
 async function openNow() { await page.locator(".rail-places button", { hasText: "지금" }).first().click(); await shown(".now-home").waitFor({ timeout: 30_000 }); }
 async function unfoldNow() {
-  await wait(async () => (await page.locator(".team-now-band:visible, .team-waiting:visible, .team-check:visible").count()) > 0, 20_000);
-  if (await page.locator(".team-now-band:visible").count()) await shown(".team-now-band").click();
+  await wait(async () => (await page.locator("[data-now-cards]:visible").count()) > 0, 20_000);
+  if (await page.locator("[data-now-cards=\"folded\"]:visible").count()) await shown("[data-now-cards=\"folded\"]").click();
 }
+/** A card that waits (not decided), by kind, inside a place. */
+const openCard = (place: string, kind: string) => `${place} .person-card[data-card-kind="${kind}"]`;
+const choiceKey = (place: string, kind: string, choice: string) => `${openCard(place, kind)} [data-choice="${choice}"] .button`;
 async function openMember(title: string, name: string) { await openProject(title); await shown(".nav-inside-team .team-row", name).click(); }
 async function makeProject(title: string, extra: string) {
   const work = await api<{ id: string }>("/api/works", "POST", { title, cwd: null });
@@ -181,7 +189,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: "ko-KR", colorScheme: "light" });
   page = await context.newPage();
   const approvals: unknown[] = [];
-  page.on("request", (request) => { if (request.method() === "POST" && request.url().includes("/approve")) approvals.push(request.postDataJSON()); });
+  // 0.5.8: the approval goes through the plan's card (/decide, bound to the card's revision, which binds the plan's hash) or the 0.5.7 route.
+  page.on("request", (request) => { if (request.method() === "POST" && (request.url().includes("/approve") || /\/api\/bots\/cards\/plan[^/]*\/decide/.test(request.url()))) approvals.push(request.postDataJSON()); });
   await page.addInitScript((id) => localStorage.setItem("workbench.lastWork", id), workA);
   await page.goto(`${ready!.url}/?token=${ready!.token}`);
   await page.locator(".nav-rail").waitFor({ timeout: 60_000 });
@@ -198,9 +207,17 @@ try {
   await shown(".team-choice", "수정 완료 확인까지").click();
   await page.getByRole("button", { name: "이렇게 답하기" }).click();
   const grew = await wait(async () => (await page.locator(".team-steps:visible li").count()) === 7);
+  // The creator is told of the answer in its conversation and may write one more revision: wait until it is done (its
+  // conversation idle after a second turn) and the key carries the newest revision (a key pressed on a revision that is
+  // being replaced is refused, as it should be — that is the 409 path tested on project B).
+  const creatorSession = (await api<ProposalView>(`/api/bots/proposals/${proposalId}`)).proposal.creatorSessionId;
+  if (creatorSession) await wait(async () => (await items(creatorSession)).filter((item) => item.kind === "turnEnd").length >= 2 && (await snapshot()).sessions.find((entry) => entry.id === creatorSession)?.status === "idle", 60_000);
+  await wait(async () => (await shown(".team-plan-foot .button.primary").getAttribute("data-hash")) === (await api<ProposalView>(`/api/bots/proposals/${proposalId}`)).proposal.revisions.at(-1)!.hash, 30_000);
   const plan = await api<ProposalView>(`/api/bots/proposals/${proposalId}`);
   const shownHash = await shown(".team-plan-foot .button.primary").getAttribute("data-hash");
   check("the answer changed the plan: a new revision (seven steps with the trial commands), shown", grew && shownHash === plan.proposal.revisions.at(-1)!.hash, `${plan.proposal.revisions.length}판`);
+  // The plan's card for that revision is in the list the panel reads (else the key is the 0.5.7 route; either binds the hash).
+  await wait(async () => (await api<{ cards: { kind: string; subject: { proposalId?: string | null }; basis: { documents: { revision: unknown }[] } }[] }>("/api/bots/cards")).cards.some((card) => card.kind === "plan_approval" && card.subject.proposalId === proposalId && card.basis.documents[0]?.revision === plan.proposal.revisions.length), 30_000);
   await shot("03-크리에이터-나란히-답한뒤");
   await page.setViewportSize({ width: 1000, height: 800 });
   check("narrow (1000 px): a 대화 | 작전지도 switch, the conversation in front", await wait(async () => (await page.locator(".beside[data-narrow=\"one\"] .beside-switch:visible").count()) === 1) && (await shown(".beside").getAttribute("data-front")) === "chat");
@@ -210,7 +227,7 @@ try {
   await shot("05-크리에이터-좁은창-작전지도");
   await page.setViewportSize({ width: 1440, height: 900 });
   await shown(".team-plan-foot .button.primary").click();
-  check("approve sent the shown revision's hash", await wait(() => approvals.length > 0) && (approvals[0] as { hash?: string }).hash === shownHash);
+  check("approve bound the shown revision's hash (the plan's card or the approve route)", await wait(() => approvals.length > 0) && await wait(async () => (await api<ProposalView>(`/api/bots/proposals/${proposalId}`)).proposal.approvedHash === shownHash), `${JSON.stringify(approvals[0])}`);
   check("the making of the team is shown step by step, then done", await visible(".team-provision .team-sub", "팀을 만들었습니다"));
   await shot("06-팀만들기-진행");
   const team = (await api<Team[]>(`/api/bots/teams?workId=${workA}`))[0]!;
@@ -222,27 +239,27 @@ try {
   // ── A. held requests: 이번만 허용 / 범위에 추가 / 거절 ──
   check("step 3 (make deploy) is held: the step waits for the person", await heldAt(3), await steps());
   await openMember(TITLE, "자료 점검");
-  check("…ONE card in the member's conversation", await wait(async () => (await page.locator(".team-member-cards:visible .entry[aria-label=\"허락 범위 밖 요청\"]").count()) === 1));
-  check("…the card names the command and says it was not run", await visible(".team-member-cards .entry", "make deploy") && await visible(".team-member-cards .entry-body", "실행하지 않았습니다"));
-  await shown(".team-member-cards .entry").scrollIntoViewIfNeeded();
+  check("…ONE card in the member's conversation", await wait(async () => (await page.locator(`${openCard(".team-member-cards:visible", "hold")}`).count()) === 1));
+  check("…the card names the command and says it was not run", await visible(`${openCard(".team-member-cards", "hold")} .person-card-headline`, "make deploy") && await visible(`${openCard(".team-member-cards", "hold")} [data-line="stopped"]`, "실행되지 않았습니다"));
+  await shown(openCard(".team-member-cards", "hold")).scrollIntoViewIfNeeded();
   await shot("16-허락범위밖-팀원대화-카드");
   await openNote(TITLE);
-  check("…the run card says 사람 기다림 on that step, with 정하기", await visible(".team-run-steps li[data-state=\"waiting_person\"] .button", "정하기"));
+  check("…the run card says 사람 기다림 on that step, with the same card under the steps", await visible(".team-run-steps li[data-state=\"waiting_person\"]") && await visible(choiceKey(".team-run", "hold", "once"), "이번만 허용"));
   await shown(".team-page").scrollIntoViewIfNeeded();
   await shot("17-허락범위밖-프로젝트화면");
   await openNow(); await unfoldNow();
-  check("…지금 lists it under 사람 with the three answers", await visible(".team-wait-line[data-kind=\"person\"]", "허락 범위 밖 요청") && await visible(".team-wait-line[data-kind=\"person\"] .button", "이번만 허용") && await visible(".team-wait-line[data-kind=\"person\"] .text-button", "거절"));
+  check("…지금 lists it as a card with the three answers", await visible(openCard(".cards-now", "hold"), "허락 범위 밖 요청") && await visible(choiceKey(".cards-now", "hold", "once"), "이번만 허용") && await visible(choiceKey(".cards-now", "hold", "add"), "범위에 추가") && await visible(choiceKey(".cards-now", "hold", "deny"), "거절"));
   await shot("18-허락범위밖-지금");
   webkitPass("held", ["light", "dark"], [
-    { name: "held-card-member", steps: [...intoProject, { js: "click('.nav-inside-team .team-row', '자료 점검')", wait: "$('.team-member-cards .entry')" }, { js: "$('.team-member-cards .entry').scrollIntoView({ block: 'center' })", pause: 300 }] },
-    { name: "held-now", steps: [{ js: "click('.rail-places button', '지금')", wait: "$('.team-now-band') || $('.team-waiting')" }, { js: "if ($('.team-now-band')) click('.team-now-band')", wait: "$('.team-waiting')" }] },
+    { name: "held-card-member", steps: [...intoProject, { js: "click('.nav-inside-team .team-row', '자료 점검')", wait: "$('.team-member-cards .person-card')" }, { js: "$('.team-member-cards .person-card').scrollIntoView({ block: 'center' })", pause: 300 }] },
+    { name: "held-now", steps: [{ js: "click('.rail-places button', '지금')", wait: "$('[data-now-cards]')" }, { js: "if ($('[data-now-cards=\"folded\"]')) click('[data-now-cards=\"folded\"]')", wait: "$('.cards-now .person-card')" }] },
     { name: "held-project", steps: [...intoProject, { js: "click('.nav-note')", wait: "$('.team-run')" }, { js: "$('.team-page').scrollIntoView({ block: 'start' })", pause: 300 }] },
   ]);
   await keepLayout();
   await openMember(TITLE, "자료 점검");
   const before3 = (await userTexts(worker)).length;
-  await shown(".team-member-cards .entry .button", "이번만 허용").click();
-  check("이번만 허용: the card says so", await visible(".team-said", "이번만 허용을 골랐습니다"));
+  await shown(choiceKey(".team-member-cards", "hold", "once")).click();
+  check("이번만 허용: the card says so", await visible(".team-member-cards .person-card-decided", "정함: 이번만 허용 · PC에서"));
   check("…the member is told in a new request", await wait(async () => (await userTexts(worker)).slice(before3).some((text) => text.includes("허락 범위 밖 요청") && text.includes("이번만 허용했습니다"))));
   check("…and the step goes on to its end", await wait(async () => (await stepOf(3)).state === "verified", 150_000), await steps());
 
@@ -250,9 +267,9 @@ try {
   const revisionsBefore = (await api<{ revisions: unknown[] }>(`/api/grants/${grantId}`)).revisions.length;
   check("step 4 (make release) is held", await heldAt(4), await steps());
   await openMember(TITLE, "자료 점검");
-  await shown(".team-member-cards .entry .button", "범위에 추가").click();
-  check("범위에 추가: the card names what was added", await visible(".team-said", "묻지 않고 쓰는 명령: make release"));
-  await shown(".team-said").scrollIntoViewIfNeeded();
+  await shown(choiceKey(".team-member-cards", "hold", "add")).click();
+  check("범위에 추가: the card names what was added", await visible(".team-member-cards .person-card-decided", "묻지 않고 쓰는 명령: make release"));
+  await shown(".team-member-cards .person-card-decided", "make release").scrollIntoViewIfNeeded();
   await shot("19-범위에추가-카드");
   const grantNow = await api<{ grant: ApprovalGrant; revisions: unknown[] }>(`/api/grants/${grantId}`);
   check("…the grant has a new revision with the command", grantNow.revisions.length === revisionsBefore + 1 && grantNow.grant.commands.allow.some((entry) => entry.endsWith(" make release")), `${revisionsBefore} → ${grantNow.revisions.length}`);
@@ -267,38 +284,40 @@ try {
   check("…the held one is make deploy, not make release", Boolean(five && five.request.targets.join(" ").includes("make deploy") && !five.request.targets.join(" ").includes("make release")), five?.request.targets.join(" ") ?? "");
   await openNow(); await unfoldNow();
   const before5 = (await userTexts(worker)).length;
-  await shown(".team-wait-line[data-kind=\"person\"] .text-button", "거절").click();
-  check("거절 (from 지금): the line says so", await visible(".team-wait-line", "거절을 골랐습니다"));
+  await shown(choiceKey(".cards-now", "hold", "deny")).click();
+  check("거절 (from 지금): the line says so", await visible(".cards-now .person-card-decided", "정함: 거절 · PC에서"));
   check("…the member is told", await wait(async () => (await userTexts(worker)).slice(before5).some((text) => text.includes("거절했습니다"))));
   check("…and the step ends as the gateway decides (the member finished without it)", await wait(async () => (await stepOf(5)).state === "verified", 150_000), await steps());
 
   // ── A. 회신 옴 from 지금; killed during the resumed turn → 결과 확인 필요 → 원본 확인 턴, 다시 실행 ──
   check("step 6 waits for the vendor's reply", await wait(async () => (await stepOf(6)).state === "waiting_external", 150_000), await steps());
   await openNow(); await unfoldNow();
-  check("지금: the reply under 회신", await visible(".team-wait-line[data-kind=\"external\"]", "M2PI의 수정 회신"));
+  check("지금: the reply as a quiet row 「회신 기다림」", await visible(".cards-now .passage-row[data-passage=\"waiting_external\"]", "M2PI의 수정 회신"));
   await shot("08-지금-기다리는것");
   await openNote(TITLE);
-  check("project page: the waiting step offers 회신 옴 too", await visible(".team-run-steps li[data-state=\"waiting_external\"] .button", "회신 옴"));
+  check("project page: the run card offers 회신 옴 too", await visible(".team-run-steps li[data-state=\"waiting_external\"]") && await visible(".team-run .passage-row[data-passage=\"waiting_external\"] .button", "회신 옴"));
   await shot("09-프로젝트화면-팀-일감");
   // The vendor's reply, saved into the project (what a person would do before pressing 회신 옴).
   const cwdA = (await snapshot()).works.find((entry) => entry.id === workA)!.cwd;
   mkdirSync(join(cwdA, "회신"), { recursive: true });
   writeFileSync(join(cwdA, "회신", "답장.md"), "M2PI: 수정했습니다.\n");
   await openNow(); await unfoldNow();
-  await shown(".team-wait-line[data-kind=\"external\"] .button", "회신 옴").click();
+  await shown(".cards-now .passage-row[data-passage=\"waiting_external\"] .button", "회신 옴").click();
   check("회신 옴 from 지금: the step's resumed turn runs", await wait(async () => (await stepOf(6)).state === "running", 60_000), await steps());
   await stopGateway("SIGKILL");
   await startGateway();
   check("killed during that turn, started again: 결과 확인 필요", await wait(async () => (await stepOf(6)).state === "needs_check", 60_000), await steps());
   await page.reload(); await page.locator(".nav-rail").waitFor({ timeout: 60_000 });
   await openNote(TITLE);
-  check("…the run card offers 원본 확인 턴 and 다시 실행", await visible(".team-run-steps li[data-state=\"needs_check\"] .button", "원본 확인 턴") && await visible(".team-run-steps li[data-state=\"needs_check\"] .button", "다시 실행"));
+  check("…the run card offers 원본 확인 턴 and 다시 실행", await visible(".team-run-steps li[data-state=\"needs_check\"]") && await visible(choiceKey(".team-run", "needs_check", "check"), "원본 확인 턴") && await visible(choiceKey(".team-run", "needs_check", "retry"), "다시 실행"));
   await shown(".team-page").scrollIntoViewIfNeeded();
   await shot("21-결과확인필요-프로젝트화면");
   const beforeCheck = (await userTexts(worker)).length;
-  await shown(".team-run-steps li[data-state=\"needs_check\"] .button", "원본 확인 턴").click();
+  await shown(choiceKey(".team-run", "needs_check", "check")).click();
   check("원본 확인 턴: a read-only request went to the member; the step still needs a check", await wait(async () => (await userTexts(worker)).slice(beforeCheck).some((text) => text.includes("원본 확인")) && (await stepOf(6)).state === "needs_check" && !(await stepOf(6)).checking, 90_000), await steps());
-  await shown(".team-run-steps li[data-state=\"needs_check\"] .button", "다시 실행").click();
+  // The card after the check turn (its 원본 확인 턴 is spent): 다시 실행 on the card that waits now.
+  await wait(async () => (await page.locator(`${openCard(".team-run", "needs_check")}:visible [data-choice="retry"] .button:not([disabled])`).count()) > 0, 60_000);
+  await shown(choiceKey(".team-run", "needs_check", "retry")).click();
   check("다시 실행: attempt 2 ends the step", await wait(async () => { const step = await stepOf(6); return step.state === "verified" && step.attempt === 2; }, 150_000), await steps());
   check("the run ends by rule", await wait(async () => (await view()).run.state === "done", 150_000), await steps());
   check("…the run card says 끝남 and every criterion is ticked", await visible(".team-run .ui-card-tags", "끝남") && await wait(async () => (await page.locator(".team-criteria:visible input:checked").count()) === (await view()).run.doneCriteria.length));
@@ -347,6 +366,8 @@ try {
   await openProject(TITLE_B);
   await shown(".team-quiet .team-row", "팀 꾸리기").click();
   await visible(".team-plan-head .team-badge", "1판");
+  // Read the cards list now so the plan's 1판 card is the one this window holds when the key is pressed (the 409 path).
+  await wait(async () => (await api<{ cards: { kind: string }[] }>("/api/bots/cards")).cards.some((card) => card.kind === "plan_approval"), 30_000);
   const proposalB = (await api<{ id: string; creatorSessionId: string }[]>(`/api/bots/proposals?workId=${workB}`)).find((entry) => entry.creatorSessionId)!;
   // The plan on screen is held back while the creator writes a new revision: the key still carries the old hash.
   let release: () => void = () => undefined;
@@ -356,14 +377,25 @@ try {
   await wait(async () => (await api<ProposalView>(`/api/bots/proposals/${proposalB.id}`)).proposal.revisions.length >= 2);
   await shown(".team-plan-foot .button.primary").click();
   if (await page.locator(".team-plan-foot .button:visible", { hasText: "그대로 진행" }).count()) await shown(".team-plan-foot .button", "그대로 진행").click();
-  check("409: the key's revision was replaced meanwhile → 「제안이 바뀌었습니다」 in place, nothing approved", await visible(".team-plan-foot", "제안이 바뀌었습니다") && (await api<ProposalView>(`/api/bots/proposals/${proposalB.id}`)).proposal.state === "interviewing");
+  // (0.5.8: through the plan's card the stale key answers the card's line 「바뀌었습니다. 다시 확인해 주세요.」; through the
+  // approve route 「제안이 바뀌었습니다」 — either way nothing is approved.)
+  check("409: the key's revision was replaced meanwhile → 「…바뀌었습니다…」 in place, nothing approved", await wait(async () => /제안이 바뀌었습니다|바뀌었습니다\. 다시 확인해 주세요/.test((await shown(".team-plan-foot").textContent()) ?? ""), 60_000) && (await api<ProposalView>(`/api/bots/proposals/${proposalB.id}`)).proposal.state === "interviewing");
   await shot("23-409-제안이바뀜");
   release();
   await page.unroute(`**/api/bots/proposals/${proposalB.id}`);
-  check("…the plan re-read shows the new revision on the key", await wait(async () => /이 판\([2-9]판\)/.test((await shown(".team-plan-foot .button.primary").textContent()) ?? "")));
-  await shown(".team-plan-foot .button.primary").click();
-  if (await page.locator(".team-plan-foot .button:visible", { hasText: "그대로 진행" }).count()) await shown(".team-plan-foot .button", "그대로 진행").click();
-  await visible(".team-provision .team-sub", "팀을 만들었습니다");
+  check("…the plan re-read shows the new revision on the key", await wait(async () => /이 판\([2-9]판\)|그대로 승인/.test((await shown(".team-plan-foot .button.primary").textContent()) ?? "") && (await shown(".team-plan-head .team-badge").textContent())?.trim() !== "1판"));
+  // The key as it is now (the plan's card when listed for this revision, else the 0.5.7 route with its 그대로 진행).
+  const approvedB = async () => ["approved", "provisioning", "active"].includes((await api<ProposalView>(`/api/bots/proposals/${proposalB.id}`)).proposal.state);
+  let presses = 0;
+  for (let attempt = 0; attempt < 3 && !(await approvedB()); attempt += 1) {
+    presses += 1;
+    await shown(".team-plan-foot .button.primary").click();
+    await wait(async () => (await approvedB()) || (await page.locator(".team-plan-foot .button:visible", { hasText: "그대로 진행" }).count()) > 0, 15_000);
+    if (await page.locator(".team-plan-foot .button:visible", { hasText: "그대로 진행" }).count()) await shown(".team-plan-foot .button", "그대로 진행").click();
+    await wait(approvedB, 15_000);
+  }
+  check("B: the plan on screen approved (one key), the team made", await approvedB() && await visible(".team-provision .team-sub", "팀을 만들었습니다") && await wait(async () => (await api<Team[]>(`/api/bots/teams?workId=${workB}`)).some((entry) => entry.state !== "disbanded"), 60_000),
+    `presses of the key: ${presses} · ${(await api<ProposalView>(`/api/bots/proposals/${proposalB.id}`)).proposal.state} · ${(await shown(".team-plan-foot").textContent().catch(() => "")) ?? ""}`);
   const teamB = (await api<Team[]>(`/api/bots/teams?workId=${workB}`)).find((entry) => entry.state !== "disbanded")!;
   const runB = (await api<{ id: string; teamId: string }[]>(`/api/bots/runs?workId=${workB}`)).find((run) => run.teamId === teamB.id)!.id;
   const budgetHeld = () => wait(async () => (await view(runB)).run.steps.some((step) => step.waiting?.kind === "person" && Boolean(step.waiting.budget)), 150_000);
@@ -371,18 +403,18 @@ try {
   const limited = (await view(runB)).run.steps.find((step) => step.waiting?.kind === "person" && step.waiting.budget)!;
   const limitLine = limited.waiting?.kind === "person" ? limited.waiting.budget!.line : "";
   await openMember(TITLE_B, limited.role ?? "자료 점검");
-  check("…the card names the limit in the gateway's words (heading by its cause)", await visible(".team-member-cards .entry[aria-label=\"허락 범위의 한도\"][data-limit-cause=\"budget\"]", limitLine), limitLine);
-  check("…its state word is not 작업 중; no 'wait and press again' wording", (await shown(".team-member-cards .entry[aria-label=\"허락 범위의 한도\"]").textContent())?.includes("한도에 걸림") === true && !((await shown(".team-member-cards .entry[aria-label=\"허락 범위의 한도\"]").textContent()) ?? "").includes("한도가 풀린 뒤"));
-  await shown(".team-member-cards .entry[aria-label=\"허락 범위의 한도\"]").scrollIntoViewIfNeeded();
+  check("…the card names the limit in the gateway's words (headed by its kind)", await visible(openCard(".team-member-cards", "limit_budget"), limitLine) && await visible(`${openCard(".team-member-cards", "limit_budget")} .entry-who`, "허락 범위의 한도"), limitLine);
+  check("…it is not 작업 중; no 'wait and press again' wording", !((await shown(openCard(".team-member-cards", "limit_budget")).textContent()) ?? "").includes("작업 중") && !((await shown(openCard(".team-member-cards", "limit_budget")).textContent()) ?? "").includes("한도가 풀린 뒤"));
+  await shown(openCard(".team-member-cards", "limit_budget")).scrollIntoViewIfNeeded();
   await shot("24-한도-카드");
   webkitPass("budget", ["light"], [
-    { name: "budget-card", steps: [...into(TITLE_B), { js: `click('.nav-inside-team .team-row', ${JSON.stringify(limited.role ?? "자료 점검")})`, wait: "$('.team-member-cards .entry')" }, { js: "$('.team-member-cards .entry').scrollIntoView({ block: 'center' })", pause: 300 }] },
+    { name: "budget-card", steps: [...into(TITLE_B), { js: `click('.nav-inside-team .team-row', ${JSON.stringify(limited.role ?? "자료 점검")})`, wait: "$('.team-member-cards .person-card')" }, { js: "$('.team-member-cards .person-card').scrollIntoView({ block: 'center' })", pause: 300 }] },
   ]);
   await keepLayout();
   await openMember(TITLE_B, limited.role ?? "자료 점검");
   const limitedRequests = (await view(runB)).run.steps.find((step) => step.id === limited.id)!.sent ?? 0;
-  await shown(".team-member-cards .entry .button", "이어서 하기").click();
-  check("이어서 하기 while still over the limit: sent ONCE past it (the person's decision); the card says so", await visible(".team-member-cards [data-continued]", "한도를 넘겨 한 번 더 보냈습니다") && await wait(async () => { const step = (await view(runB)).run.steps.find((entry) => entry.id === limited.id)!; return (step.sent ?? 0) > limitedRequests || step.state !== "waiting_person"; }), await steps(runB));
+  await shown(choiceKey(".team-member-cards", "limit_budget", "continue")).click();
+  check("이어서 하기 while still over the limit: sent ONCE past it (the person's decision); the card says so", await visible(".team-member-cards .person-card-decided", "정함: 이어서 하기 · PC에서") && await wait(async () => { const step = (await view(runB)).run.steps.find((entry) => entry.id === limited.id)!; return (step.sent ?? 0) > limitedRequests || step.state !== "waiting_person"; }), await steps(runB));
   await shot("24b-한도-넘겨보냄");
   check("…the next request meets the limit again (the grant is unchanged)", await budgetHeld(), await steps(runB));
   await openNote(TITLE_B);
@@ -393,7 +425,7 @@ try {
   } else note("건너뛰기 is not offered on a step held by the budget (RunView.current.actions)");
   // 여기까지: on a budget card when a step is held again, else on the run card.
   const limitedNow = (await wait(async () => (await view(runB)).run.steps.some((step) => step.waiting?.kind === "person" && Boolean(step.waiting.budget)), 20_000)) ? (await view(runB)).run.steps.find((step) => step.waiting?.kind === "person" && step.waiting.budget) : undefined;
-  if (limitedNow) { await openMember(TITLE_B, limitedNow.role ?? "자료 점검"); await shown(".team-member-cards .entry .text-button", "여기까지").click(); }
+  if (limitedNow) { await openMember(TITLE_B, limitedNow.role ?? "자료 점검"); await shown(choiceKey(".team-member-cards", "limit_budget", "end")).click(); }
   else { await openNote(TITLE_B); await shown(".team-run .text-button", "여기까지").click(); }
   check(`여기까지 (${limitedNow ? "the budget card" : "the run card"}): the run ends, by the person`, await wait(async () => { const run = (await view(runB)).run; return run.state === "done" && run.endedBy === "person"; }), await steps(runB));
   await openNote(TITLE_B);

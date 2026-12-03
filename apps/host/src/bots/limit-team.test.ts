@@ -52,7 +52,9 @@ describe("usage states × request kinds (generated)", () => {
         const first = step(t, second.run.id, 1);
         if (held) {
           expect(first).toMatchObject({ state: "waiting_person", waiting: { budget: { cause: "usage", until: usage.until, why: "first" } } });
-          expect(openCards(t, w2)[0]).toMatchObject({ text: expect.stringContaining("요청을 보내지 않았습니다(사용 한도): 사용 한도가 거의 찼습니다") });
+          // 0.5.8 Z2 (D-1): a usage wait asks nothing — no open card in the conversation, ONE plain line that it goes on by itself.
+          expect(openCards(t, w2)).toHaveLength(0);
+          expect(t.manager.items(w2).items.filter((item) => item.kind === "notice" && item.text.includes("사용 한도로 기다립니다: 사용 한도가 거의 찼습니다") && item.text.endsWith("그때 저절로 이어 갑니다."))).toHaveLength(1);
         } else expect(first.state).toBe("running");
         return;
       }

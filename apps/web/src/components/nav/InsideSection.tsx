@@ -49,9 +49,10 @@ export function InsideSection({ id, label, count, folded, here, lead, onFold, ad
           {folded && lead ? <StateMark state={lead} size={14} /> : null}
         </button>
         {tools}
-        <button type="button" className="icon-button small nav-inside-add" aria-label={addLabel} title={addLabel} aria-haspopup={addMenu ? "menu" : undefined} onClick={(event) => onAdd(event.currentTarget)}>
+        {/* 0.5.8 54c: no label, no key (a place that cannot add here, e.g. 팀 꾸리기 on a paired phone). */}
+        {addLabel ? <button type="button" className="icon-button small nav-inside-add" aria-label={addLabel} title={addLabel} aria-haspopup={addMenu ? "menu" : undefined} onClick={(event) => onAdd(event.currentTarget)}>
           <Icon name="plus" size={14} />
-        </button>
+        </button> : null}
       </div>
       {folded ? null : children ? (
         <div role="group" aria-label={label}>{children}</div>

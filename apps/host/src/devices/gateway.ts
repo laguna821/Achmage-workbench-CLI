@@ -6,7 +6,7 @@ import type { DeviceRegistry } from "../devices.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { EventBus } from "../bus.ts";
 import { HttpError } from "../errors.ts";
-import { checkReferences, newWorkRequest, scopedEvent, scopedRoute, scopedSnapshot } from "./scope.ts";
+import { checkReferences, newWorkRequest, scopedEvent, scopedRoute, scopedSnapshot, type PhoneBots } from "./scope.ts";
 import type { ProtectedSocket as PaseoProtectedSocket } from "./transport.ts";
 import { sendProtectedServerInfo } from "./transport.ts";
 import { RemoteMediaAccess } from "./media.ts";
@@ -43,6 +43,8 @@ export class DeviceGateway {
     servicePreviews?: import("../service-previews.ts").ServicePreviews;
     /** A device signed in; `origin.host` is the name it reached this PC by (the panel's "휴대폰에서 열림"). */
     onAuthenticated?: (origin: { host?: string } | undefined) => void;
+    /** 0.5.8 54c: whose project a run, a proposal or a card is (the phone screen's routes; devices/phone-bots.ts). */
+    bots?: () => PhoneBots | undefined;
   };
   constructor(options: DeviceGateway["options"]) { this.options = options; this.media = new RemoteMediaAccess(options.dataDir, options.manager); }
   close() { for (const socket of this.sockets) socket.close(1000, "remote access disabled"); this.sockets.clear(); this.anonymous.clear(); }
@@ -120,7 +122,8 @@ export class DeviceGateway {
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new HttpError(400, "invalid_json", "JSON 요청을 확인해 주세요.");
           body = parsed;
         }
-        const route = scopedRoute(manager, request.method, request.path, body, { grant, headers: request.headers, media: this.media, voice: this.options.voice });
+        const bots = this.options.bots?.();
+        const route = scopedRoute(manager, request.method, request.path, body, { grant, headers: request.headers, media: this.media, voice: this.options.voice, ...(bots ? { bots } : {}) });
         if (route.newWork) {
           newWorkRequest(manager, grant, body);
           const now = Date.now(), recent = (this.projectsMade.get(grant.deviceId) ?? []).filter(at => now - at < 60_000);

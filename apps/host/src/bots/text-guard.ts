@@ -18,3 +18,44 @@ export const breakFrames = (text: string) => text.replace(/[<＜﹤](?:\s*[<＜�
 
 /** A text shown or handed on inside a frame: invisible characters removed, line breakers made spaces, markers broken; one line. */
 export const shownLine = (text: string) => breakFrames(text.replace(INVISIBLE, "").replace(LINE_BREAKERS, " ")).replace(/\s+/g, " ").trim();
+
+// ── 0.5.8 54a (security review F2 · N1 · F5): text that TRAVELS (to another engine, to a messenger, into a kept note) ──
+// One order for every such path: hidden characters first, THEN the secret scan — so a secret split by a zero-width (or
+// tag, or filler) character is joined before the scan sees it and never leaves whole.
+//  - HIDDEN: every format character (\p{Cf}: zero-width, direction marks and overrides, isolates, soft hyphen, BOM, the
+//    Unicode TAG characters U+E0000–E007F …), the variation selectors (U+FE00–FE0F, U+E0100–E01EF), the combining
+//    grapheme joiner U+034F, the Hangul fillers U+115F / U+1160 / U+3164 / U+FFA0, U+180E — and the INVISIBLE list.
+
+export const HIDDEN = /[\p{Cf}­͏؜ᅟᅠ᠎​-‏‪-‮⁠-⁩ㅤ︀-️﻿ﾠ\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+/** Hidden characters taken out. */
+export const withoutHidden = (text: string) => text.replace(HIDDEN, "");
+/** Hidden characters written out (⟦U+XXXX⟧) — what is shown is what was written. */
+export const hiddenShown = (text: string) => text.replace(HIDDEN, (char) => `⟦U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
+
+/**
+ * The secret scan over the text as it would read once hidden characters are gone: when that finds something, the
+ * scanned joined text is what travels (its hidden characters are gone with it); otherwise the text scanned as written
+ * (hidden characters kept, for a path that shows them).
+ */
+export function scanned(text: string, scrub: (text: string) => string): string {
+  const joined = withoutHidden(text);
+  const cleanJoined = scrub(joined);
+  return cleanJoined !== joined ? cleanJoined : scrub(text);
+}
+/** To an engine: hidden characters out, then the scan (so nothing split survives). */
+export const forEngine = (text: string, scrub: (text: string) => string) => scrub(withoutHidden(text));
+/** To a person (a messenger, a note): the scan on the joined text, then hidden characters written out. */
+export const forPerson = (text: string, scrub: (text: string) => string) => hiddenShown(scanned(text, scrub));
+
+/**
+ * An AI's words in a note of the person's vault, inert (F5; the owner's rule: AI text adds no tags or links to the
+ * human vault). Rule, per line: secrets scanned on the joined text, hidden characters written out, then `\` `#` `[` `]`
+ * `!` `` ` `` escaped with a backslash, `<` `>` `&` written as entities, and the line quoted with "> " — so nothing can become a tag, a [[link]], an ![[embed]] / remote image, HTML, a heading, a list or a
+ * front-matter line. Readable: the words and their order stay; only those marks get a backslash.
+ */
+export function inertQuote(text: string, scrub: (text: string) => string = (value) => value): string {
+  return forPerson(text.replace(/\r\n?/g, "\n"), scrub).split("\n").map((line) => {
+    const safe = line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\\#[\]!`]/g, (mark) => `\\${mark}`);
+    return safe.trim() ? `> ${safe}` : ">";
+  }).join("\n");
+}

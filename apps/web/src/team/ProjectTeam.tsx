@@ -13,7 +13,20 @@ import { errorLine, teamApi } from "./team-api.ts";
 import { botsVersion, useWorkTeam, type WorkTeam } from "./use-team.ts";
 import { CONTINUED, evidenceLabel, grantLines, outsideWarning, stepLine, untilWords, wasContinued, when } from "./team-words.ts";
 import { LentExpert } from "../experts/LentExpert.tsx";
+import { RunCards } from "./StepCards.tsx";
+import { RunHands } from "./StepHands.tsx";
+import { cardsApi } from "../cards/cards-api.ts";
+import { PAUSED_REASON } from "../cards/card-words.ts";
+import { forgetCardReads, useOpenWhenKnown } from "../cards/use-cards.ts";
 import { AuditSheet } from "../experts/AuditSheet.tsx";
+import { RunLedger } from "../ledger/Ledger.tsx";
+import { RunSheetKeys } from "../sheets/Sheets.tsx";
+import { CriterionOpen, RunResultsBlock } from "../results/Results.tsx";
+import { AskBlock } from "../ask/Ask.tsx";
+import { PC_COMMAND, usePhoneCommand, type PhoneCommand } from "../phone/phone-command.ts";
+import { PHONE_TEAM_OLD } from "./TeamSection.tsx";
+import { PhoneAmend } from "../amend/PhoneAmend.tsx";
+import { ToolsSheetOnOpen } from "../amend/ToolsSheet.tsx";
 import "./team.css";
 
 // The project page (a management surface: rich but tidy, bento grammar): the 프로젝트 팀 tile (members, the step
@@ -35,10 +48,14 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
   const [line, setLine] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"disband" | "revoke" | null>(null);
   const [record, setRecord] = useState(false);
+  const openCreator = useOpenWhenKnown(state, (session) => onOpenSession(session));
+  // 0.5.8 54c: a paired phone sees the same page; what stays at the PC (팀 해산, the grant's 일시 멈춤 / 거두기, 남은 계획
+  // 고치기, 건너뛰기, the criteria's tick, 여기까지 — the run_end card decides that) is not offered there.
+  const command = usePhoneCommand(api);
   if (status === "off" || status === "loading" || !data) {
     return status === "error" ? <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty" role="status">{error} <button type="button" className="link small" onClick={reload}>다시 읽기</button></p></section> : null;
   }
-  if (status === "pc") return <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">프로젝트 팀은 PC에서 봅니다.</p></section>;
+  if (status === "pc") return <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">{PHONE_TEAM_OLD}</p></section>;
   const { team, run } = data;
   if (!team) return data.disbanded ? <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">{`팀을 ${when(data.disbanded.disbandedAt ?? data.disbanded.updatedAt)}에 해산했습니다. 팀원 대화와 노트, 업무일지는 그대로 있습니다.`}</p></section> : null;
   const open = (sessionId: string | null | undefined, itemId?: string) => { const session = sessionId ? state.sessions[sessionId] : undefined; if (session) onOpenSession(session, itemId ?? null); };
@@ -74,13 +91,13 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
           </span>
           <span className="ui-card-foot">
             <span className="ui-card-foot-start">{proposal?.revisions ? `작전지도 ${proposal.revisions}판` : "작전지도"}</span>
-            <span><button type="button" className="text-button small" onClick={() => setConfirm("disband")}>팀 해산</button></span>
+            <span>{command.phone ? null : <button type="button" className="text-button small" onClick={() => setConfirm("disband")}>팀 해산</button>}</span>
           </span>
         </article>
-        {run ? <BentoCell span={2}><RunCard api={api} state={state} view={run} onOpen={open} onOpenDocument={onOpenDocument} onActed={reload} onLine={setLine} /></BentoCell> : (
+        {run ? <BentoCell span={2}><RunCard api={api} state={state} view={run} phone={command} onOpen={open} onOpenCreator={openCreator} onOpenDocument={onOpenDocument} onActed={reload} onLine={setLine} /></BentoCell> : (
           <BentoCell span={2}><article className="ui-card"><span className="ui-card-title">일감이 아직 없습니다</span><span className="ui-card-text">팀을 만들면서 첫 단계를 보내지 못했습니다. 작전지도 대화에서 확인해 주세요.</span></article></BentoCell>
         )}
-        {data.grant ? <BentoCell span={3}><GrantCard data={data} onPause={() => act(calls.grantAction(data.grant!.id, data.grant!.state === "paused" ? "resume" : "pause"))} onRevoke={() => setConfirm("revoke")} onRecord={() => setRecord(true)} /></BentoCell> : null}
+        {data.grant ? <BentoCell span={3}><GrantCard data={data} phone={command.phone} onPause={() => act(calls.grantAction(data.grant!.id, data.grant!.state === "paused" ? "resume" : "pause"))} onRevoke={() => setConfirm("revoke")} onRecord={() => setRecord(true)} /></BentoCell> : null}
       </Bento>
       {line ? <p className="team-line" role="alert">{line}</p> : null}
       {confirm === "disband" ? (
@@ -92,12 +109,14 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
           lines={["거두면 팀원은 이 범위로 묻지 않고 하던 일을 더는 하지 못합니다. 다시 켤 수 없습니다.", "팀원 대화와 일감, 업무일지는 그대로 남습니다."]}
           onConfirm={() => calls.grantAction(data.grant!.id, "revoke").then(() => reload())} onClose={() => setConfirm(null)} />
       ) : null}
+      {/* 0.5.8 55a (Z6): the first open after a tool change shows the sheet once (the gateway remembers). */}
+      <ToolsSheetOnOpen api={api} workId={workId} />
       {record && data.grant ? <AuditSheet api={api} state={state} title="프로젝트 팀의 허락 범위" grantIds={[data.grant.id]} onClose={() => setRecord(false)} /> : null}
     </section>
   );
 }
 
-function GrantCard({ data, onPause, onRevoke, onRecord }: { data: WorkTeam; onPause: () => void; onRevoke: () => void; onRecord: () => void }) {
+function GrantCard({ data, phone = false, onPause, onRevoke, onRecord }: { data: WorkTeam; phone?: boolean; onPause: () => void; onRevoke: () => void; onRecord: () => void }) {
   const grant = data.grant!;
   const mark = grantRowState(grant.state);
   const ended = grant.state === "revoked" || grant.state === "expired" || grant.state === "exhausted";
@@ -108,7 +127,7 @@ function GrantCard({ data, onPause, onRevoke, onRecord }: { data: WorkTeam; onPa
         {outsideWarning(grant) ? <p className="team-line" role="note" data-grant-warning="">{outsideWarning(grant)}</p> : null}
         <span className="ui-card-foot">
           <span className="ui-card-foot-start">{when(grant.updatedAt)}에 바뀜 · <button type="button" className="link small" data-grant-record="" onClick={onRecord}>기록 보기</button></span>
-          {ended ? <span /> : (
+          {ended || phone ? <span /> : (
             <span className="team-keys">
               <button type="button" className="button small" onClick={onPause}>{grant.state === "paused" ? "다시 켜기" : "일시 멈춤"}</button>
               <button type="button" className="text-button small" onClick={onRevoke}>거두기</button>
@@ -120,9 +139,11 @@ function GrantCard({ data, onPause, onRevoke, onRecord }: { data: WorkTeam; onPa
 }
 
 const can = (actions: RunAction[], action: RunAction) => actions.includes(action);
+/** What 「남은 계획 고치기」 does (the key's title). */
+export const AMEND_TITLE = "크리에이터를 다시 불러 남은 단계를 고친 새 판을 씁니다. 승인하면 이 일감의 남은 단계가 바뀝니다. 끝난 단계는 그대로이고, 이 일감은 그동안에도 계속 갑니다.";
 
-function RunCard({ api, state, view, onOpen, onOpenDocument, onActed, onLine }: {
-  api: Api; state: State; view: RunView; onOpen: (sessionId: string | null | undefined, itemId?: string) => void; onOpenDocument: (artifactId: string) => void; onActed: () => void; onLine: (line: string | null) => void;
+function RunCard({ api, state, view, phone = PC_COMMAND, onOpen, onOpenCreator, onOpenDocument, onActed, onLine }: {
+  api: Api; state: State; view: RunView; phone?: PhoneCommand; onOpen: (sessionId: string | null | undefined, itemId?: string) => void; onOpenCreator: (session: Session) => void; onOpenDocument: (artifactId: string) => void; onActed: () => void; onLine: (line: string | null) => void;
 }) {
   const run = view.run;
   const calls = teamApi(api);
@@ -138,22 +159,34 @@ function RunCard({ api, state, view, onOpen, onOpenDocument, onActed, onLine }: 
   const current = view.current;
   const names = { session: (id: string) => state.sessions[id]?.purpose ?? null, document: (id: string) => state.artifacts[id]?.name ?? null };
   const openRef = (ref: EvidenceRef) => (ref.kind === "item" ? onOpen(ref.sessionId, ref.itemId) : ref.kind === "document" ? onOpenDocument(ref.artifactId) : undefined);
+  // 0.5.8 51b: the step's decision is the card below (the same card as 지금 and the member's conversation: 회신 옴,
+  // 원본 확인 턴, 다시 실행, the held request's and the limit's choices). The row keeps 건너뛰기 (it sends nothing).
   const stepKeys = (step: WorkflowStep) => {
     const actions = current?.stepId === step.id ? current.actions : [];
     const keys: ReactNode[] = [];
-    if (step.state === "waiting_external" && can(actions, "arrived")) keys.push(<button key="arrived" type="button" className="button small" disabled={Boolean(busy)} onClick={() => act(`arrived:${step.id}`, () => calls.arrived(run.id, step.id, ""))}>{busy === `arrived:${step.id}` ? "보내는 중…" : "회신 옴"}</button>);
-    if (step.state === "waiting_person" && can(actions, "answer")) keys.push(<button key="answer" type="button" className="button small" onClick={() => onOpen(step.sessionId)} title="팀원 대화에서 정합니다">정하기</button>);
-    if (step.state === "needs_check") {
-      if (can(actions, "check_turn")) keys.push(<button key="check" type="button" className="button small" disabled={Boolean(busy) || Boolean(step.checking)} onClick={() => act(`check:${step.id}`, () => calls.stepAction(run.id, step.id, "check"))}>{step.checking ? "확인하는 중" : "원본 확인 턴"}</button>);
-      if (can(actions, "retry")) keys.push(<button key="retry" type="button" className="button small" disabled={Boolean(busy)} onClick={() => act(`retry:${step.id}`, () => calls.stepAction(run.id, step.id, "retry"))}>다시 실행</button>);
-    }
-    if (can(actions, "skip")) keys.push(<button key="skip" type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act(`skip:${step.id}`, () => calls.stepAction(run.id, step.id, "skip"))}>건너뛰기</button>);
+    if (can(actions, "skip") && !phone.phone) keys.push(<button key="skip" type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act(`skip:${step.id}`, () => calls.stepAction(run.id, step.id, "skip"))}>건너뛰기</button>);
     return keys;
   };
+  const live = run.state !== "done" && run.state !== "cancelled";
+  const pauseKey = live && phone.may(run.paused ? "decide" : "halt") ? (
+    run.paused
+      ? <button type="button" className="button small" data-run-resume="" disabled={Boolean(busy)} onClick={() => act("resume", () => cardsApi(api).resume(run.id).then(() => forgetCardReads()))}>{busy === "resume" ? "보내는 중…" : "이어 가기"}</button>
+      : <button type="button" className="text-button small" data-run-pause="" disabled={Boolean(busy)} title="새 요청을 보내지 않고 세웁니다. 끝난 결과는 그대로입니다" onClick={() => act("pause", () => cardsApi(api).pause(run.id).then(() => forgetCardReads()))}>{busy === "pause" ? "보내는 중…" : "멈춤"}</button>
+  ) : null;
+  // 0.5.8 51f (B3): 「남은 계획 고치기」 — the creator called back for the running team (entrance amend); its new plan is
+  // approved in its panel or on its card (0.5.8 55a: approving applies it to this run; finished steps stay).
+  // 0.5.8 55a: on the phone the key is a text box doing the same (the creator called back with the person's line).
+  const phoneAmend = live && phone.phone && phone.may("decide") ? <PhoneAmend api={api} runId={run.id} /> : null;
+  const amendKey = live && !phone.phone ? (
+    <button type="button" className="text-button small" data-run-amend="" disabled={Boolean(busy)} title={AMEND_TITLE}
+      onClick={() => { setBusy("amend"); onLine(null); void calls.startReentry({ entrance: "amend", runId: run.id }).then((answer) => { onOpenCreator(answer.session); if (answer.problem) onLine(answer.problem); }, (reason) => onLine(errorLine(reason))).finally(() => setBusy(null)); }}>
+      {busy === "amend" ? "여는 중…" : "남은 계획 고치기"}
+    </button>
+  ) : null;
   const tick = (criterion: DoneCriterion) => act(`tick:${criterion.id}`, () => calls.criterion(run.id, criterion.id, criterion.state === "met" ? "open" : "met"));
   return (
     <article className="ui-card team-run" aria-label={`일감 ${run.title}`}>
-      <span className="ui-card-tags"><span className="team-badge">일감</span><StateWord state={runRowState(run.state)} />{run.endedBy === "person" ? <span>사람이 마침</span> : null}</span>
+      <span className="ui-card-tags"><span className="team-badge">일감</span><StateWord state={runRowState(run.state)} />{run.paused ? <span data-run-paused="">멈춤</span> : null}{run.endedBy === "person" ? <span>사람이 마침</span> : null}</span>
       <span className="ui-card-title">{run.title}</span>
       <StatRow label="일감 현황">
         <Stat label="단계">{ended}/{run.steps.length}</Stat>
@@ -174,14 +207,16 @@ function RunCard({ api, state, view, onOpen, onOpenDocument, onActed, onLine }: 
           </li>
         ))}
       </ol>
+      <RunHands api={api} view={view} onOpenDocument={onOpenDocument} onActed={onActed} />
       {run.doneCriteria.length ? (
         <ul className="team-criteria" aria-label="완료 기준">
           {run.doneCriteria.map((criterion) => (
             <li key={criterion.id} data-state={criterion.state}>
               <label className="team-criterion">
-                <input type="checkbox" checked={criterion.state === "met"} disabled={Boolean(busy) || !can(view.actions, "tick")} onChange={() => tick(criterion)} />
+                <input type="checkbox" checked={criterion.state === "met"} disabled={Boolean(busy) || !can(view.actions, "tick") || phone.phone} onChange={() => tick(criterion)} />
                 <span>{criterion.text}</span>
               </label>
+              <CriterionOpen state={state} run={run} criterion={criterion} onOpenDocument={onOpenDocument} />
               <span className="team-evidence">
                 {criterion.evidence.length ? criterion.evidence.map((ref, index) => ref.kind === "item" || ref.kind === "document"
                   ? <button key={index} type="button" className="link small" onClick={() => openRef(ref)}>{evidenceLabel(ref, names)}</button>
@@ -194,10 +229,23 @@ function RunCard({ api, state, view, onOpen, onOpenDocument, onActed, onLine }: 
         </ul>
       ) : null}
       {run.journalProblem ? <p className="team-muted" role="status">{run.journalProblem}</p> : null}
-      {can(view.actions, "end") ? (
+      {view.pause ? <p className="run-pause-line" role="status" data-pause-line="">{view.pause.line} <span className="team-muted">답하기 · 회신 옴 · 원본 확인 턴 · 다시 실행: {PAUSED_REASON}</span></p> : null}
+      <RunCards api={api} state={state} runId={run.id} withPause={false} onOpenSession={(session) => onOpen(session.id)} onOpenCreator={onOpenCreator} />
+      <RunResultsBlock api={api} state={state} runId={run.id} onOpenDocument={onOpenDocument} />
+      <RunLedger api={api} state={state} runId={run.id} />
+      {/* 0.5.8 55c: 넘겨주는 글 만들기 · 보여 줄 한 장 — pages made by rule, saved as documents of the project. */}
+      <RunSheetKeys api={api} runId={run.id} open={{ onOpenDocument }} />
+      {/* 0.5.8 54b: 이 일에 대해 묻기 — one quiet key; a read-only conversation about this run (nothing waits for it). */}
+      <AskBlock api={api} state={state} about={{ kind: "run", runId: run.id }} onOpenSession={(session) => onOpen(session.id)} />
+      {phoneAmend}
+      {(can(view.actions, "end") && !phone.phone) || pauseKey || amendKey ? (
         <span className="ui-card-foot">
           <span className="ui-card-foot-start">{run.endedAt ? `${when(run.endedAt)}에 끝남` : `${when(run.createdAt)}에 시작`}</span>
-          <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act("end", () => calls.end(run.id))} title="완료 기준이 다 차지 않아도 이 일감을 여기서 마칩니다">여기까지</button>
+          <span className="team-keys">
+            {amendKey}
+            {pauseKey}
+            {can(view.actions, "end") && !phone.phone ? <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act("end", () => calls.end(run.id))} title="완료 기준이 다 차지 않아도 이 일감을 여기서 마칩니다">여기까지</button> : null}
+          </span>
         </span>
       ) : null}
     </article>

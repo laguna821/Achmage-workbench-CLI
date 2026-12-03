@@ -5,7 +5,7 @@ import { isPersonActor, type ApprovalGrant, type OutsideEffect, type PermissionR
 import { shellWrites } from "../pkm-guard.ts";
 import { walkPath } from "./policy-request.ts";
 import { isCoveredFetchProgram, isFetchProgram, privateHost, readFetch, splitTarget } from "./policy-net.ts";
-import { basename, commandCovered, parseCommandLine, plainLine, programChain, type ParsedLine } from "./policy-command.ts";
+import { basename, commandCovered, parseCommandLine, plainLine, programChain, quoteRule, type ParsedLine } from "./policy-command.ts";
 import { deniedCommand, deniedPath, effectOfCommand, effectOfTool, inside, REMOTE_PROGRAMS, urlHosts, type FixedDeny } from "./policy-rules.ts";
 
 // The approval broker's one decision (0.5.7 B2, plan § 3.6): a rule function, no model, no input but what it is
@@ -45,6 +45,8 @@ export type PolicyContext = {
   once?: (request: PermissionRequest) => boolean;
   /** Runs counted by the caller (the team unit); absent: not checked here. */
   usage?: { runsToday: number; concurrent: number; steps?: number } | null;
+  /** (0.5.8 51g fix round) The platform whose shells read the line (default `process.platform`; tests inject it). */
+  platform?: NodeJS.Platform;
 };
 
 /**
@@ -323,10 +325,20 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
   const line = request.targets[0];
   if (!line || request.targets.length !== 1) return null;
   const cwd = request.cwd ?? context.project;
-  // Only plain words (policy-command.ts `plainLine`): no shell expansion ever reaches a line a grant allows.
-  if (!plainLine(line)) return null;
   const parsed = parseCommandLine(line);
   if (!parsed.ok) return null;
+  // Only plain words (policy-command.ts `plainLine`): no shell expansion ever reaches a line a grant allows. The one
+  // narrowing (0.5.8 51g): on the gateway's own report tool line, a whole-word quote may hold every character the shell
+  // takes literally there (free text for the gateway: an offer, a summary, a question) — see `gatewayToolText`.
+  // Fix round: the literal rule holds for sh, dash, bash, zsh and ksh — not for PowerShell, cmd.exe or fish — so on Windows
+  // there is no literal mode and every line's quote holds plain characters only (`quoteRule`); fish is met by excluding
+  // `\` and the PowerShell quote characters everywhere (`literalInQuote`).
+  const quotes = quoteRule(gatewayToolText(line, parsed) !== null, context.platform ?? process.platform);
+  const toolText = quotes === "literal" ? gatewayToolText(line, parsed) : null;
+  // A wrapped tool line (`bash -lc '<script>'`, the way Codex shows commands): its outer form is fixed by the pattern
+  // (one single-quoted word with no `'` or `\`), and the script is what the literal rule reads.
+  if (!(toolText !== null ? plainLine(toolText, "literal") : plainLine(line, quotes === "literal" ? "plain" : quotes))) return null;
+  const toolLine = toolText !== null;
   // The line names no place outside the write scope, from a folder inside it, following each `cd` (third review T1).
   // One narrow exception: a line that is only a Workbench tool the grant lists (`workbench-peers …`) may also run from and
   // name places in the project when the grant writes nowhere there (the read-only grant), and any place the grant may
@@ -343,7 +355,10 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
   const rule = (exact ? `commands:${exact[0]}` : null) ?? toolCommand(grant.tools, parsed) ?? (() => { const entry = commandCovered(line, parsed, prefixes); return entry ? `commands:${entry}` : null; })();
   if (!rule) return null;
   // Every file the line writes (redirections, rm/mv/cp…, sed -i, tee, dd of=) inside the write scope.
-  const writes = [...shellWrites(line), ...parsed.commands.flatMap((command) => command.redirects.filter((entry) => entry.op.includes(">")).map((entry) => entry.target))];
+  // (On the gateway's tool line the text reader `shellWrites`, which does not know quotes, would take a `>` or `;` of the
+  // free text for a redirection or a new command; that line has no redirection by the quote-exact parse (toolCommand)
+  // and its program writes nothing a line names, so only the parsed redirections count there — none.)
+  const writes = [...(toolLine ? [] : shellWrites(line)), ...parsed.commands.flatMap((command) => command.redirects.filter((entry) => entry.op.includes(">")).map((entry) => entry.target))];
   for (const target of writes) {
     if (target === "/dev/null" || target.startsWith("&")) continue;
     const real = resolveWord(target, cwd);
@@ -381,6 +396,32 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
  * As plain single commands only: with a redirection or a second command the line is not covered.
  */
 const GATEWAY_TOOLS = new Set(["workbench-team", "workbench-bot"]);
+
+/**
+ * (0.5.8 51g) The text of a line that IS the gateway's own report tool and nothing else, or null: one simple command, no
+ * redirection, no substitution / expansion / subshell / comment (toolCommand), whose program is `workbench-team` or
+ * `workbench-bot` (no `/`, no assignment) AND is the first word exactly as written of the line — or of the script of
+ * the narrow `bash -lc '<script>'` form below — so not quoted, not behind `env` / `PATH=…`, not a path to a look-alike.
+ * That name resolves to the gateway's spool wrapper as far as the process environment goes: the gateway puts its tool
+ * folders (`<data>/bot-tool/bin`, `<data>/team-tool/bin`) FIRST on every engine's PATH (engine-env.ts `engineEnv`
+ * front), the data folder is on the fixed deny list, `~/.local/bin` and `~/bin` are write-denied, and a covered line can
+ * neither set PATH nor name a program by path. A login shell's rc files (`bash -lc`, Claude Code's shell snapshot) may
+ * put a folder of the person's own before it — only a `workbench-bot` already there would win (a 0.5.7 limit).
+ */
+function gatewayToolText(line: string, parsed: ParsedLine): string | null {
+  const rule = toolCommand([], parsed);
+  if (!rule || !GATEWAY_TOOLS.has(rule.slice("tools:".length))) return null;
+  const name = rule.slice("tools:".length);
+  const trimmed = line.trim();
+  if (trimmed.split(/[ \t]/)[0] === name) return trimmed;
+  // (fix round) 0.5.7 already reads `sh -c '<script>'` as its script for EVERY entry (policy-command.ts `shellScript`:
+  // `bash -lc 'npm test'` is covered by the prefix `npm test`), so the tool line goes through the same unwrap — in its
+  // narrowest form only: a POSIX shell by name, `-c` or `-lc`, one single-quoted word holding neither `'` nor `\`
+  // (exact in every shell that might read the outer line, fish included), whose script starts with the tool's name.
+  const wrapped = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|ksh) -l?c '([^'\\]*)'$/.exec(trimmed);
+  const script = wrapped ? wrapped[1]!.trim() : null;
+  return script !== null && script.split(/[ \t]/)[0] === name ? script : null;
+}
 
 /**
  * A line that is one of Workbench's own tools as a plain command (`workbench-peers read …`), allowed by the grant's

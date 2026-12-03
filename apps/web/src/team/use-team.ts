@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalGrant, ProposalSummary, ProposalView, ProvisionOperation, RunView, RunWaitingList, Team } from "@workbench/contracts";
 import type { Api } from "../api.ts";
-import { errorLine, notThere, teamApi } from "./team-api.ts";
+import { errorLine, notThere, pcOnly, teamApi } from "./team-api.ts";
 
 // What the screens read of a project's team: the live team, its latest run (as its card reads it), the
 // proposals made in the project, the team's grant and, while a team is being made, the provisioning. Read from
 // the routes only, and read again when `bots.changed` moves the counter in state (state.ts). Several screens
 // show the same project at once (the list column, the project page): one read per project and counter.
 
-/** `off`: this gateway has no team routes. `pc`: a paired phone (the routes are this PC's only). */
+/** `off`: this gateway has no team routes. `pc`: an older gateway that kept the team routes to the PC (refused a phone). */
 export type TeamStatus = "loading" | "ready" | "error" | "off" | "pc";
 
 export type WorkTeam = {
@@ -78,13 +78,13 @@ function useRead<T>(api: Api | null, key: string | null, version: number, read: 
   readRef.current = read;
   useEffect(() => {
     if (!api || !key) return;
-    if (api.isRemote) { setValue({ key, data: null, status: "pc", error: null }); return; }
+    // 0.5.8 54c: a paired phone reads its own projects' teams too (the gateway admits PHONE_ROUTES only).
     // A client without the plain request call (a stand-in of another screen's test) has no team routes either.
     if (typeof (api as Partial<Api>).request !== "function") { setValue({ key, data: null, status: "off", error: null }); return; }
     let live = true;
     shared(key, version * 1000 + bump, () => Promise.resolve().then(() => readRef.current(api))).then(
       (data) => { if (live) setValue({ key, data, status: "ready", error: null }); },
-      (error) => { if (live) setValue((current) => ({ key, data: current.key === key ? current.data : null, status: notThere(error) ? "off" : "error", error: errorLine(error, "프로젝트 팀을 읽지 못했습니다.") })); },
+      (error) => { if (live) setValue((current) => ({ key, data: current.key === key ? current.data : null, status: notThere(error) ? "off" : pcOnly(error) ? "pc" : "error", error: errorLine(error, "프로젝트 팀을 읽지 못했습니다.") })); },
     );
     return () => { live = false; };
   }, [api, key, version, bump]);

@@ -30,6 +30,15 @@ export function hashedContent(draft: ProposalDraft): unknown {
     openQuestions: draft.openQuestions,
     // (C4) The expert part of a `new_expert` plan; absent for the team kinds, so their hashes are as before.
     ...(draft.expert ? { expert: draft.expert } : {}),
+    // 0.5.8 51d: the plan's new shape, only when present (a 0.5.7 revision hashes as before). A step's nature / why /
+    // tool are inside `steps` and absent there when not written.
+    ...(draft.goalAsResult !== undefined ? { goalAsResult: draft.goalAsResult } : {}),
+    ...(draft.use !== undefined ? { use: draft.use } : {}),
+    ...(draft.today !== undefined ? { today: draft.today } : {}),
+    ...(draft.removed !== undefined ? { removed: draft.removed } : {}),
+    ...(draft.way !== undefined ? { way: draft.way } : {}),
+    // 0.5.8 53c: what to open to know a criterion, only when present (roles' skillWhy and steps' resultForm are inside them).
+    ...(draft.criteriaOpen !== undefined ? { criteriaOpen: draft.criteriaOpen } : {}),
   };
 }
 
