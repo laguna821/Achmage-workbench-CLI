@@ -109,6 +109,20 @@ describe("pressure", () => {
 });
 
 describe("what one turn costs, learned", () => {
+  it("uses pre-Gemini file samples for overall sizing until there is a fresh measurement; Codex stays attributed", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "wb-costs-")), "resource-costs.json");
+    writeFileSync(file, JSON.stringify({ claude: [800 * MiB], codex: [300 * MiB] }));
+    const old = new CostBook(file);
+    expect(old.cost()).toEqual({ bytes: 800 * MiB, learned: true });
+    expect(old.figure("claude").turns).toBe(0);
+    expect(old.figure("gemini").turns).toBe(0);
+    old.record("codex", 400 * MiB);
+    const again = new CostBook(file);
+    expect(again.figure("codex")).toEqual({ bytes: 350 * MiB, learned: true, turns: 2 });
+    expect(again.cost().bytes).toBe(800 * MiB);
+    again.record("gemini", 600 * MiB);
+    expect(new CostBook(file).cost().bytes).toBe(600 * MiB);
+  });
   it("starts from the default and says so", () => {
     const book = new CostBook(null);
     expect(book.figure("claude")).toEqual({ bytes: DEFAULT_COST.claude, learned: false, turns: 0 });

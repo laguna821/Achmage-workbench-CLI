@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApprovalDecision, ProviderStatus, ResourceState, Session, Work } from "@workbench/contracts";
+import type { ApprovalDecision, Provider, ProviderStatus, ResourceState, Session, Work } from "@workbench/contracts";
 import { EventBus } from "../bus.ts";
 import { SessionManager } from "../sessions.ts";
 import { Store } from "../store.ts";
@@ -17,19 +17,21 @@ import type { EngineTree } from "./measure.ts";
 // never waits. A waiting request is never lost and never started twice.
 
 class Engine implements ProviderAdapter {
-  readonly provider = "claude" as const;
+  readonly provider: Provider;
   /** Every request the engine was handed, by request id (a second start of one would show twice). */
   started: string[] = [];
+  prompts = new Map<string, string>();
   closedIdle = 0;
   private readonly sink: () => AdapterSink;
   private readonly turns = new Map<string, string>();
-  constructor(sink: () => AdapterSink) { this.sink = sink; }
+  constructor(sink: () => AdapterSink, provider: Provider = "claude") { this.sink = sink; this.provider = provider; }
   async init() {}
-  status(): ProviderStatus { return emptyStatus("claude"); }
+  status(): ProviderStatus { return emptyStatus(this.provider); }
   async refreshStatus() { return this.status(); }
   async login() { return { url: null, message: "" }; }
-  async send(session: Session, _work: Work, _text: string, turnKey: string) {
+  async send(session: Session, _work: Work, text: string, turnKey: string) {
     this.started.push(turnKey);
+    this.prompts.set(turnKey, text);
     this.turns.set(session.id, turnKey);
     this.sink().updateSession(session.id, { status: "running", activity: "응답 중" });
   }
@@ -80,6 +82,39 @@ const session = (manager: SessionManager, id: string) => manager.snapshot().sess
 const settle = () => new Promise((done) => setTimeout(done, 5));
 
 describe("admission and the line", () => {
+  it("a prepared bot request waits, then delivers its private instructions once across restart", async () => {
+    const first = setup(2);
+    const [ordinary, bot] = first.sessions as [Session, Session];
+    first.manager.resources.updateSettings({ mode: "manual", manual: 1 });
+    await first.manager.send(ordinary.id, "running", "내가 보고 있는 대화");
+    const options = { engineText: "PRIVATE_CREATOR_MATERIAL", activate: false };
+    const submit = () => first.manager.send(bot.id, "creator-first", "작전지도 만들기", [], null, null, "auto", options);
+    expect(await submit()).toMatchObject({ delivery: "queued", waitingFor: "slot" });
+    expect(await submit()).toMatchObject({ delivery: "queued", duplicate: true });
+    expect(first.engine.started).toEqual(["running"]);
+    expect(JSON.stringify(first.manager.snapshot())).not.toContain(options.engineText);
+    first.manager.resources.suspend();
+    first.store.close();
+    const again = open(first.dir);
+    await vi.waitFor(() => expect(again.engine.started).toEqual(["creator-first"]));
+    expect(again.engine.prompts.get("creator-first")).toContain(options.engineText);
+    expect(again.manager.items(bot.id).items.find(item => item.kind === "user")).toMatchObject({ text: "작전지도 만들기" });
+    expect(again.manager.snapshot().works.find(work => work.id === ordinary.workId)?.activeSessionId).toBe(ordinary.id);
+  });
+
+  it("attributes a Gemini process sample to Gemini after the turn ends", async () => {
+    const { manager, work } = setup(0, undefined, async (engines) => engines.map(source => ({ source, pid: 712, pids: [712], bytes: 685 * MiB })));
+    const engine = new Engine(() => manager.sink, "gemini");
+    manager.registerAdapter(engine);
+    const worker = manager.createSession(work.id, { provider: "gemini" });
+    vi.spyOn(manager as unknown as { engineSources(): EngineSource[] }, "engineSources").mockReturnValue([{ provider: "gemini", sessions: [{ id: worker.id, title: "Gemini" }], pid: 712, marker: null, idle: false }]);
+    await manager.send(worker.id, "g1", "Gemini 표본");
+    await manager.resources.measureTrees();
+    engine.finish(worker.id);
+    expect(manager.resources.costs.figure("claude").turns).toBe(0);
+    expect(manager.resources.costs.figure("gemini")).toEqual({ bytes: 685 * MiB, learned: true, turns: 1 });
+  });
+
   it("limit 2: five asked → two run, three wait in order with their places; one ends → the next starts", async () => {
     const { manager, engine, sessions } = setup(5);
     manager.resources.updateSettings({ mode: "manual", manual: 2 });
@@ -239,7 +274,9 @@ describe("what never waits", () => {
     await manager.send(sessions[0]!.id, "r1", "요청 1");
     await manager.send(sessions[1]!.id, "r2", "요청 2");
     expect((await manager.send(sessions[0]!.id, "s1", "덧붙임")).delivery).toBe("steered");
-    expect((await manager.send(sessions[2]!.id, "go-plan1", "계획대로 진행해 주세요.")).delivery).toBe("turn");
+    expect((await manager.send(sessions[2]!.id, "go-unrelated", "독립 요청")).delivery).toBe("queued");
+    manager.sink.upsertItem(sessions[2]!.id, { kind: "approval", id: "plan:plan1", title: "계획", reason: null, detail: null, decision: null, plan: true, at: Date.now() });
+    await manager.answerApproval(sessions[2]!.id, "plan:plan1", "accept");
     expect(engine.started).toEqual(["r1", "go-plan1"]);
   });
 });

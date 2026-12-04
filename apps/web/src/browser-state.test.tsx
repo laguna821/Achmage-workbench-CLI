@@ -231,6 +231,21 @@ it("creates one native page after a lost host response, offers profiles, and pre
   expect(createActions({ workId: "work", workspaceId: "space", folderId: null }).find(action => action.kind === "browser")?.label).toBe("새 웹 탭");
 });
 
+it("an explicit member reconnect can recreate a lost native view once even with a legacy creation receipt", async () => {
+  sessionStorage.setItem("workbench.browser.created", JSON.stringify(["page-a"]));
+  const opening = { ...page(), status: "opening" as const, native: null, agentSessionId: "member",
+    control: { owner: "human", generation: 3 }, nativeCreateGeneration: 3 };
+  const f = fixture([opening]);
+  f.setNatives([]);
+  await f.browser.poll(); await settle(); await f.browser.poll();
+  expect(f.native.mock.calls.filter(([command]) => command.kind === "create")).toHaveLength(1);
+  expect(f.browser.getState().pages[0]).toMatchObject({ pageId: "page-a", status: "ready" });
+  f.setNatives([]);
+  f.setRows([opening]);
+  await f.browser.poll(); await settle();
+  expect(f.native.mock.calls.filter(([command]) => command.kind === "create")).toHaveLength(1);
+});
+
 it("closes only for an explicit tab close, without requiring a working page script or replaying an action", async () => {
   const controlled = { owner: "child", generation: 4 };
   const f = fixture([{ ...page(), sessionId: "child", control: controlled, native: { ...nativePage(), control: controlled } }]);

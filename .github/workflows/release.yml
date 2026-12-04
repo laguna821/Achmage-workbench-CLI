@@ -433,6 +433,21 @@ jobs:
           hdiutil detach /tmp/wb-dmg
           ls "$HOME/Applications/Achmage Workbench.app/Contents/Resources"
           echo "APP_DIR=$HOME/Applications/Achmage Workbench.app/Contents/Resources" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Capture an unseen project page in the installed desktop
+        shell: bash
+        run: |
+          python -m pip install Pillow==11.3.0
+          python - <<'PY'
+          import json, os, pathlib, re, subprocess, sys
+          app = pathlib.Path(os.environ["APP_DIR"])
+          binary = app / "achmage-workbench.exe" if os.name == "nt" else app.parent / "MacOS" / "achmage-workbench"
+          receipt = json.loads(pathlib.Path("smoke-out/installer-source.json").read_text())
+          version = re.search(r"_(\d+\.\d+\.\d+)_", receipt["artifactName"]).group(1)
+          subprocess.run([sys.executable, "scripts/release/check-installed-hidden-preview.py", binary, "smoke-out/hidden-preview", "--expected-version", version], check=True)
+          PY
       - name: Install acceptance driver (no browser download)
         run: npm ci --ignore-scripts
       # The memory readout's table on this system (Windows: PowerShell Get-CimInstance; macOS: ps): a number

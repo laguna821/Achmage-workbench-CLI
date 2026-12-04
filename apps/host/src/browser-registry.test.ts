@@ -209,6 +209,51 @@ it("opens a real driver page for a main agent while keeping its page chat indepe
     expect(registry.agentPage(main.id)?.status).toBe("closed"); // do not silently switch back to Lightpanda
   } finally { clearInterval(driver); }
 });
+it("reconnects the same member tab, fences its earlier request and respects a takeover while loading", async () => {
+  const { registry, driverId, sessions, create } = fixture();
+  const member = { id: "member", workId: "work", workspaceId: "workspace" } as Session;
+  sessions.set(member.id, member);
+  const page = create();
+  page.agentSessionId = member.id;
+  page.control = { owner: member.id, generation: 1 };
+  const state = native(page);
+  registry.poll({ driverId, pages: [state], results: [] });
+  const pending = registry.agent(member.id, "old-navigation", "reload", [], state.control);
+  expect(registry.poll({ driverId, pages: [state], results: [] }).jobs).toHaveLength(1);
+  registry.poll({ driverId, pages: [], results: [] });
+
+  const nextUrl = "https://example.org/new-document";
+  const reconnect = registry.openAgentPage(member.id, nextUrl);
+  await vi.waitFor(() => expect(registry.get(page.pageId)).toMatchObject({ status: "opening", url: nextUrl }));
+  expect(registry.list().pages).toHaveLength(1);
+  expect((await pending).error).toBeTruthy();
+  expect(registry.receipt("member-old-navigation")?.status).toBe("outcome_unknown");
+  const recovered = native(page);
+  recovered.control = { owner: "human", generation: page.control.generation + 1 };
+  registry.poll({ driverId, pages: [recovered], results: [] });
+  await expect(reconnect).rejects.toMatchObject({ code: "browser_control_changed" });
+  expect(page.control).toEqual(recovered.control);
+  expect(registry.poll({ driverId, pages: [recovered], results: [] }).jobs).toEqual([]);
+});
+
+it("keeps historical interrupted records restorable without consuming a live slot", () => {
+  const { registry, store, driverId, create, hooks } = fixture();
+  const template = create();
+  const old = Array.from({ length: 64 }, () => ({ ...template, pageId: randomUUID(), agentSessionId: "member", status: "interrupted" }));
+  store.setMeta("shared-browser:v1", JSON.stringify({ profiles: registry.list().profiles, pages: old }));
+  const recovered = new BrowserRegistry(store, hooks);
+  cleanup.push(() => recovered.shutdown());
+  recovered.poll({ driverId, pages: [], results: [] });
+  const open = () => recovered.create({ requestId: randomUUID(), driverId, profileId: "default", workspaceId: template.workspaceId, url: template.url });
+  const live = Array.from({ length: 64 }, open);
+  recovered.poll({ driverId, pages: live.map(native), results: [] });
+  expect(open).toThrow("열린 웹 탭");
+  expect(() => recovered.restore(old[0]!.pageId, driverId)).toThrow("열린 웹 탭");
+  recovered.close(live[0]!.pageId);
+  expect(recovered.restore(old[0]!.pageId, driverId).pageId).toBe(old[0]!.pageId);
+  expect(() => recovered.reopen(live[0]!.pageId, driverId)).toThrow("열린 웹 탭");
+});
+
 it("creates page children without changing the main conversation and projects their parent task", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wb-page-session-")), store = new Store(join(dir, "state.sqlite"));
   const manager = new SessionManager(store, new EventBus(), { hostId: "here", hostLabel: "여기", managedWorksDir: dir, dataDir: dir });
