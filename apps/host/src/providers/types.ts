@@ -70,6 +70,7 @@ export type ClaudeLaunch = (session: Session & { access: AccessMode }, work: Wor
  * `decide`: the broker's answer for one request (recorded, the conversation told, holds folded); `ask` = the card as before.
  */
 export type PolicyHook = {
+  pendingTeamApproval?(sessionId: string, request: import("@workbench/contracts").PermissionRequest): (() => boolean) | undefined;
   localTools?(sessionId: string): boolean;
   governed(sessionId: string): boolean;
   concerns(sessionId: string): boolean;
@@ -120,6 +121,7 @@ export interface ProviderAdapter {
    * and settle the approvals the new access no longer asks for.
    */
   setAccess?(session: Session & { access: AccessMode }): Promise<void>;
+  recheckTeamApprovals?(session: Session): Promise<void>;
   /** Ask the engine to compact the conversation now (it also does so on its own when full). */
   compact?(session: Session, work: Work): Promise<boolean>;
   /**

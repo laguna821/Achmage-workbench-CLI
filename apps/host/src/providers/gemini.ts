@@ -80,7 +80,7 @@ type InitializeResult = {
 
 type SessionOpened = { sessionId?: string; configOptions?: AcpConfigOption[] | null; modes?: { currentModeId?: string; availableModes?: { id: string }[] } | null; models?: { currentModelId?: string; availableModels?: { modelId: string; name: string; description?: string | null }[] } | null };
 
-type PendingApproval = { rpcId: number | string; options: AcpPermissionOption[]; item: Extract<TranscriptItem, { kind: "approval" }> };
+type PendingApproval = { recheck?: () => boolean; rpcId: number | string; options: AcpPermissionOption[]; item: Extract<TranscriptItem, { kind: "approval" }> };
 
 type Turn = { key: string; startedAt: number; prompts: number; interrupting: boolean; failed: string | null; steered: string[]; cancelled: boolean; stopGuard: NodeJS.Timeout | null };
 
@@ -615,6 +615,14 @@ export class GeminiAdapter implements ProviderAdapter {
     }
   }
 
+  async recheckTeamApprovals(session: Session) {
+    const runtime = this.runtimes.get(session.id);
+    if (!runtime?.turn || runtime.turn.interrupting || runtime.planning) return;
+    for (const [id, pending] of runtime.approvals) {
+      if (pending.recheck?.()) await this.answerApproval(session, id, "accept");
+    }
+  }
+
   async answerApproval(session: Session, itemId: string, decision: ApprovalDecision) {
     const runtime = this.runtimes.get(session.id);
     const pending = runtime?.approvals.get(itemId);
@@ -657,7 +665,8 @@ export class GeminiAdapter implements ProviderAdapter {
     // "always allow" only, 전체 접근's allow-once). Paths are taken against the project folder with links followed.
     // 0.5.7 B2: the broker's answer when it has one (a grant, or nobody there to ask).
     const policy = this.options.policy;
-    const grant = policy?.concerns(runtime.sessionId) ? policy.decide(runtime.sessionId, geminiRequest(known, runtime.cwd)) : null;
+    const asked = geminiRequest(known, runtime.cwd);
+    const grant = policy?.concerns(runtime.sessionId) ? policy.decide(runtime.sessionId, asked) : null;
     const verdict = permissionVerdict({ call: known, options, access: runtime.access, planning: runtime.planning, vault: runtime.vault, roots: this.options.protectedRoots?.() ?? [], cwd: runtime.cwd, grant });
     if (verdict.answer === "allow") {
       // Shown as the tool's own step (its tool_call), no card and no extra line.
@@ -674,7 +683,14 @@ export class GeminiAdapter implements ProviderAdapter {
     }
     const itemId = `approval:gemini:${runtime.sessionId}:${String(request.id)}`;
     const item = approvalCard(itemId, known, runtime.cwd, Date.now());
-    runtime.approvals.set(itemId, { rpcId: request.id, options, item });
+    const currentGrant = grant?.decision === "ask" && permissionOption(options, "accept") ? policy?.pendingTeamApproval?.(runtime.sessionId, asked) : undefined;
+    const recheck = currentGrant && (() => {
+      const roots = this.options.sessionRoots?.(runtime.sessionId) ?? [];
+      if (known?.kind && ["edit", "delete", "move"].includes(known.kind) && labelledHit(editTargets(known, runtime.cwd), runtime.cwd, roots)) return false;
+      const check = permissionVerdict({ call: known, options, access: runtime.access, planning: runtime.planning, vault: runtime.vault, roots: this.options.protectedRoots?.() ?? [], cwd: runtime.cwd, grant });
+      return check.answer === "ask" && currentGrant();
+    });
+    runtime.approvals.set(itemId, { rpcId: request.id, options, item, recheck });
     this.flushText(runtime);
     this.sink.upsertItem(runtime.sessionId, item);
     this.sink.updateSession(runtime.sessionId, { status: "awaitingApproval", activity: "승인 필요" });

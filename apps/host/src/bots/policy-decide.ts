@@ -8,6 +8,7 @@ import { walkPath } from "./policy-request.ts";
 import { isCoveredFetchProgram, isFetchProgram, privateHost, readFetch, splitTarget } from "./policy-net.ts";
 import { basename, commandCovered, parseCommandLine, plainLine, programChain, quoteRule, type ParsedLine } from "./policy-command.ts";
 import { deniedCommand, deniedPath, effectOfCommand, effectOfTool, inside, REMOTE_PROGRAMS, urlHosts, type FixedDeny } from "./policy-rules.ts";
+import { projectPreviewControl } from "../browse-policy.ts";
 
 // The approval broker's one decision (0.5.7 B2, plan § 3.6): a rule function, no model, no input but what it is
 // handed. The adapters ask it BEFORE they make an approval card. The order (each step ends the decision):
@@ -394,6 +395,7 @@ function commandInside(context: PolicyContext, request: PermissionRequest, resol
     const words = browser ? ownBrowserArgs(args, context.sessionId) : args;
     if (!words) return null;
     if (browser && context.projectPreview && inside(context.project, cwd)) {
+      if (context.localTeam && projectPreviewControl(words)) return "team:project-preview";
       const [action, ...args] = words;
       if ((action === "screenshot" && (args.length === 0 || (args.length === 2 && args.every(n => /^\d{2,4}$/.test(n)))))
         || (action === "snapshot" && args.length === 0) || (action === "press" && args.length === 1 && ["ArrowRight", "ArrowLeft", "PageUp", "PageDown"].includes(args[0]!))) return "team:project-preview";

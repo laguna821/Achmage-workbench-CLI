@@ -2082,7 +2082,10 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       const page = await openBrowserTab(sharedBrowser, api, stateRef.current, { profileId: source?.profileId, ...target });
       const content: PaneContent<View> = { view: { kind: "browser", pageId: page.pageId }, workId: page.workId, sessionId: page.sessionId };
       const targetId = findTab(layoutRef.current, contentKey(content))?.pane.id ?? paneId;
-      afterLeaving(targetId, content.view, () => updateLayout(current => ({ ...setPane(current, targetId, content), focus: targetId })), findTab(layoutRef.current, contentKey(content))?.tab.id ?? null);
+      afterLeaving(targetId, content.view, () => {
+        updateLayout(current => ({ ...setPane(current, targetId, content), focus: targetId }));
+        sharedBrowser.focusPage(page.pageId);
+      }, findTab(layoutRef.current, contentKey(content))?.tab.id ?? null);
       return true;
     } catch (error) { fail(error); return false; }
     finally { browserOpening.current = false; }
@@ -2438,11 +2441,11 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       const page = item.pageId ? browserState.pages.find((entry) => entry.pageId === item.pageId && entry.status !== "closed") : undefined;
       if (!page || !item.id.startsWith("browser:")) { if (item.agent) openSession(item.agent); return; }
       void sharedBrowser.releaseHeld(page.pageId, true);
-      navigateTo(pageContent(page));
+      navigateTo(pageContent(page), () => sharedBrowser.focusPage(page.pageId));
     },
     reopen: (item) => {
       if (!item.pageId) return;
-      void sharedBrowser.reopen(item.pageId).then((page) => navigateTo(pageContent(page))).catch(fail);
+      void sharedBrowser.reopen(item.pageId).then((page) => navigateTo(pageContent(page), () => sharedBrowser.focusPage(page.pageId))).catch(fail);
     },
     close: (item) => {
       if (!item.pageId) return;
@@ -2836,12 +2839,13 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       if (rest.id !== current.focus && previous) showSessionOf(previous.workId, previous.sessionId);
     }, fail, `close-group:${id}`);
   };
-  const selectTabNow = (paneId: string, tabId: string, then?: () => void) => {
+  const selectTabNow = (paneId: string, tabId: string, then?: () => void, focusWeb = false) => {
     const group = paneById(layoutRef.current, paneId);
     const tab = group && tabsOf(group).find((entry) => entry.id === tabId);
     if (!tab) return;
     afterLeaving(paneId, tab.view, () => {
       updateLayout((current) => activateTab(current, paneId, tabId));
+      if (focusWeb && tab.view.kind === "browser") sharedBrowser.focusPage(tab.view.pageId);
       showSessionOf(tab.workId, tab.sessionId);
       then?.();
     }, tabId);
@@ -3575,7 +3579,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           head={paneHead}
           scope={paneScope}
           effectOf={effectOf}
-          tabBar={single ? undefined : (pane) => <GroupTabs pane={pane} head={paneHead} scope={{ workId: scopes[pane.id]?.workId ?? null, label: scopes[pane.id]?.named && scopes[pane.id]?.workId ? state.works[scopes[pane.id]!.workId!]?.title ?? null : null, all: navPrefs.tabsAll, projectName: (id) => state.works[id]?.title ?? "프로젝트", onShowAll: (all) => saveNavigator({ tabsAll: all }) }} onSelect={(tabId) => selectTabNow(pane.id, tabId)} onClose={(tabId) => closeTabNow(pane.id, tabId)} onReorder={(tabId, index) => updateLayout((current) => moveTab(current, tabId, { paneId: pane.id, side: "center" }, index))} onNew={anchor => { const box = anchor.getBoundingClientRect(); setContextMenu(creationMenu(pane.id, null, box.left, box.bottom)); }} />}
+          tabBar={single ? undefined : (pane) => <GroupTabs pane={pane} head={paneHead} scope={{ workId: scopes[pane.id]?.workId ?? null, label: scopes[pane.id]?.named && scopes[pane.id]?.workId ? state.works[scopes[pane.id]!.workId!]?.title ?? null : null, all: navPrefs.tabsAll, projectName: (id) => state.works[id]?.title ?? "프로젝트", onShowAll: (all) => saveNavigator({ tabsAll: all }) }} onSelect={(tabId) => selectTabNow(pane.id, tabId, undefined, true)} onClose={(tabId) => closeTabNow(pane.id, tabId)} onReorder={(tabId, index) => updateLayout((current) => moveTab(current, tabId, { paneId: pane.id, side: "center" }, index))} onNew={anchor => { const box = anchor.getBoundingClientRect(); setContextMenu(creationMenu(pane.id, null, box.left, box.bottom)); }} />}
           render={(pane, info) => paneView(pane, info.focused, info.split, info.tabId, info.active)}
           // A document beside another pane keeps its editor's width (the page, not two letters a line); the conversation gives way first.
           minWidthOf={paneNeed}

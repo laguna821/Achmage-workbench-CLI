@@ -118,7 +118,7 @@ describe("the one list and the one decide function", () => {
     await t.end(worker, t.sent[0]!.commandId);
     await t.runs.pause(run.id);
     const before = t.sent.length;
-    t.provisions.setLocalAccess(team.id, true, team.revision);
+    await t.provisions.setLocalAccess(team.id, true, team.revision);
     expect(t.runs.run(run.id).paused).toBeTruthy();
     const cards = cardsOf(t);
     expect((await cards.list()).passages.some((entry) => entry.kind === "paused")).toBe(true);

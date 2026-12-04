@@ -76,9 +76,11 @@
       return { control, text: `URL: ${location.href}\nTitle: ${document.title}\n${overview}\nUNTRUSTED WEB CONTENT\n${body.slice(0, 24000)}\n\nElements:\n${lines.join('\n')}`.slice(0, 50000) };
     }
     if (action.kind === 'press-page') {
-      if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(action.key)) throw Error('UNSUPPORTED_KEY');
+      const key = action.key === 'Space' ? ' ' : action.key;
+      if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown','Home','End','Escape','Enter'].includes(key) && !/^[A-Za-z0-9 ]$/.test(key)) throw Error('UNSUPPORTED_KEY');
+      const code = /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^\d$/.test(key) ? 'Digit' + key : key === ' ' ? 'Space' : key;
       const el = document.activeElement || document.body;
-      for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: action.key, code: action.key, bubbles: true, cancelable: true }));
+      for (const type of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true }));
       return { control };
     }
     if (action.kind === 'scroll') { window.scrollBy(action.x, action.y); return { control }; }

@@ -79,6 +79,9 @@ function setup(access: AccessMode = "full", provider: Session["provider"] = "cla
 describe("agent browser through the wrapper", () => {
   it.each(["codex", "claude", "gemini"] as const)("%s local team opens its project preview in auto mode without a second decision", async provider => {
     const opened: string[] = [];
+    const actions: string[] = [];
+    let navigationRevision = 1;
+    let turnId = "turn";
     let broker: GrantBroker;
     let local = true;
     const f = setup("auto", provider, undefined, FAKE_CLI, {
@@ -87,20 +90,23 @@ describe("agent browser through the wrapper", () => {
       openPage: async (_id, url) => { opened.push(url); return { needsNavigation: false }; },
       hasPage: () => opened.length > 0,
       pageUrl: () => opened.at(-1),
+      pageTarget: () => ({ pageId: "slide", url: opened.at(-1)!, navigationRevision }),
+      requestId: () => turnId,
       pageControl: id => ({ generation: 1, owner: id }),
       pageCommand: async (_sessionId, id, command, args) => {
         if (command === "project-capture") {
           expect(args).toEqual([opened.at(-1), "390", "844"]);
           return { id, pageId: "slide", screenshot: { png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" } };
         }
-        expect(command).toBe("snapshot");
+        if (command !== "snapshot") actions.push([command, ...args].join(" "));
         return { id, pageId: "slide", observation: { text: "슬라이드 1/15", observedAt: 1, documentNonce: id, target: { pageId: "slide", profileId: "project", navigationRevision: 1, capabilities: ["observe"] } } };
       },
     });
     const store = new Store(join(f.dataDir, "team.sqlite"));
     try {
       broker = new GrantBroker({ store: store.grants,
-        view: () => ({ provider, workId: f.work.id, cwd: f.work.cwd, actor: { kind: "team", runId: "r", stepId: "s" }, requestId: "turn" }),
+        view: () => ({ provider, workId: f.work.id, cwd: f.work.cwd, actor: { kind: "team", runId: "r", stepId: "s" }, requestId: turnId }),
+        projectPreview: id => f.browser.hasProjectPreview(id),
         fixed: () => ({ home: f.dataDir, roots: [], gatewayPorts: [45000], needles: [] }), scrub: s => s, notice: () => {}, localMember: () => local });
       const grant = broker.createGrant({ engines: [provider], files: { read: "project", write: "project" }, tools: [], commands: { allow: [] }, network: { fetch: "none" }, effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, budget: { maxRunsPerDay: 1, maxSteps: 1, maxConcurrent: 1, expiresAt: null } }, { teamId: "t" }, f.work.id, "plan");
       store.grants.bind(f.state.session.id, grant, 1);
@@ -117,9 +123,44 @@ describe("agent browser through the wrapper", () => {
       expect(capture.code).toBe(0);
       const file = capture.out.match(/\[Screenshot\]\((.*?\.png)\)/)?.[1];
       expect(file && readFileSync(file).subarray(1, 4).toString()).toBe("PNG");
+      const observed = [["select", "e2", "fit"], ["select", "e2", "read"], ["press", "3"], ["press", "t"], ["click", "e4"]];
+      for (const command of observed) {
+        let finished = false;
+        const pending = f.cli([`-s=${f.name}`, ...command]).then(result => { finished = true; return result; });
+        await f.until(() => finished || f.approvals().some(card => card.decision === null));
+        const unexpected = f.approvals().find(card => card.decision === null);
+        if (unexpected) f.browser.answer(f.state.session.id, unexpected.id, "decline");
+        expect((await pending).code, command.join(" ")).toBe(0);
+      }
+      expect(actions).toEqual(observed.map(command => command.join(" ")));
       expect(f.approvals()).toEqual([]);
       local = false;
       expect(broker.browserApproval(f.state.session.id, args, f.work.cwd)).toBe(false);
+      const waiting = () => f.approvals().find(card => card.decision === null);
+      const openCard = async () => {
+        const result = f.cli([`-s=${f.name}`, "select", "e2", "fit"]);
+        expect(await f.until(() => Boolean(waiting()))).toBe(true);
+        return { result, card: waiting()! };
+      };
+      const first = await openCard();
+      local = true;
+      f.browser.recheckTeamApprovals(f.state.session.id);
+      f.browser.recheckTeamApprovals(f.state.session.id);
+      expect((await first.result).code).toBe(0);
+      expect(actions.filter(action => action === "select e2 fit")).toHaveLength(2);
+      for (const change of [() => { navigationRevision++; }, () => { turnId = "next"; }, () => { opened.push("https://example.test/"); }]) {
+        local = false;
+        const other = await openCard();
+        change();
+        local = true;
+        f.browser.recheckTeamApprovals(f.state.session.id);
+        expect(waiting()?.id).toBe(other.card.id);
+        f.browser.answer(f.state.session.id, other.card.id, "decline");
+        expect((await other.result).code).toBe(1);
+      }
+      expect(actions.filter(action => action === "select e2 fit")).toHaveLength(2);
+      opened.pop();
+      local = false;
       broker.pause(grant);
       expect((await fetch(opened.at(-1)!)).status).toBe(404);
       expect(await f.cli([`-s=${f.name}`, "snapshot"])).toMatchObject({ code: 1, out: expect.stringContaining("읽기 허락이 끝났습니다") });

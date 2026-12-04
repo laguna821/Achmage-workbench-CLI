@@ -80,6 +80,8 @@ export class SharedBrowser {
   private pollInFlight: Promise<void> | null = null;
   private presentation: Promise<void> = Promise.resolve();
   private lastPresentation = "";
+  private keyboardTarget: { pageId: string; source: Element | null } | null = null;
+  private readonly capturing = new Set<string>();
   private resize: ResizeObserver | null = null;
   private mutations: MutationObserver | null = null;
   private frame: number | null = null;
@@ -123,6 +125,8 @@ export class SharedBrowser {
     window.addEventListener("resize", this.schedulePresentation);
     window.addEventListener("scroll", this.schedulePresentation, true);
     document.addEventListener("visibilitychange", this.schedulePresentation);
+    document.addEventListener("pointerdown", this.cancelPageFocus, true);
+    document.addEventListener("keydown", this.cancelPageFocus, true);
     void this.loop(epoch);
     return () => this.stop();
   }
@@ -137,6 +141,9 @@ export class SharedBrowser {
     window.removeEventListener("resize", this.schedulePresentation);
     window.removeEventListener("scroll", this.schedulePresentation, true);
     document.removeEventListener("visibilitychange", this.schedulePresentation);
+    document.removeEventListener("pointerdown", this.cancelPageFocus, true);
+    document.removeEventListener("keydown", this.cancelPageFocus, true);
+    this.cancelPageFocus();
     if (this.frame !== null) cancelAnimationFrame(this.frame); this.frame = null;
     void this.present(true);
   }
@@ -178,13 +185,14 @@ export class SharedBrowser {
       let result: BrowserJobResult;
       try {
         if (job.deadline <= Date.now()) throw new Error("실행 기한이 지나 이 동작을 실행하지 않았습니다.");
+        if (job.action.kind === "capture-preview") this.capturing.add(job.pageId);
         result = await this.native!<BrowserJobResult>({ kind: "execute", job });
         if (result.id !== job.id || result.pageId !== job.pageId) throw new Error("웹 동작 응답의 대상이 일치하지 않습니다.");
       } catch (error) {
         // Native IPC may have executed before transport loss. Report, never repeat the job.
         result = { id: job.id, pageId: job.pageId, outcome: "unknown", error: `결과 확인 필요: ${message(error)}` };
       }
-      if (job.action.kind === "capture-preview") { this.lastPresentation = ""; this.schedulePresentation(); }
+      if (job.action.kind === "capture-preview") { this.capturing.delete(job.pageId); this.lastPresentation = ""; this.schedulePresentation(); }
       this.results.set(job.id, result);
     });
     this.lanes.set(job.pageId, lane);
@@ -428,6 +436,13 @@ export class SharedBrowser {
     this.change({ closedPageIds: [...new Set([...(this.value.closedPageIds ?? []), pageId])] });
     if (this.native) await this.native({ kind: "close", pageId, profileId: page.profileId });
   }
+  private cancelPageFocus = () => { this.keyboardTarget = null; };
+  /** Called only when the person opens a page or chooses its tab. Polling and resizing carry no keyboard intent. */
+  focusPage(pageId: string) {
+    if (!this.native || this.value.pages.find(p => p.pageId === pageId)?.url === "about:blank") return;
+    this.keyboardTarget = { pageId, source: document.activeElement };
+    this.schedulePresentation();
+  }
   surface(id: string, pageId: string, element: HTMLElement, visible: boolean): () => void {
     this.surfaces.set(id, { pageId, element, visible }); this.resize?.observe(element); this.schedulePresentation();
     return () => { this.resize?.unobserve(element); this.surfaces.delete(id); this.schedulePresentation(); };
@@ -456,9 +471,21 @@ export class SharedBrowser {
       if (width > 1 && height > 1 && getComputedStyle(surface.element).visibility !== "hidden") placements.set(surface.pageId, { pageId: surface.pageId, x, y, width, height, visible: true });
     }
     const pages = [...placements.values()], serialized = JSON.stringify(pages);
-    if (serialized === this.lastPresentation) return this.presentation;
+    const intent = this.keyboardTarget;
+    if (blocked || (intent && document.activeElement !== intent.source && document.activeElement !== document.body)) this.cancelPageFocus();
+    const target = intent && placements.get(intent.pageId);
+    const canFocus = target?.visible && this.keyboardTarget === intent && !this.capturing.has(target.pageId);
+    if (serialized === this.lastPresentation && !canFocus) return this.presentation;
     this.lastPresentation = serialized;
-    this.presentation = this.presentation.then(async () => { try { await this.native!({ kind: "present", pages }); } catch (error) { this.lastPresentation = ""; this.change({ error: message(error) }); } });
+    this.presentation = this.presentation.then(async () => {
+      if (canFocus && intent && this.keyboardTarget === intent && !this.capturing.has(target.pageId)
+          && (document.activeElement === intent.source || document.activeElement === document.body)) {
+        this.cancelPageFocus();
+        target.focus = true;
+      }
+      try { await this.native!({ kind: "present", pages }); }
+      catch (error) { this.lastPresentation = ""; this.change({ error: message(error) }); }
+    });
     return this.presentation;
   }
 }

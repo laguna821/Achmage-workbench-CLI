@@ -67,10 +67,13 @@ describe("the conversation's head carries the project's conversations", () => {
     expect(screen.queryByRole("button", { name: "앞으로 묻지 않기" })).toBeNull();
     await screen.findByText("팀 권한 · 작전지도");
     const access = screen.queryByRole("button", { name: "팀 권한 · 작전지도" });
-    if (remote) { expect(access).toBeNull(); return; }
-    fireEvent.click(access!);
+    const onCard = within(screen.getByRole("alert")).queryByRole("button", { name: "팀 풀오토로 계속" });
+    if (remote) { expect(access).toBeNull(); expect(onCard).toBeNull(); return; }
+    expect(access).toBeTruthy();
+    fireEvent.click(onCard!);
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "팀 풀오토로 변경" }));
     expect(await screen.findByRole("button", { name: "팀 권한 · 풀오토" })).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "현재 팀 권한 다시 적용" })).toBeTruthy();
   });
 
   it("draws no tab row of its own, in any layout", () => {

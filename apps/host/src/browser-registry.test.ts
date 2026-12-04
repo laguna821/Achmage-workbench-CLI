@@ -131,6 +131,34 @@ it("fences an approved old action after human takeover and does not replay an un
   expect(again.error).toBeTruthy();
   expect(registry.poll({ driverId, pages: [state], results: [] }).jobs).toHaveLength(0);
 });
+it("uses the confirmed post-key route for a second preview arrow while an older element reference stays stale", async () => {
+  const { registry, driverId, create, sessions } = fixture(), page = create(), state = native(page);
+  const child = { id: "reader", workId: "work", workspaceId: "workspace", pageAgent: { pageId: page.pageId, parentSessionId: "parent" } } as Session;
+  sessions.set(child.id, child); registry.attach(page.pageId, child);
+  registry.poll({ driverId, pages: [state], results: [] });
+  const claim = registry.control(page.pageId, child.id, 0);
+  const [control] = registry.poll({ driverId, pages: [state], results: [] }).jobs;
+  state.control = { ...control!.control };
+  registry.poll({ driverId, pages: [state], results: [{ id: control!.id, pageId: page.pageId, page: state }] });
+  await claim;
+  const target = () => ({ pageId: state.pageId, profileId: state.profileId, navigationRevision: state.navigationRevision, capabilities: [] });
+  const observation = { target: target(), documentNonce: "ten", observedAt: 1, text: "[e1] button" };
+  const read = registry.agent(child.id, "observe", "snapshot", [], state.control);
+  const [observing] = registry.poll({ driverId, pages: [state], results: [] }).jobs;
+  registry.poll({ driverId, pages: [state], results: [{ id: observing!.id, pageId: page.pageId, observation }] }); await read;
+  const right = registry.agent(child.id, "right", "press", ["ArrowRight"], state.control, { ...state });
+  const [first] = registry.poll({ driverId, pages: [state], results: [] }).jobs;
+  expect(first!.expected?.documentNonce).toBe("ten");
+  state.url += "#11"; state.navigationRevision++;
+  const after = { target: target(), documentNonce: "eleven", observedAt: 2, text: "" };
+  registry.poll({ driverId, pages: [state], results: [{ id: first!.id, pageId: page.pageId, page: state, afterKey: after }] }); await right;
+  await expect(registry.agent(child.id, "click-from-ten", "click", ["e1"], state.control, { ...state })).rejects.toMatchObject({ code: "STALE_DOCUMENT" });
+  const left = registry.agent(child.id, "left", "press", ["ArrowLeft"], state.control, { ...state });
+  const [second] = registry.poll({ driverId, pages: [state], results: [] }).jobs;
+  expect(second?.expected?.documentNonce).toBe("eleven");
+  registry.poll({ driverId, pages: [state], results: [{ id: second!.id, pageId: page.pageId, page: state }] }); await left;
+});
+
 it("rejects old document identity while preserving the same page through pane moves", () => {
   const a: BrowserObservation = { target: { pageId: "a", profileId: "default", navigationRevision: 2, capabilities: [] }, documentNonce: "doc-a", observedAt: 1, text: "" };
   expect(() => assertFreshTarget({ ...a }, a)).not.toThrow();

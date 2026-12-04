@@ -48,7 +48,7 @@ import { spawnEngine } from "../resources/engine-scope.ts";
 
 const CLIENT_VERSION = "0.1.0";
 
-type PendingApproval = { rpcId: number | string; method: string; params: unknown; sessionId: string };
+type PendingApproval = { rpcId: number | string; method: string; params: unknown; sessionId: string; recheck?: () => boolean };
 
 const ACTIVITY: Record<string, string> = {
   agentMessage: "응답 작성 중",
@@ -877,6 +877,17 @@ export class CodexAdapter implements ProviderAdapter {
     if (shown) this.sink.upsertItem(pending.sessionId, item);
   }
 
+  async recheckTeamApprovals(session: Session) {
+    if (!this.rpc) return;
+    for (const [id, pending] of this.approvals) {
+      if (pending.sessionId !== session.id) continue;
+      const thread = (pending.params as { threadId?: string }).threadId;
+      const owner = session.nativeSessionId ?? thread;
+      if (!thread || !owner || this.interrupting.has(thread) || this.interrupting.has(owner) || this.threadAccess.get(owner) === "plan") continue;
+      if (pending.recheck?.()) await this.answerApproval(session, id, "accept");
+    }
+  }
+
   async answerApproval(session: Session, itemId: string, decision: ApprovalDecision) {
     const pending = this.approvals.get(itemId);
     if (!pending || pending.sessionId !== session.id || !this.rpc) {
@@ -997,6 +1008,7 @@ export class CodexAdapter implements ProviderAdapter {
     }
     // 0.5.7 B2: the broker answers first when it has something to say (a grant, or nobody there to ask). A form an MCP
     // server asks to be filled is not a permission: it is declined below as before.
+    let recheck: (() => boolean) | undefined;
     const governed = this.policy?.governed(sessionId) ?? false;
     if (this.policy && (request.method !== "mcpServer/elicitation/request" || isToolApproval(request.params as McpServerElicitationRequestParams)) && this.policy.concerns(sessionId)) {
       const asked = codexRequest(request.method, request.params, this.sessionCwd.get(sessionId) ?? "/", {
@@ -1017,6 +1029,7 @@ export class CodexAdapter implements ProviderAdapter {
         this.respond(itemId, pending, decision.decision === "allow" ? "accept" : "decline", false);
         return;
       }
+      recheck = this.policy.pendingTeamApproval?.(sessionId, asked);
     }
     // A bare playwright-cli command: the agent browser asks by the session's access itself.
     if (!governed && request.method === "item/commandExecution/requestApproval") {
@@ -1042,7 +1055,7 @@ export class CodexAdapter implements ProviderAdapter {
       return;
     }
     const itemId = `approval:${String(request.id)}`;
-    const pending = { rpcId: request.id, method: request.method, params: request.params, sessionId };
+    const pending = { rpcId: request.id, method: request.method, params: request.params, sessionId, recheck };
     this.approvals.set(itemId, pending);
     // Switched to full access while this turn ran: the turn keeps its policy, so its remaining
     // approvals are answered here.

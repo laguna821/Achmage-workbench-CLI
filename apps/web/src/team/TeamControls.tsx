@@ -8,19 +8,31 @@ export const LOCAL_TEAM_ACCESS = "팀원이 로컬 파일·명령, 설치한 스
 
 type TeamControlProps = { api: Api; team: Team; onChange: () => void };
 
-export function TeamAccessButton({ api, team, onChange, compact = false }: TeamControlProps & { compact?: boolean }) {
+export function TeamAccessButton({ api, team, onChange, compact = false, pending = false }: TeamControlProps & { compact?: boolean; pending?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const local = team.localAccess === true;
   const current = `팀 권한 · ${local ? "풀오토" : "작전지도"}`;
   if (api.isRemote) return <span className="team-muted" title="팀 권한은 PC에서 변경할 수 있습니다.">{current}</span>;
   const accessLabel = local ? "작전지도 범위로 변경" : "팀 풀오토로 변경";
+  const label = pending ? (local ? "현재 팀 권한 다시 적용" : "팀 풀오토로 계속") : compact ? current : accessLabel;
+  const applyCurrent = async () => {
+    setApplying(true); setFeedback("");
+    try {
+      await teamApi(api).access(team, true); onChange();
+      setFeedback("현재 팀 권한으로 확인했습니다. 남은 요청은 개별 결정이 필요합니다.");
+    } catch (error) { setFeedback(error instanceof Error ? error.message : "팀 권한을 적용하지 못했습니다."); }
+    finally { setApplying(false); }
+  };
   return <>
-    <button type="button" className={compact ? "plain-select access-select" : "text-button small"} title={accessLabel}
-      onClick={() => setOpen(true)} disabled={team.state !== "active"}>
-      {compact ? current : accessLabel}
+    <button type="button" className={compact ? "plain-select access-select" : "text-button small"} title={pending ? label : accessLabel}
+      onClick={() => pending && local ? void applyCurrent() : setOpen(true)} disabled={team.state !== "active" || applying}>
+      {applying ? "확인 중…" : label}
     </button>
+    {feedback && <small role="status">{feedback}</small>}
     {open && <ConfirmDialog title={accessLabel} confirmLabel={accessLabel} busyLabel="바꾸는 중…"
-      lines={[local ? "다음 팀원 요청부터 작전지도의 허락 범위를 적용합니다." : LOCAL_TEAM_ACCESS, "권한만 바꿉니다. 멈춰 둔 일감은 직접 이어 갈 수 있습니다."]}
+      lines={[local ? "다음 팀원 요청부터 작전지도의 허락 범위를 적용합니다." : LOCAL_TEAM_ACCESS, local ? "멈춰 둔 일감은 직접 이어 갈 수 있습니다." : "기다리는 요청도 새 권한으로 바로 확인합니다. 멈춰 둔 일감은 직접 이어 갈 수 있습니다."]}
       onConfirm={async () => { await teamApi(api).access(team, !local); onChange(); }} onClose={() => setOpen(false)} />}
   </>;
 }

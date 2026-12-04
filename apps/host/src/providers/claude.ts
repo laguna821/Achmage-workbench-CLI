@@ -80,6 +80,7 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 }
 
 type PendingApproval = {
+  recheck?: () => boolean;
   agentId?: string;
   toolUseId: string;
   toolName: string;
@@ -667,14 +668,16 @@ export class ClaudeAdapter implements ProviderAdapter {
           return;
         }
         // 0.5.7 B2: the broker's answer, when it has one (a grant, or nobody there to ask).
+        let recheck: (() => boolean) | undefined;
         const governed = policy?.governed(session.id) ?? false;
         if (policy && (governed || (!allows(runtime.access, toolName) && policy.concerns(session.id)))) {
           const known = decided.get(options.toolUseID);
           decided.delete(options.toolUseID);
-          const request = known ? null : claudeRequest(toolName, toolInput, work.cwd, undefined, policy.localTools?.(session.id));
+          const request = claudeRequest(toolName, toolInput, work.cwd, undefined, policy.localTools?.(session.id));
           const decision = known ?? (request ? policy.decide(session.id, request) : { decision: "ask" as const });
           if (decision.decision === "allow") { resolve({ behavior: "allow", updatedInput: toolInput }); return; }
           if (decision.decision === "deny" || decision.decision === "hold") { resolve({ behavior: "deny", message: decision.message }); return; }
+          if (request && !runtime.planning) recheck = policy.pendingTeamApproval?.(session.id, request);
         }
         // The access was raised while Claude Code was deciding: let it through as the new mode would.
         // A bare playwright-cli command is the agent browser's to judge (it asks by the same access).
@@ -693,7 +696,7 @@ export class ClaudeAdapter implements ProviderAdapter {
           decision: null,
           at: Date.now(),
         };
-        runtime.approvals.set(itemId, { toolUseId: options.toolUseID, agentId: options.agentID, toolName, input: toolInput, resolve, item });
+        runtime.approvals.set(itemId, { toolUseId: options.toolUseID, agentId: options.agentID, toolName, input: toolInput, resolve, item, recheck });
         this.sink.upsertItem(session.id, item);
         if (!runtime.children.approval(options.agentID, item, true)) this.sink.updateSession(session.id, { status: "awaitingApproval", activity: "승인 필요" });
         options.signal.addEventListener("abort", () => {
@@ -1110,6 +1113,14 @@ export class ClaudeAdapter implements ProviderAdapter {
       updatedAt: info.lastModified,
       items: claudeHistory(records, info.createdAt ?? info.lastModified, info.lastModified),
     };
+  }
+
+  async recheckTeamApprovals(session: Session) {
+    const runtime = this.runtimes.get(session.id);
+    if (!runtime || runtime.planning) return;
+    for (const [id, pending] of runtime.approvals) {
+      if (pending.recheck?.()) await this.answerApproval(session, id, "accept");
+    }
   }
 
   /** A new access reaches Claude Code at once; approvals the new mode would not ask for are given. */

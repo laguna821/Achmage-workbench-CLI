@@ -47,6 +47,7 @@ export type FaultPoint = "before" | "between" | "after";
 export class ProvisionFault extends Error {}
 
 export type ProvisionManager = {
+  recheckTeamApprovals?(team: Team): Promise<void>;
   view: { works: ReadonlyMap<string, Work>; sessions: ReadonlyMap<string, Session> };
   createWork: (request: CreateWorkRequest, fixedId?: string) => Work;
   createSession: (workId: string, request: CreateSessionRequest, activate: boolean) => Session;
@@ -530,12 +531,15 @@ export class ProvisionService {
    * request: `releasedFor`); schedules of those conversations turned off with the reason; the grant revoked through
    * the hook. The project, its note, its journal and its conversations are not touched.
    */
-  setLocalAccess(teamId: string, enabled: boolean, revision: number): Team {
+  async setLocalAccess(teamId: string, enabled: boolean, revision: number): Promise<Team> {
     const team = this.team(teamId);
     if (team.state !== "active" || team.revision !== revision) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다. 현재 팀을 다시 확인해 주세요.");
-    if (Boolean(team.localAccess) === enabled) return team;
-    if (!this.store.setLocalAccess(teamId, enabled, revision, this.now())) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다.");
-    this.changed(team.proposalId, team.workId, teamId);
+    if (Boolean(team.localAccess) !== enabled) {
+      if (!this.store.setLocalAccess(teamId, enabled, revision, this.now())) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다.");
+      this.changed(team.proposalId, team.workId, teamId);
+    }
+    const current = this.team(teamId);
+    if (enabled) await this.options.manager.recheckTeamApprovals?.(current);
     return this.team(teamId);
   }
 

@@ -35,6 +35,7 @@ import {
   parseCliArgs,
   targetUrl,
 } from "./browse-policy.ts";
+import { projectPreviewControl, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
 import { cmdLauncherSource, launcherSource, wrapperSource } from "./browse-wrapper.ts";
 import { daemonRun, daemonSocket, hideDecoded, hideTyped, hostPageOf, SHOWN, type HostPage } from "./browse-host.ts";
 import { ProjectHtmlPreviews } from "./project-html-preview.ts";
@@ -163,13 +164,15 @@ export type BrowseHost = {
   publish(status: AgentBrowserStatus): void;
   waitForPage?(sessionId: string, url: string): Promise<void>;
   pageUrl?(sessionId: string): string | undefined;
+  pageTarget?(sessionId: string): BrowserDocument | undefined;
+  requestId?(sessionId: string): string | null;
   pageControl?(sessionId: string): BrowserControl;
   /** Tab sleep: the session's shared page, if it rests, is opened again before it is used. */
   wakePage?(sessionId: string): Promise<void>;
   hasPage?(sessionId: string): boolean;
   projectTabs?(sessionId: string): { site: string; title: string }[];
   openPage?(sessionId: string, url: string, existing?: boolean): Promise<{ needsNavigation: boolean }>;
-  pageCommand?(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl): Promise<BrowserJobResult>;
+  pageCommand?(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl, preview?: BrowserDocument): Promise<BrowserJobResult>;
 };
 
 /** What engine adapters ask of the agent browser (both engines the same way). */
@@ -214,7 +217,7 @@ export type AgentBrowserOptions = {
 };
 
 type Agent = { name: string; sessionId: string; cwd: string; daemonPid: number | null; lastAt: number; snapshot: string | null; snapshotFile: string | null };
-type Pending = { sessionId: string; item: Extract<TranscriptItem, { kind: "approval" }>; resolve: (accepted: boolean) => void };
+type Pending = { sessionId: string; item: Extract<TranscriptItem, { kind: "approval" }>; recheck: () => boolean; resolve: (accepted: boolean) => void };
 type Request = { id: string; args: string[]; cwd: string };
 type CliResult = { code: number; stdout: string; stderr: string };
 
@@ -600,6 +603,8 @@ export class AgentBrowser {
     // Capture authority before the approval card. A later human takeover cannot authorize this old request.
     if (shared && !tabOpen && !listProjectTabs) await this.host?.wakePage?.(sessionId);
     let pageControl = shared && !tabOpen ? this.host?.pageControl?.(sessionId) : null;
+    const document = shared && !tabOpen ? this.host?.pageTarget?.(sessionId) : undefined;
+    const preview = document && projectPreviewControl([parsed.command, ...parsed.args]) && this.projectPreviews.owns(sessionId, document.url) ? document : undefined;
     let url = kind === "navigate" && parsed.command !== "search" ? targetUrl(parsed.args) : null;
     const sites = this.sites.get(sessionId) ?? new Set<string>();
     const newSite = parsed.command === "search" || Boolean(url && !sites.has(url.host));
@@ -608,8 +613,20 @@ export class AgentBrowser {
       const ref = parsed.args.find((arg) => /^e\d+$/.test(arg));
       const element = ref ? describeRef(this.lastSnapshot(name), ref) : null;
       const view = describeBrowserCommand(parsed.command, parsed.args, element);
-      const reason = entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 누르기·입력·새 사이트 이동을 확인합니다.";
-      const accepted = await this.ask(sessionId, view.title, `${view.detail}\nplaywright-cli -s=${name} ${[parsed.command, ...parsed.args].join(" ")}`, reason);
+      const reason = entry.session.teamMember ? "현재 팀 권한으로 자동 처리할 수 없는 브라우저 동작입니다. 한 번 허용하거나 PC에서 팀 권한을 변경할 수 있습니다."
+        : entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 누르기·입력·새 사이트 이동을 확인합니다.";
+      const turn = this.host?.requestId?.(sessionId);
+      const recheck = () => {
+        if (!turn || turn !== this.host?.requestId?.(sessionId) || this.paused.has(sessionId) || !this.waiting(name, request.id)) return false;
+        if (shared && !tabOpen && !listProjectTabs) {
+          const current = this.host?.pageControl?.(sessionId);
+          if (!document || !sameBrowserDocument(document, this.host?.pageTarget?.(sessionId))
+            || pageControl?.owner !== sessionId || current?.owner !== sessionId || pageControl.generation !== current.generation) return false;
+        }
+        if (preview && !this.projectPreviews.owns(sessionId, preview.url)) return false;
+        return this.host?.takeApproval?.(sessionId, request.args, request.cwd) === true;
+      };
+      const accepted = await this.ask(sessionId, view.title, `${view.detail}\nplaywright-cli -s=${name} ${[parsed.command, ...parsed.args].join(" ")}`, reason, recheck);
       if (!accepted) throw new Refusal("사용자가 이 브라우저 동작을 허용하지 않았습니다. 다른 방법을 찾거나 사용자에게 물어보세요.");
       observation?.approved();
       // The window may have changed hands while the card waited, or the engine stopped waiting.
@@ -651,7 +668,8 @@ export class AgentBrowser {
         return { code: 0, stdout: `[Screenshot](${file})`, stderr: "" };
       }
       const command = observeOpenedTab ? "snapshot" : tabOpen ? "goto" : parsed.command;
-      let result = await this.host.pageCommand(sessionId, request.id, command, observeOpenedTab ? [] : projectPreview ? [url!.href] : parsed.args, pageControl);
+      if (preview && (!sameBrowserDocument(preview, this.host.pageTarget?.(sessionId)) || !this.projectPreviews.owns(sessionId, preview.url))) throw new Refusal("프로젝트 미리보기의 문서나 읽기 권한이 바뀌어 이번 조작을 멈췄습니다.");
+      let result = await this.host.pageCommand(sessionId, request.id, command, observeOpenedTab ? [] : projectPreview ? [url!.href] : parsed.args, pageControl, preview);
       if (projectPreview && !observeOpenedTab && !result.error) {
         await this.host.waitForPage?.(sessionId, url!.href);
         result = await this.host.pageCommand(sessionId, "preview-" + request.id, "snapshot", [], pageControl);
@@ -1416,11 +1434,23 @@ export class AgentBrowser {
 
   // ---- approval cards -----------------------------------------------------------------------------
 
-  private ask(sessionId: string, title: string, detail: string, reason: string) {
+  private ask(sessionId: string, title: string, detail: string, reason: string, recheck: () => boolean) {
     const item: Pending["item"] = { kind: "approval", id: `browser:${randomUUID()}`, title, detail, reason, decision: null, at: Date.now() };
-    this.host?.upsertItem(sessionId, item);
-    this.host?.updateSession(sessionId, { status: "awaitingApproval", activity: "승인 필요" });
-    return new Promise<boolean>((resolve) => this.approvals.set(item.id, { sessionId, item, resolve }));
+    return new Promise<boolean>((resolve) => {
+      this.approvals.set(item.id, { sessionId, item, resolve, recheck });
+      this.host?.upsertItem(sessionId, item);
+      this.host?.updateSession(sessionId, { status: "awaitingApproval", activity: "승인 필요" });
+    });
+  }
+
+  recheckTeamApprovals(sessionId: string) {
+    for (const [id, pending] of this.approvals) {
+      if (pending.sessionId !== sessionId) continue;
+      // A closed or resting webview cannot attest to the original target.
+      let allowed = false;
+      try { allowed = pending.recheck(); } catch { continue; }
+      if (allowed) this.settle(id, pending, "accept");
+    }
   }
 
   /** An answer to one of the gateway's own cards; false when it is not one (or already settled). */

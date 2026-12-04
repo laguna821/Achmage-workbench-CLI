@@ -46,7 +46,7 @@ function recorder() {
 
 const TEAM: RequestActor = { kind: "team", runId: "run-1", stepId: "step-1" };
 
-function setup(provider: Provider, teamLocal = false, view?: (id: string) => GrantSessionView | null) {
+function setup(provider: Provider, teamLocal: boolean | (() => boolean) = false, view?: (id: string) => GrantSessionView | null) {
   const dir = realTarget(mkdtempSync(join(tmpdir(), "wb-grant-adapters-")), "/");
   dirs.push(dir);
   const cwd = join(dir, "project");
@@ -60,7 +60,7 @@ function setup(provider: Provider, teamLocal = false, view?: (id: string) => Gra
   const asked: PermissionRequest[] = [];
   const broker = new GrantBroker({
     store: store.grants,
-    localMember: () => teamLocal,
+    localMember: () => typeof teamLocal === "function" ? teamLocal() : teamLocal,
     view: view ?? (() => ({ provider, workId: "w1", cwd, requestId: turn.requestId, actor: turn.actor })),
     fixed: () => ({ roots: homeDenyRoots(join(dir, "home")), home: join(dir, "home"), gatewayPorts: [], needles: [] }),
     scrub: (value) => value,
@@ -69,7 +69,7 @@ function setup(provider: Provider, teamLocal = false, view?: (id: string) => Gra
   const holds: GrantHold[] = [];
   broker.onHold((hold) => holds.push(structuredClone(hold)));
   // What the adapters hand the broker, recorded on the way (the extraction table's captured shapes).
-  const hook: PolicyHook = { governed: broker.hook.governed, concerns: broker.hook.concerns, localTools: broker.hook.localTools, decide: (id, request) => { asked.push(request); return broker.hook.decide(id, request); } };
+  const hook: PolicyHook = { ...broker.hook, decide: (id, request) => { asked.push(request); return broker.hook.decide(id, request); } };
   closers.push(async () => store.close());
   return { dir, cwd, store, rec, broker, holds, asked, hook, turn };
 }
@@ -154,6 +154,25 @@ describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in e
     expect(f.holds).toEqual([]);
     expect(readFileSync(join(f.cwd, "out.md"), "utf8").trim()).toBeTruthy();
   }, 40_000);
+
+  it("rechecks the already pending native request against a changed team grant in the same turn", async () => {
+    let local = false;
+    const f = setup(provider, () => local);
+    f.turn.actor = { kind: "person" };
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    closers.push(() => adapter.shutdown());
+    const s = session("waiting-" + provider, provider, "auto");
+    f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "plan"), 1);
+    await adapter.send(s, work(f.cwd), prompt(provider, f.cwd, ["python notes.py"]), f.turn.requestId);
+    const cards = () => f.rec.list(s.id).filter((item): item is Extract<TranscriptItem, { kind: "approval" }> => item.kind === "approval");
+    await vi.waitFor(() => expect(cards().some(card => card.decision === null)).toBe(true), { timeout: 12_000 });
+    local = true;
+    await adapter.recheckTeamApprovals!(s);
+    await adapter.recheckTeamApprovals!(s);
+    await vi.waitFor(() => expect(f.rec.list(s.id).some(item => item.kind === "turnEnd")).toBe(true), { timeout: 8_000 });
+    expect(cards().map(card => card.decision)).toEqual(["accept"]);
+    expect(readFileSync(join(f.cwd, "out.md"), "utf8").trim()).toBeTruthy();
+  }, 30_000);
 
   it("an owner-created local team runs its file and installed-tool work without approval cards", async () => {
     const f = setup(provider, true);

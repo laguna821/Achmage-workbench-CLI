@@ -317,7 +317,8 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
     let value = evaluate(view.clone(), expression).await?;
     // Check a real document navigation before applying the same-document URL observed in
     // this result. A freshly observed SPA route is valid; an in-flight page reload is not.
-    if observing && current(app, page_id)?.navigation_revision != page.navigation_revision { return Err("STALE_DOCUMENT".into()); }
+    let same_document = (observing || kind == "press-page") && current(app, page_id)?.navigation_revision == page.navigation_revision;
+    if observing && !same_document { return Err("STALE_DOCUMENT".into()); }
     update_control(app, page_id, &value);
     if let Some(error) = value["error"].as_str() { return Err(error.to_string()); }
     // The actual page can navigate while a callback is in flight. Never relabel old observations.
@@ -337,8 +338,13 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
     }
     let fresh = current(app, page_id)?;
     let mut result = json!({"id":id,"pageId":page_id,"page":fresh});
-    if observing {
-        result["observation"] = json!({"target":{"pageId":page_id,"profileId":page.profile_id,"navigationRevision":fresh.navigation_revision,"capabilities":page.capabilities},"documentNonce":value["documentNonce"],"observedAt":now(),"text":value["text"]});
+    // A slide deck can change its hash synchronously in keydown. Its reply pins the next
+    // page-wide key without granting any element reference from the previous slide.
+    let key_target = kind == "press-page" && same_document && fresh.control == control
+        && !fresh.loading && value["url"].as_str() == Some(fresh.url.as_str()) && value["documentNonce"].is_string();
+    if observing || key_target {
+        let text = if observing { value["text"].as_str().unwrap_or("") } else { "" };
+        result[if observing { "observation" } else { "afterKey" }] = json!({"target":{"pageId":page_id,"profileId":page.profile_id,"navigationRevision":fresh.navigation_revision,"capabilities":page.capabilities},"documentNonce":value["documentNonce"],"observedAt":now(),"text":text});
     }
     Ok(result)
 }

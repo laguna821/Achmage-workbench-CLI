@@ -7,7 +7,7 @@ import { realTarget } from "../providers/gemini-map.ts";
 import { readGrant } from "./draft.ts";
 import { GrantStore } from "./grant-store.ts";
 import { decide, denyResolve, effectOf, executionOf, ownBrowserArgs, plainResolve, type PolicyContext } from "./policy-decide.ts";
-import { browserCommandKind } from "../browse-policy.ts";
+import { browserCommandKind, projectPreviewControl } from "../browse-policy.ts";
 import { deniedPath, effectOfTool, inside, type FixedDeny } from "./policy-rules.ts";
 import { parseCommandLine, plainLine, programChain } from "./policy-command.ts";
 import { isCoveredFetchProgram, readFetch } from "./policy-net.ts";
@@ -484,13 +484,15 @@ export class GrantBroker {
     if (entry && !entry.actions.size) this.browserApprovals.delete(sessionId);
     if (authorized) return true;
     // A native harness can run the wrapper without a permission callback. At the browser boundary
-    // consult the current team grant for the same navigation or observation.
-    if (!this.localMember(view, grant) || !teamBrowserObservation(args)) return false;
+    // consult the current team and the actual preview binding before any DOM control.
+    const context = this.contextFor(view, grant, false);
+    if (!context.localTeam || !(teamBrowserObservation(args) || (context.projectPreview && projectPreviewControl(args)))) return false;
     if (argv.some(arg => !arg || /['\r\n\0]/.test(arg))) return false;
     const line = "playwright-cli " + argv.map(arg => /\s/.test(arg) ? `'${arg}'` : arg).join(" ");
     const request: PermissionRequest = { kind: "command", targets: [line], cwd, tool: "workbench-browser", title: "프로젝트 브라우저", detail: null };
     if (JSON.stringify(browserArgsOf(request)) !== JSON.stringify(argv)) return false;
-    return decide(this.contextFor(view, grant, false), view.actor, request).decision === "allow";
+    const decision = decide(context, view.actor, request);
+    return decision.decision === "allow" && (teamBrowserObservation(args) || decision.rule === "team:project-preview");
   }
 
   /** Each local preview asset uses the current read policy; a revoked, rebound or moved team
@@ -856,8 +858,30 @@ export class GrantBroker {
     return decision;
   }
 
+  /** A mode change may resolve a live native callback only in its original turn and grant. */
+  private pendingTeamApproval(sessionId: string, request: PermissionRequest): (() => boolean) | undefined {
+    const initial = this.options.view(sessionId);
+    if (!initial?.requestId || !initial.actor || !["person", "team"].includes(initial.actor.kind)) return;
+    const requestId = initial.requestId;
+    const original = this.effectiveGrant(sessionId, requestId);
+    const action = executionOf(request);
+    if (!original || !("teamId" in original.subject) || request.effect || action.effect || effectOf(action)) return;
+    return () => {
+      const view = this.options.view(sessionId);
+      if (!view || view.requestId !== initial.requestId || view.workId !== initial.workId || view.cwd !== initial.cwd || JSON.stringify(view.actor) !== JSON.stringify(initial.actor)) return false;
+      const grant = this.effectiveGrant(sessionId, view.requestId);
+      if (!grant || grant.id !== original.id || !this.localMember(view, grant)) return false;
+      const context = this.contextFor(view, grant, Boolean(this.options.store.unattended(requestId)));
+      const decision = decide(context, view.actor, request);
+      if (decision.decision !== "allow") return false;
+      this.recorded(sessionId, view, request, decision);
+      return true;
+    };
+  }
+
   /** What the adapters are handed (providers/types.ts `PolicyHook`). 0.5.8 53b: outside effects first (`outwardFor`). */
   readonly hook = {
+    pendingTeamApproval: (id: string, request: PermissionRequest) => this.pendingTeamApproval(id, request),
     localTools: (sessionId: string) => {
       const view = this.options.view(sessionId);
       return Boolean(view && this.localMember(view, this.effectiveGrant(sessionId, view.requestId)));

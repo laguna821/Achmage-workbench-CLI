@@ -1,4 +1,22 @@
-import type { AccessMode } from "@workbench/contracts";
+import type { AccessMode, NativeBrowserPage } from "@workbench/contracts";
+
+export type BrowserDocument = Pick<NativeBrowserPage, "pageId" | "url" | "navigationRevision">;
+export function sameBrowserDocument(before: BrowserDocument, now: BrowserDocument | null | undefined): boolean {
+  return Boolean(now && now.pageId === before.pageId && now.url === before.url && now.navigationRevision === before.navigationRevision);
+}
+
+export const isPageNavigationKey = (key: string) => ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(key);
+export const isPreviewShortcut = (key: string) => isPageNavigationKey(key) || /^[A-Za-z0-9 ]$/.test(key) || ["Space", "Escape", "Enter"].includes(key);
+
+/** DOM controls the shared webview can actually perform on an owned project preview. */
+export function projectPreviewControl([command, target, ...rest]: string[]): boolean {
+  if (!target) return false;
+  if (command === "press" && rest.length === 0) return isPreviewShortcut(target);
+  if (!/^e\d{1,5}$/.test(target)) return false;
+  if (command === "click") return rest.length === 0;
+  if (command === "fill" || command === "select") return rest.length > 0 && rest.join(" ").length <= 20_000;
+  return command === "press" && rest.length === 1 && /^(Enter|Tab|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Home|End)$/.test(rest[0]!);
+}
 
 // What a `playwright-cli` command may do in the agent browser, decided by the gateway (it runs
 // every command for the engines) the same way for Claude and Codex. Pure functions, tested alone.

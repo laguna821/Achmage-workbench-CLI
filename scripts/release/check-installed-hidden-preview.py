@@ -24,7 +24,25 @@ body::after{content:"";position:fixed;right:8px;bottom:8px;width:24px;height:24p
 @keyframes drift{from{transform:translate3d(0,0,0)}to{transform:translate3d(16px,0,0)}}
 .shape{position:fixed;top:10px;left:10px;width:100px;height:100px;background:linear-gradient(red,blue);will-change:transform;animation:drift 1s linear infinite alternate}
 .glass{position:fixed;top:16px;left:18px;width:80px;height:80px;backdrop-filter:blur(4px);background:rgba(255,255,255,.2)}
-</style><h1>Temporary capture fixture</h1><div class="shape"></div><div class="glass"></div>"""
+</style><h1>Temporary capture fixture</h1><div class="shape"></div><div class="glass"></div>
+<div style="position:fixed;left:12px;bottom:12px">
+  <select aria-label="Display mode"><option value="read">Read</option><option value="fit">Fit</option></select>
+  <output id="position">Slide 10 of 15</output><output id="mode">Reading</output>
+</div><script>
+let slide = 10;
+document.querySelector('select').onchange = event => {
+  document.getElementById('mode').textContent = event.target.value === 'fit' ? 'Fitted' : 'Reading';
+};
+addEventListener('keydown', event => {
+  if (event.key === 'ArrowRight') slide++;
+  else if (event.key === 'ArrowLeft') slide--;
+  else if (event.key === 't') { document.getElementById('mode').textContent = 'Theme changed'; return; }
+  else if (event.key === '3') { document.getElementById('mode').textContent = 'Digit received'; return; }
+  else return;
+  document.getElementById('position').textContent = 'Slide ' + slide + ' of 15';
+  location.hash = String(slide);
+});
+</script>"""
 
 
 def check(binary, out, expected_version):
@@ -128,6 +146,22 @@ def check(binary, out, expected_version):
             if "Temporary capture fixture" not in first:
                 raise RuntimeError("Missing initial document")
             step("agent opened unseen synthetic project tab")
+            control = re.search(r"\[(e\d+)\] select ", cli("snapshot"))
+            if not control:
+                raise RuntimeError("Missing display control in the actual webview")
+            cli("select", control[1], "fit")
+            if "Fitted" not in cli("snapshot"):
+                raise RuntimeError("Selection did not reach the page")
+            for key, label in (("3", "Digit received"), ("t", "Theme changed")):
+                cli("press", key)
+                if label not in cli("snapshot"):
+                    raise RuntimeError("Member key did not reach the page handler: " + key)
+            cli("press", "ArrowRight")
+            until(lambda: any(p.get("url", "").endswith("#11") for p in api("/api/browser/pages")["pages"]), "slide 11")
+            cli("press", "ArrowLeft")
+            if "Slide 10 of 15" not in cli("snapshot"):
+                raise RuntimeError("Consecutive arrows did not return to slide 10")
+            step("native selection, digit, letter and consecutive arrows", slides=[10, 11, 10])
             for width, height, rgb in ((1280,720,(24,68,108)), (390,844,(204,69,15)), (1280,720,(24,68,108))):
                 step("request capture", width=width, height=height)
                 raw = cli("screenshot", str(width), str(height))

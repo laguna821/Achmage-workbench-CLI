@@ -22,6 +22,7 @@ import {
   type Provider,
   type ProviderStatus,
   type Session,
+  type Team,
   type Snapshot,
   type TranscriptItem,
   type UiPrefs,
@@ -821,6 +822,11 @@ export class SessionManager {
       publish: (status) => this.bus.publish({ type: "browser.status", status }),
       waitForPage: (id, url) => this.sharedBrowser.waitForPage(id, url),
       pageUrl: id => this.sharedBrowser.agentPage(id)?.native?.url,
+      pageTarget: id => {
+        const doc = this.sharedBrowser.agentPage(id)?.native;
+        return doc ? { pageId: doc.pageId, url: doc.url, navigationRevision: doc.navigationRevision } : undefined;
+      },
+      requestId: id => this.grantView(id)?.requestId ?? null,
       pageControl: id => this.sharedBrowser.generation(id),
       wakePage: id => this.sharedBrowser.wake(id),
       hasPage: id => Boolean(this.sharedBrowser.agentPage(id)),
@@ -831,7 +837,7 @@ export class SessionManager {
         return { needsNavigation: !existing && previousId === page.pageId && page.native?.url !== url };
       },
       projectTabs: id => this.sharedBrowser.projectTabs(id),
-      pageCommand: (id, requestId, command, args, control) => this.sharedBrowser.agent(id, requestId, command, args, control),
+      pageCommand: (id, requestId, command, args, control, preview) => this.sharedBrowser.agent(id, requestId, command, args, control, preview),
     });
   }
 
@@ -2222,6 +2228,16 @@ export class SessionManager {
     try { cwd = this.engineWork(session, work).cwd; } catch { /* a removed workspace: the work folder */ }
     const requestId = this.turnRequest.get(sessionId) ?? null;
     return { provider: session.provider, workId: session.workId, cwd, requestId, actor: requestId ? this.store.requestSender(requestId).actor ?? null : null };
+  }
+
+  async recheckTeamApprovals(team: Team): Promise<void> {
+    if (team.state !== "active" || !team.localAccess) return;
+    for (const member of team.members) {
+      const session = member.sessionId && this.sessions.get(member.sessionId);
+      if (!session || session.workId !== team.workId || member.state !== "active" || member.left || session.teamMember?.teamId !== team.id || session.teamMember.memberId !== member.id) continue;
+      this.options.browse?.recheckTeamApprovals(session.id);
+      await this.adapters.get(session.provider)?.recheckTeamApprovals?.(session);
+    }
   }
 
   /** Steering executes with the original turn's authority. Queue a different authority as its own turn. */

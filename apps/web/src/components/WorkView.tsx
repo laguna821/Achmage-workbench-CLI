@@ -416,6 +416,9 @@ export function WorkView({
   const memberTeamId = active?.teamMember?.teamId;
   const { data: teamData, reload: reloadTeam } = useWorkTeam(api, memberTeamId ? work.id : null, botsVersion(state.pkm));
   const memberTeam = teamData?.team && teamData.team.id === memberTeamId ? teamData.team : null;
+  const pendingTeamAccess = useMemo(() => !api.isRemote && memberTeam?.state === "active"
+    ? <TeamAccessButton api={api} team={memberTeam} pending onChange={reloadTeam} /> : undefined,
+    [api, memberTeam, reloadTeam]);
   const canUseEngineFull = !memberTeamId && !active?.expert && !active?.ask;
   // A document AI whose document was deleted: history only, until the document comes back from 보관함.
   const retiredDoc = active?.documentAgent && !state.artifacts[active.documentAgent.artifactId] ? active.documentAgent.artifactId : null;
@@ -667,6 +670,7 @@ export function WorkView({
             if (decision === "accept" && answered?.kind === "approval" && answered.plan) setPlanFirst(false);
             actions.answer(active, itemId, decision, response);
           }}
+          teamAccess={pendingTeamAccess}
           onTrust={canUseEngineFull ? () => actions.setAccess(active, active.provider, "full") : undefined}
           // agy's ACP has no fork (0.5.6): no "이 요청 전으로" in a Gemini conversation.
           onFork={busy || readOnly || active.provider === "gemini" ? undefined : (itemId) => actions.fork(active, itemId)}

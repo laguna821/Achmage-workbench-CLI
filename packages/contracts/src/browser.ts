@@ -64,7 +64,7 @@ export type BrowserJob = {
   id: string; pageId: string; driverId: string; action: BrowserAction;
   expected: BrowserObservation | null; control: BrowserControl; deadline: number;
 };
-export type BrowserJobResult = { id: string; pageId: string; page?: NativeBrowserPage; observation?: BrowserObservation; screenshot?: { png: string }; error?: string; outcome?: "unknown" };
+export type BrowserJobResult = { id: string; pageId: string; page?: NativeBrowserPage; observation?: BrowserObservation; afterKey?: BrowserObservation; screenshot?: { png: string }; error?: string; outcome?: "unknown" };
 export type BrowserDriverPoll = { driverId: string; pages: NativeBrowserPage[]; results: BrowserJobResult[] };
 export type BrowserDriverReply = BrowserList & { jobs: BrowserJob[] };
 export type BrowserList = { pages: BrowserPage[]; profiles: BrowserProfile[]; closedPageIds?: string[];

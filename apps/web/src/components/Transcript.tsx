@@ -284,7 +284,7 @@ function ApprovalCells({ item, ask }: { item: Item<"approval">; ask: ReturnType<
   );
 }
 
-function ApprovalCard({ item, provider, onAnswer, onTrust, readOnly = false }: { item: Item<"approval">; provider: Provider; onAnswer: (decision: "accept" | "decline", response?: import("@workbench/contracts").OfficeInteractionResponse) => void; onTrust?: () => void; readOnly?: boolean }) {
+function ApprovalCard({ item, provider, onAnswer, onTrust, teamAccess, readOnly = false }: { teamAccess?: ReactNode; item: Item<"approval">; provider: Provider; onAnswer: (decision: "accept" | "decline", response?: import("@workbench/contracts").OfficeInteractionResponse) => void; onTrust?: () => void; readOnly?: boolean }) {
   const ask = approvalAsk(item.title);
   const head = (when: ReactNode) => (
     <div className="entry-head">
@@ -328,6 +328,7 @@ function ApprovalCard({ item, provider, onAnswer, onTrust, readOnly = false }: {
       <p className="entry-question approval-title">{item.title}</p>
       <ApprovalCells item={item} ask={ask} />
       <div className="entry-keys approval-actions">
+        {teamAccess && <span className="entry-aside">{teamAccess}</span>}
         {onTrust ? (
           <span className="entry-aside">
             <button type="button" className="text-button approval-trust" onClick={onTrust} title="이 대화는 앞으로 묻지 않고 진행합니다(전체 접근). 입력창 아래 권한에서 다시 바꿀 수 있습니다.">
@@ -478,7 +479,7 @@ const RequestBlock = memo(function RequestBlock({ index, user, reveal, onFork, o
 type TurnContext = {
   sessionId: string; provider: Provider; readOnly: boolean;
   onAnswer: (itemId: string, decision: "accept" | "decline", response?: import("@workbench/contracts").OfficeInteractionResponse) => void;
-  onTrust?: () => void; focusItemId?: string; primaryProposal: string | null;
+  onTrust?: () => void; teamAccess?: ReactNode; focusItemId?: string; primaryProposal: string | null;
   state: Pick<State, "artifacts" | "proposals" | "handoffs">;
 };
 
@@ -499,7 +500,7 @@ function blockContent(block: Block, ctx: TurnContext) {
         <WorkBlock key={block.id} block={block} focusItemId={focusItemId} />
       );
     case "approval":
-      return <ApprovalCard key={block.item.id} item={block.item} provider={provider} readOnly={readOnly} onAnswer={(decision, response) => onAnswer(block.item.id, decision, response)} onTrust={onTrust} />;
+      return <ApprovalCard key={block.item.id} item={block.item} provider={provider} readOnly={readOnly} onAnswer={(decision, response) => onAnswer(block.item.id, decision, response)} onTrust={onTrust} teamAccess={ctx.teamAccess} />;
     case "plan":
       return <PlanCard key={block.item.id} item={block.item} />;
     case "notice":
@@ -779,6 +780,7 @@ export function Transcript({
   loading,
   onAnswer,
   onTrust,
+  teamAccess,
   onFork,
   focusItem,
   onFocusDone,
@@ -810,6 +812,7 @@ export function Transcript({
   onAnswer: (itemId: string, decision: "accept" | "decline", response?: import("@workbench/contracts").OfficeInteractionResponse) => void;
   /** "앞으로 묻지 않기": full access for this session (answers what waits, too). */
   onTrust?: () => void;
+  teamAccess?: ReactNode;
   /** "이 요청 전으로": a new session with the conversation up to this request, the request to edit. */
   onFork?: (itemId: string) => void;
   /** Bring this message into view and mark it for a moment (a search hit). */
@@ -880,9 +883,9 @@ export function Transcript({
   const trust = useCallback(() => trustRef.current?.(), []);
   const hasTrust = Boolean(onTrust);
   const turnContext = useMemo<TurnContext>(() => ({
-    sessionId, provider, readOnly, onAnswer: answer, onTrust: hasTrust ? trust : undefined, focusItemId: focusItem?.itemId, primaryProposal,
+    sessionId, provider, readOnly, onAnswer: answer, onTrust: hasTrust ? trust : undefined, teamAccess, focusItemId: focusItem?.itemId, primaryProposal,
     state: { artifacts: state.artifacts, proposals: state.proposals, handoffs: state.handoffs },
-  }), [sessionId, provider, readOnly, answer, hasTrust, trust, focusItem?.itemId, primaryProposal, state.artifacts, state.proposals, state.handoffs]);
+  }), [sessionId, provider, readOnly, answer, hasTrust, trust, teamAccess, focusItem?.itemId, primaryProposal, state.artifacts, state.proposals, state.handoffs]);
   const farAway = useRef<(section: HTMLElement) => void>(() => undefined);
   const registerSection = useCallback((turnId: string, element: HTMLElement | null) => {
     if (element) sections.current.set(turnId, element);

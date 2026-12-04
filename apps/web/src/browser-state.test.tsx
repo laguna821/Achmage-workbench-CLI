@@ -184,6 +184,33 @@ it("uses measured native bounds, hides pages for DOM overlays and tab removal, a
   await f.browser.poll(); expect(f.native.mock.calls.some(call => call[0].kind === "create")).toBe(false); surface.remove();
 });
 
+it("gives the selected native page the keyboard once and leaves toolbar edits, overlays and other panes alone", async () => {
+  const f = fixture([page("page-a"), page("page-b")]); await f.browser.poll();
+  const elements = ["page-a", "page-b"].map((id, index) => {
+    const surface = document.createElement("div"); document.body.append(surface);
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10 + 280 * index, 50, 250, 300));
+    f.browser.surface(id, id, surface, true);
+    return surface;
+  });
+  await f.browser.present();
+  const focused = () => f.native.mock.calls.flatMap(([action]) => action.kind === "present" ? action.pages.filter(p => p.focus).map(p => p.pageId) : []);
+  expect(focused()).toEqual([]);
+  f.browser.focusPage("page-b");
+  await f.browser.present(); await f.browser.poll(); await f.browser.present();
+  expect(focused()).toEqual(["page-b"]);
+  const address = document.createElement("input"); document.body.append(address);
+  f.browser.focusPage("page-a"); address.focus(); await f.browser.present();
+  expect(focused()).toEqual(["page-b"]);
+  address.blur();
+  const modal = document.createElement("dialog"); modal.open = true; document.body.append(modal);
+  vi.spyOn(modal, "getClientRects").mockReturnValue([new DOMRect(0, 0, 300, 200)] as unknown as DOMRectList);
+  f.browser.focusPage("page-a"); await f.browser.present(); modal.remove(); await f.browser.present();
+  expect(focused()).toEqual(["page-b"]);
+  f.browser.focusPage("page-a"); await f.browser.present();
+  expect(focused()).toEqual(["page-b", "page-a"]);
+  address.remove(); elements.forEach(el => el.remove());
+});
+
 it("keeps pages visible beside side-chat menus and forms, hides only overlaps, and still blocks for modals", async () => {
   const f = fixture([page("page-a"), page("page-b")]); await f.browser.poll();
   const left = document.createElement("div"), right = document.createElement("div"), popup = document.createElement("div");

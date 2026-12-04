@@ -1,6 +1,6 @@
 [package]
 name = "achmage-workbench"
-version = "0.5.12"
+version = "0.5.13"
 description = "Achmage Workbench desktop shell"
 edition = "2021"
 

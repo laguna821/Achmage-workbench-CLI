@@ -241,7 +241,15 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
         <IconButton icon="arrowRight" label="다음 페이지" disabled={!ready || busy || !!pending} onClick={() => void run(() => navigate("forward"))} />
         <IconButton icon={page?.native?.loading ? "x" : "refresh"} label={page?.native?.loading ? "중지" : "새로고침"} disabled={!ready || busy || !!pending} onClick={() => void run(() => navigate(page?.native?.loading ? "stop" : "reload"))} />
       </div>
-      <form onSubmit={event => { event.preventDefault(); void run(async () => { await humanAction({ kind: "navigate", url: browserUrl(address) }); editingAddress.current = false; }); }}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        const addressBar = event.currentTarget;
+        void run(async () => {
+          await humanAction({ kind: "navigate", url: browserUrl(address) });
+          editingAddress.current = false;
+          if (addressBar.contains(document.activeElement) || document.activeElement === document.body) browser.focusPage(pageId);
+        });
+      }}>
         <input aria-label="현재 웹 주소" type="text" inputMode="url" spellCheck={false} autoCapitalize="none" placeholder="검색 또는 주소 입력" value={blank && address === "about:blank" ? "" : address} disabled={!ready || busy || !!pending} onFocus={() => { editingAddress.current = true; }} onBlur={() => { editingAddress.current = false; }} onChange={event => setAddress(event.target.value)} />
         {marks.star}
         <button type="submit" className="browser-address-go hig-icon-button" aria-label="이동" title="이동" disabled={!ready || busy || !!pending}><Icon name="arrowRight" size={16} /></button>

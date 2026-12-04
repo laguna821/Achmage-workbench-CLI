@@ -180,7 +180,7 @@ async function handleTeams(provisions: ProvisionService, req: IncomingMessage, r
   if (parts.length === 3 && parts[2] === "access" && method === "POST") {
     const body = await readJson(req);
     if (typeof body.localAccess !== "boolean" || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision)) throw new HttpError(400, "team_access", "팀 접근 방식과 확인한 판이 필요합니다.");
-    return (sendJson(res, 200, provisions.setLocalAccess(id, body.localAccess, body.revision)), true);
+    return (sendJson(res, 200, await provisions.setLocalAccess(id, body.localAccess, body.revision)), true);
   }
   if (parts.length === 3 && parts[2] === "disband" && method === "POST") { await readJson(req); return (sendJson(res, 200, await provisions.disband(id)), true); }
   return false;

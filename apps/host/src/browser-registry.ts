@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { BrowserAction, BrowserControl, BrowserDriverPoll, BrowserDriverReply, BrowserJob, BrowserJobResult, BrowserList, BrowserObservation, BrowserPage, BrowserPageCreate, BrowserProfile, Session } from "@workbench/contracts";
 import type { Store } from "./store.ts";
 import { HttpError } from "./errors.ts";
+import { isPageNavigationKey, isPreviewShortcut, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
 
 type Receipt = { job: BrowserJob; hash: string; status: "queued" | "dispatched" | "completed" | "rejected" | "outcome_unknown"; result: BrowserJobResult | null };
 type Waiter = { resolve: (result: BrowserJobResult) => void; timer: NodeJS.Timeout; promise: Promise<BrowserJobResult> };
@@ -43,7 +44,7 @@ export class BrowserRegistry {
   private readonly drivers = new Map<string, number>();
   private readonly receipts = new Map<string, Receipt>();
   private readonly waiters = new Map<string, Waiter>();
-  private readonly observed = new Map<string, BrowserObservation>();
+  private readonly observed = new Map<string, { snapshot?: BrowserObservation; afterKey?: BrowserObservation }>();
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
   private readonly hooks: Hooks;
@@ -345,7 +346,7 @@ export class BrowserRegistry {
     this.requireReady(page);
     return { ...page.control };
   }
-  async agent(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl) {
+  async agent(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl, preview?: BrowserDocument) {
     const page = this.agentPage(sessionId);
     if (!page) throw fail("browser_missing", "연결된 웹 탭이 없습니다.");
     let action: BrowserAction;
@@ -365,7 +366,7 @@ export class BrowserRegistry {
     else if (["go-back", "go-forward", "reload", "close"].includes(command)) action = { kind: command === "go-back" ? "back" : command === "go-forward" ? "forward" : command as "reload" | "close" };
     else if (command === "click") action = pageAction({ kind: "click", ref: args[0] });
     else if (command === "fill" || command === "select") action = pageAction({ kind: command, ref: args[0], value: args.slice(1).join(" ") });
-    else if (command === "press" && args.length === 1 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(args[0]!)) action = { kind: "press-page", key: args[0]! };
+    else if (command === "press" && args.length === 1 && (preview ? isPreviewShortcut(args[0]!) : isPageNavigationKey(args[0]!))) action = { kind: "press-page", key: args[0]! };
     else if (command === "press") action = pageAction({ kind: "press", ref: args[0], key: args[1] });
     else if (command === "scroll") action = pageAction({ kind: "scroll", x: Number(args[0] ?? 0), y: Number(args[1] ?? 0) });
     else throw fail("browser_command_unsupported", `공유 웹 탭은 ${command} 명령을 지원하지 않습니다. playwright-cli --help에서 지원 명령을 확인하세요.`);
@@ -375,7 +376,9 @@ export class BrowserRegistry {
     if (page.status === "interrupted" && page.restedAt !== undefined) await this.awaken(page);
     this.requireReady(page);
     if (!observationAction(action) && (control.owner !== sessionId || !sameControl(control, page.control))) throw fail("CONTROL_REVOKED", "사용자가 페이지를 직접 조작해 이번 동작을 멈췄습니다. 다음 채팅 요청에서 이어가세요. 이 동작은 실행되지 않았습니다.");
-    const expected = action.kind === "snapshot" ? null : this.observed.get(page.pageId) ?? null;
+    const seen = this.observed.get(page.pageId);
+    const expected = observationAction(action) ? null : (preview && action.kind === "press-page" ? seen?.afterKey ?? seen?.snapshot : seen?.snapshot) ?? null;
+    if (preview && (!sameBrowserDocument(preview, page.native) || !expected || expected.target.navigationRevision !== preview.navigationRevision)) throw fail("STALE_DOCUMENT", "프로젝트 미리보기가 바뀌었습니다. 다시 관찰한 뒤 조작하세요.");
     if ("ref" in action && !expected) throw fail("STALE_DOCUMENT", "먼저 snapshot으로 이 페이지의 현재 요소를 읽어 주세요.");
     return this.enqueue(page, id, action, expected, control);
   }
@@ -430,7 +433,13 @@ export class BrowserRegistry {
       const page = this.pages.get(result.pageId);
       if (!page) continue;
       if (!result.error && receipt.job.action.kind === "close" && page.driverId === input.driverId && sameControl(page.control, receipt.job.control)) { this.close(page.pageId); changed = true; }
-      if (!result.error && result.observation && sameControl(page.control, receipt.job.control) && result.observation.target.pageId === page.pageId && result.observation.target.profileId === page.profileId) this.observed.set(page.pageId, result.observation);
+      if (!result.error && sameControl(page.control, receipt.job.control)) {
+        const afterKey = receipt.job.action.kind === "press-page" ? result.afterKey : undefined;
+        const observation = afterKey ?? result.observation;
+        if (observation && observation.target.pageId === page.pageId && observation.target.profileId === page.profileId) {
+          this.observed.set(page.pageId, afterKey ? { ...this.observed.get(page.pageId), afterKey } : { snapshot: observation });
+        }
+      }
     }
     const jobs: BrowserJob[] = [];
     // Handoffs are dispatched ahead of queued actions, and native execution checks the fence again.
