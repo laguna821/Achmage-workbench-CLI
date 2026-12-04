@@ -1,0 +1,79 @@
+name: Published 0.5.10 hidden project capture
+on:
+  push:
+    branches: [check/0511-installed-stability-20261204]
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, asset: Achmage.Workbench_0.5.10_x64-setup.exe, sha: 6f4e0dfef4b1b4f531cdc4a1ac60e34595870c4026781e7d7cd1bf1e94c374b1 }
+          - { runner: macos-15, asset: Achmage.Workbench_0.5.10_aarch64.dmg, sha: 77589505dcb4ca6cb9f2307137727d46e16f5fe297325abbad3b294e823b95e1 }
+          - { runner: ubuntu-24.04, asset: Achmage.Workbench_0.5.10_amd64.deb, sha: 878607229dcf10bdd0d8d4f910be2cf0b9df6c476d6eca1848c47df701d2821b }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch exact public installer
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+          DIGEST: ${{ matrix.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.5.10 --pattern "$ASSET" --dir installer
+          python -c "import hashlib,os,pathlib; p=pathlib.Path('installer')/os.environ['ASSET']; assert hashlib.file_digest(p.open('rb'),'sha256').hexdigest()==os.environ['DIGEST']"
+          python -m pip install Pillow==11.3.0
+      - name: Install Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer -Filter '*-setup.exe'
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $app = Join-Path $env:LOCALAPPDATA 'Achmage Workbench/achmage-workbench.exe'
+          if (!(Test-Path $app)) { throw 'Missing desktop executable' }
+          "AUDIT_BINARY=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
+      - name: Install macOS desktop
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/wb-disk" "$RUNNER_TEMP/audit-app"
+          hdiutil attach installer/*.dmg -nobrowse -mountpoint "$RUNNER_TEMP/wb-disk"
+          ditto "$RUNNER_TEMP/wb-disk/Achmage Workbench.app" "$RUNNER_TEMP/audit-app/Achmage Workbench.app"
+          hdiutil detach "$RUNNER_TEMP/wb-disk"
+          echo "AUDIT_BINARY=$RUNNER_TEMP/audit-app/Achmage Workbench.app/Contents/MacOS/achmage-workbench" >> "$GITHUB_ENV"
+          sw_vers
+          system_profiler SPDisplaysDataType | grep -E 'Chipset Model|Metal|VRAM' || true
+      - name: Install Ubuntu desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ./installer/*.deb xvfb dbus-x11
+          command -v achmage-workbench
+          echo "AUDIT_BINARY=$(command -v achmage-workbench)" >> "$GITHUB_ENV"
+          dpkg-query -W libwebkit2gtk-4.1-0
+      - name: Capture via installed Windows or macOS desktop
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python scripts/release/check-installed-hidden-preview.py "$AUDIT_BINARY" evidence
+      - name: Capture via installed Ubuntu desktop in a software display
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+        run: xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- python scripts/release/check-installed-hidden-preview.py "$AUDIT_BINARY" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-hidden-preview-${{ matrix.runner }}
+          path: evidence/result.json
+          if-no-files-found: warn
