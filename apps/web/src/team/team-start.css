@@ -4,7 +4,7 @@
   background: var(--bg); color: var(--text); font-family: var(--font-ui);
 }
 .team-start-sheet[open] { display: flex; flex-direction: column; }
-.team-start-sheet::backdrop { background: rgb(0 0 0 / 42%); }
+.team-start-sheet::backdrop { background: var(--scrim); }
 .team-start-sheet header, .team-start-sheet footer { display: flex; align-items: center; gap: 12px; padding: 16px 22px; flex-shrink: 0; }
 .team-start-sheet header { justify-content: space-between; border-bottom: 1px solid var(--line); }
 .team-start-sheet header h2, .team-start-sheet header p, .team-start-sheet footer p { margin: 0; }

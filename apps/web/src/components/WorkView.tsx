@@ -417,7 +417,7 @@ export function WorkView({
   const memberTeamId = active?.teamMember?.teamId;
   const { data: teamData, reload: reloadTeam } = useWorkTeam(api, memberTeamId ? work.id : null, botsVersion(state.pkm));
   const memberTeam = teamData?.team && teamData.team.id === memberTeamId ? teamData.team : null;
-  const teamMember = memberTeam?.members.find(member => member.sessionId === active?.id);
+  const teamMember = memberTeam?.members?.find(member => member.sessionId === active?.id);
   const pendingTeamAccess = useMemo(() => !api.isRemote && memberTeam?.state === "active"
     ? (teamMember && memberAccess(teamMember) === "plan"
       ? <MemberAccessPicker api={api} team={memberTeam} member={teamMember} onChange={reloadTeam} />
