@@ -22,7 +22,7 @@ function accessHelp(mode: AccessMode, provider: Provider) {
  * A change applies at once (approvals waiting on screen are answered if the new access allows
  * them) and becomes the default for new sessions of the engine.
  */
-export function AccessPicker({ provider, value, onChange }: { provider: Provider; value: AccessMode; onChange: (mode: AccessMode) => void }) {
+export function AccessPicker({ provider, value, onChange, allowFull = true }: { provider: Provider; value: AccessMode; onChange: (mode: AccessMode) => void; allowFull?: boolean }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
@@ -40,7 +40,7 @@ export function AccessPicker({ provider, value, onChange }: { provider: Provider
       </button>
       <Popover open={open} onClose={close} placement="above" align="left" className="access-menu">
         <div className="menu-label">권한 · 바로 적용, 새 대화에도 이어짐</div>
-        {ACCESS_MODES.map((mode) => (
+        {ACCESS_MODES.filter(mode => allowFull || mode !== "full").map((mode) => (
           <button
             key={mode}
             type="button"

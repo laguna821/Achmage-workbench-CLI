@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccessMode, GrantHold, PermissionRequest, Provider, RequestActor, Session, TranscriptItem, Work } from "@workbench/contracts";
 import { ClaudeAdapter } from "../providers/claude.ts";
@@ -11,7 +12,10 @@ import { GeminiAdapter } from "../providers/gemini.ts";
 import { realTarget } from "../providers/gemini-map.ts";
 import type { AdapterSink, PolicyHook, ProviderAdapter } from "../providers/types.ts";
 import { Store } from "../store.ts";
-import { GrantBroker } from "./grant-broker.ts";
+import { EventBus } from "../bus.ts";
+import { createHttpServer } from "../http.ts";
+import { SessionManager } from "../sessions.ts";
+import { GrantBroker, type GrantSessionView } from "./grant-broker.ts";
 import { homeDenyRoots } from "./policy-rules.ts";
 
 // The three adapters with their stand-in engines and a real broker (0.5.7 B2):
@@ -42,7 +46,7 @@ function recorder() {
 
 const TEAM: RequestActor = { kind: "team", runId: "run-1", stepId: "step-1" };
 
-function setup(provider: Provider, teamLocal = false) {
+function setup(provider: Provider, teamLocal = false, view?: (id: string) => GrantSessionView | null) {
   const dir = realTarget(mkdtempSync(join(tmpdir(), "wb-grant-adapters-")), "/");
   dirs.push(dir);
   const cwd = join(dir, "project");
@@ -57,7 +61,7 @@ function setup(provider: Provider, teamLocal = false) {
   const broker = new GrantBroker({
     store: store.grants,
     localMember: () => teamLocal,
-    view: () => ({ provider, workId: "w1", cwd, requestId: turn.requestId, actor: turn.actor }),
+    view: view ?? (() => ({ provider, workId: "w1", cwd, requestId: turn.requestId, actor: turn.actor })),
     fixed: () => ({ roots: homeDenyRoots(join(dir, "home")), home: join(dir, "home"), gatewayPorts: [], needles: [] }),
     scrub: (value) => value,
     notice: (sessionId, item) => rec.sink.upsertItem(sessionId, item),
@@ -113,6 +117,38 @@ async function turn(adapter: ProviderAdapter, rec: ReturnType<typeof recorder>, 
 const GRANT = { files: { write: "project", read: "project" }, commands: { allow: ["npm test"] }, network: { fetch: "none" }, tools: ["workbench-peers"], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude", "codex", "gemini"], budget: { maxConcurrent: 1, maxRunsPerDay: 5, maxSteps: 5, expiresAt: null } };
 
 describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in engine", (provider) => {
+  it("runs the local project script from the member's PC composer without a second approval", async () => {
+    const f = setup(provider, true, id => manager.grantView(id));
+    const bus = new EventBus();
+    const manager: SessionManager = new SessionManager(f.store, bus, { hostId: "h", hostLabel: "PC", dataDir: f.dir, managedWorksDir: join(f.dir, "works") });
+    const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);
+    manager.registerAdapter(adapter);
+    manager.grantGate = id => f.broker.governed(id);
+    closers.push(() => manager.shutdown());
+    const work = manager.createWork({ title: "발표", cwd: f.cwd });
+    const member = manager.createSession(work.id, { provider, access: "auto" });
+    manager.markTeamMember(member.id, { teamId: "team-1", memberId: "member-1" });
+    f.store.grants.bind(member.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, work.id, "approved-plan"), 1);
+    const server = createHttpServer(manager, bus, { token: "fixture-only", webDir: null });
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    closers.push(() => new Promise<void>(done => server.close(() => done())));
+    const line = "/usr/bin/bash -lc '/usr/bin/python3 발표준비/collect-dense-sources.py'";
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/sessions/${member.id}/messages`, {
+      method: "POST", headers: { authorization: "Bearer fixture-only", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "composer-1", text: prompt(provider, f.cwd, [line]) }),
+    });
+    expect(response.status).toBe(202);
+    const items = () => f.rec.list(member.id);
+    await vi.waitFor(() => expect(items().some(i => i.kind === "approval" || i.kind === "turnEnd")).toBe(true), { timeout: 20_000 });
+    const cards = items().filter(i => i.kind === "approval");
+    for (const card of cards) if (card.decision === null) await adapter.answerApproval(member, card.id, "decline");
+    await vi.waitFor(() => expect(items().some(i => i.kind === "turnEnd")).toBe(true));
+    expect(cards).toEqual([]);
+    expect(f.broker.audit({ sessionId: member.id })).toContainEqual(expect.objectContaining({
+      requestId: "composer-1", actor: { kind: "person" }, decision: "allow", rule: "team:local-command",
+    }));
+  }, 40_000);
+
   it("an owner-created local team runs its file and installed-tool work without approval cards", async () => {
     const f = setup(provider, true);
     const adapter = adapterFor(provider, f.rec.sink, f.hook, f.dir);

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { copyOfficeStyleSelection } from "./office-styles.ts";
 import { blankOfficeBytes } from "./office-new.mjs";
 import { BLANK_OFFICE_DOCUMENTS, PROVIDER_LABEL, type NewOfficeDocument } from "@workbench/contracts";
@@ -234,9 +235,9 @@ export type SendOptions = {
   personTyped?: boolean;
 };
 
-/** The sender written on a request: the caller's, else the paired chat of its origin; null for a person at this PC. */
+/** Keep the gateway's explicit sender. Older or unmarked requests have no actor. */
 export function stampedActor(options: Pick<SendOptions, "actor" | "origin">): RequestActor | null {
-  if (options.actor) return options.actor.kind === "person" ? null : options.actor;
+  if (options.actor) return options.actor;
   return options.origin ? { kind: "messenger", bindingId: options.origin.bindingId } : null;
 }
 
@@ -2223,6 +2224,16 @@ export class SessionManager {
     return { provider: session.provider, workId: session.workId, cwd, requestId, actor: requestId ? this.store.requestSender(requestId).actor ?? null : null };
   }
 
+  /** Steering executes with the original turn's authority. Queue a different authority as its own turn. */
+  private canSteerMember(session: Session, sender?: RequestActor): boolean {
+    if (!session.teamMember || !this.grantGate?.(session.id)) return true;
+    const requestId = this.turnRequest.get(session.id);
+    if (!requestId) return false;
+    const active = this.store.requestSender(requestId).actor;
+    if (!active || !sender) return false;
+    return (sender.kind === "person" && active.kind === "team") || isDeepStrictEqual(sender, active);
+  }
+
   /**
    * Rename, or pick the model / effort used from the next turn on; pin, reorder, archive and the
    * read state change only how the session is listed (not its `updatedAt`).
@@ -2435,7 +2446,7 @@ export class SessionManager {
    */
   private repeatRefusal(session: Session, text: string, options: SendOptions): string | null {
     const actor = options.personTyped ? null : stampedActor(options);
-    if (!actor || actor.kind === "messenger" || actor.kind === "schedule" || actor.kind === "team" || (actor.kind === "expert" && actor.missionId)) return null;
+    if (!actor || actor.kind === "person" || actor.kind === "messenger" || actor.kind === "schedule" || actor.kind === "team" || (actor.kind === "expert" && actor.missionId)) return null;
     const now = Date.now();
     const isPerson = (sender: RequestActor | undefined) => !sender || sender.kind === "person" || sender.kind === "messenger";
     const earlier: Earlier[] = [
@@ -2593,7 +2604,8 @@ export class SessionManager {
         (session.status === "running" || session.status === "starting") &&
         !from &&
         !create &&
-        !refs.some((ref) => ref.mode === "edit");
+        !refs.some((ref) => ref.mode === "edit") &&
+        this.canSteerMember(session, sender.actor);
       if (steerable) {
         const pinned: { ref: DocRef; pinned: string; pinnedView: string | null; proposal: Proposal | null }[] = [];
         for (const ref of refs) pinned.push({ ref, ...(await this.documents.prepare(ref, sessionId, requestId, execution.cwd)) });

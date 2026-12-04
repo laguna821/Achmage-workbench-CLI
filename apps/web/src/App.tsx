@@ -1315,11 +1315,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       selectSession: (target, session) => entries.select(target, session),
       renameSession: (session, purpose) => void api?.updateSession(session.id, { purpose }).catch(fail),
       setModel: (session, choice) => void api?.updateSession(session.id, { model: choice.model, effort: choice.effort }).catch(fail),
-      setAccess: (session, provider, mode) => {
-        // The pick is also the default for new sessions of the engine (and those left on default).
+      setAccess: async (session, provider, mode) => {
+        if (session) {
+          if (!api) return;
+          try { await api.updateSession(session.id, { access: mode }); }
+          catch (error) { fail(error); return; }
+        }
+        // Only an accepted pick becomes the default for other conversations of this engine.
         const remembered = (prefsRef.current.access ?? {}) as Partial<Record<Provider, AccessMode>>;
         savePrefs({ access: { ...remembered, [provider]: mode } });
-        if (session) void api?.updateSession(session.id, { access: mode }).catch(fail);
         if (mode === "full") setToast(`${PROVIDER_LABEL[provider]}: 이제 묻지 않고 진행합니다(전체 접근). 입력창 아래에서 다시 바꿀 수 있습니다.`);
       },
       compact: (session) =>

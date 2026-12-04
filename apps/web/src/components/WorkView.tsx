@@ -41,6 +41,8 @@ import { paneDrag, usePaneActions, useNoteDrop } from "../panedrag.ts";
 import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
 import { MemberCards } from "../team/StepCards.tsx";
+import { TeamAccessButton } from "../team/TeamControls.tsx";
+import { botsVersion, useWorkTeam } from "../team/use-team.ts";
 import { TalkHeader } from "../talk/TalkHeader.tsx";
 import { AskHeader } from "../ask/Ask.tsx";
 import { RawNote } from "./note/RawNote.tsx";
@@ -411,6 +413,10 @@ export function WorkView({
   const asConversation = (session: Session | undefined) => Boolean(session && ((!session.documentAgent && !session.pageAgent) || session.archivedAt || retiredAgent(session)));
   const shown = (work.activeSessionId && asConversation(state.sessions[work.activeSessionId]) && state.sessions[work.activeSessionId]) || listed[listed.length - 1] || sessionsOf(state, work.id).filter((session) => !session.documentAgent && !session.pageAgent).at(-1) || null;
   const active = shown;
+  const memberTeamId = active?.teamMember?.teamId;
+  const { data: teamData, reload: reloadTeam } = useWorkTeam(api, memberTeamId ? work.id : null, botsVersion(state.pkm));
+  const memberTeam = teamData?.team && teamData.team.id === memberTeamId ? teamData.team : null;
+  const canUseEngineFull = !memberTeamId && !active?.expert && !active?.ask;
   // A document AI whose document was deleted: history only, until the document comes back from 보관함.
   const retiredDoc = active?.documentAgent && !state.artifacts[active.documentAgent.artifactId] ? active.documentAgent.artifactId : null;
   const retired = retiredDoc
@@ -661,7 +667,7 @@ export function WorkView({
             if (decision === "accept" && answered?.kind === "approval" && answered.plan) setPlanFirst(false);
             actions.answer(active, itemId, decision, response);
           }}
-          onTrust={() => actions.setAccess(active, active.provider, "full")}
+          onTrust={canUseEngineFull ? () => actions.setAccess(active, active.provider, "full") : undefined}
           // agy's ACP has no fork (0.5.6): no "이 요청 전으로" in a Gemini conversation.
           onFork={busy || readOnly || active.provider === "gemini" ? undefined : (itemId) => actions.fork(active, itemId)}
           readOnly={Boolean(readOnly)}
@@ -707,7 +713,10 @@ export function WorkView({
           autoFocus={!modes?.paned}
           left={
             <>
-              <AccessPicker provider={pickerProvider} value={access} onChange={(mode) => actions.setAccess(active, pickerProvider, mode)} />
+              {memberTeamId ? (memberTeam
+                ? <TeamAccessButton api={api} team={memberTeam} compact onChange={reloadTeam} />
+                : <button type="button" className="plain-select access-select" onClick={() => actions.openProject(work)}>팀 권한 보기</button>)
+                : <AccessPicker provider={pickerProvider} value={access} allowFull={canUseEngineFull} onChange={(mode) => actions.setAccess(active, pickerProvider, mode)} />}
               {active ? <ContextGauge context={active.context} canCompact={!busy && Boolean(active.nativeSessionId)} onCompact={active.provider === "gemini" ? undefined : () => actions.compact(active)} /> : null}
             </>
           }

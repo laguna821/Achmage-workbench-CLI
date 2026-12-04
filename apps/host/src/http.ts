@@ -932,6 +932,9 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
                 omitChanges: Array.isArray(body.omitChanges) ? body.omitChanges.filter((line): line is string => typeof line === "string").slice(0, 50) : [],
                 // Typed into this PC's composer: the person's draft while it waits (R6).
                 draft: true,
+                // Only the local composer supplies the PC actor. A paired screen also uses this
+                // route, and neither the message text nor the request body can supply its authority.
+                ...(req.headers["x-workbench-device"] === undefined ? { actor: { kind: "person" as const } } : {}),
               },
             ),
           );

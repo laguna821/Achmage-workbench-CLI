@@ -76,6 +76,28 @@ const tick = () => new Promise((done) => setTimeout(done, 5));
 const sessionOf = (manager: SessionManager, id: string) => manager.snapshot().sessions.find((entry) => entry.id === id)!;
 
 describe("writing while the engine works", () => {
+  it("keeps a local member turn when the owner steers, and delivers messenger input with its own permissions", async () => {
+    const { manager, engine, session } = setup();
+    manager.markTeamMember(session.id, { teamId: "t", memberId: "m" });
+    manager.grantGate = id => id === session.id;
+    const owner = { kind: "person" } as const;
+    const remote = { kind: "messenger", bindingId: "chat" } as const;
+    await manager.send(session.id, "pc", "자료 정리", [], null, null, "auto", { actor: owner });
+    expect((await manager.send(session.id, "pc-next", "도표도 추가", [], null, null, "steer", { actor: owner })).delivery).toBe("steered");
+    expect(manager.grantView(session.id)).toMatchObject({ requestId: "pc", actor: owner });
+    expect((await manager.send(session.id, "chat", "계속", [], null, null, "steer", { actor: remote })).delivery).toBe("queued");
+    engine.finish();
+    await tick();
+    expect(manager.grantView(session.id)).toMatchObject({ requestId: "chat", actor: remote });
+    expect((await manager.send(session.id, "same-chat", "같은 메신저", [], null, null, "steer", { actor: remote })).delivery).toBe("steered");
+    expect((await manager.send(session.id, "another-chat", "다른 메신저", [], null, null, "steer", { actor: { kind: "messenger", bindingId: "other" } })).delivery).toBe("queued");
+    manager.cancelQueued(session.id, "another-chat");
+    expect((await manager.send(session.id, "back-at-pc", "직접 이어하기", [], null, null, "auto", { actor: owner })).delivery).toBe("queued");
+    engine.finish();
+    await tick();
+    expect(manager.grantView(session.id)).toMatchObject({ requestId: "back-at-pc", actor: owner });
+  });
+
   it("steers a request into the running turn and shows it in the conversation", async () => {
     const { manager, engine, session } = setup();
     await manager.send(session.id, "r1", "보고서를 써 줘");
