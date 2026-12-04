@@ -176,12 +176,26 @@ async fn run(app: &tauri::AppHandle, base: &str, isolation: &PathBuf, checks: &m
     for (width, height, color, name) in [(1280, 720, [24,68,108], "desktop"), (390, 844, [204,69,15], "mobile")] {
         use base64::Engine;
         if name == "mobile" { command(app, &caller, json!({"kind":"present","pages":[]})).await?; }
+        #[cfg(target_os = "linux")]
+        const DRAFT_FOCUS: &str = "({element:document.activeElement?.id,windowFocused:document.hasFocus(),value:document.activeElement?.value})";
+        #[cfg(target_os = "linux")]
+        let draft_before = if name == "mobile" {
+            caller.set_focus().map_err(|error| error.to_string())?;
+            eval(&caller, "(()=>{const input=document.createElement('input');input.id='current-draft';document.body.append(input);input.focus();input.value='typing';return true})()").await?;
+            Some(eval(&caller, DRAFT_FOCUS).await?)
+        } else { None };
         let shot = execute(app, &caller, "check-a", &format!("capture-{name}"), json!({"kind":"capture-preview","url":preview_url,"width":width,"height":height}), &ai, held["observation"].clone()).await?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(shot["screenshot"]["png"].as_str().ok_or("Missing capture")?).map_err(|e| e.to_string())?;
         let image = tauri::image::Image::from_bytes(&bytes).map_err(|e| e.to_string())?;
         let mid = ((image.height() / 2) * image.width() + image.width() / 2) as usize * 4;
         check(checks, &format!("project-html-{name}-pixels"), image.width() as u64 == width && image.height() as u64 == height && image.rgba().get(mid..mid+3) == Some(&color),
             json!({"width":image.width(),"height":image.height(),"pixel":image.rgba().get(mid..mid+4),"url":preview_url}))?;
+        #[cfg(target_os = "linux")]
+        if let Some(before) = draft_before {
+            let after = eval(&caller, DRAFT_FOCUS).await?;
+            check(checks, "hidden-capture-preserves-focused-draft", before["element"] == "current-draft" && before["value"] == "typing" && after == before,
+                json!({"before":before,"after":after}))?;
+        }
     }
     // Return the test tab to its original visible pane for the following visible-state checks.
     command(app, &caller, json!({"kind":"present","pages":[{"pageId":"check-a","x":30,"y":90,"width":620,"height":440,"visible":true}]})).await?;

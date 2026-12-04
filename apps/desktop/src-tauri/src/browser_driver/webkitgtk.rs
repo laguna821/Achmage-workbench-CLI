@@ -12,7 +12,7 @@ struct Pending { page_id: String, revision: u64, expires: u64, request: Permissi
 thread_local! {
     static REQUESTS: RefCell<HashMap<String, Pending>> = RefCell::new(HashMap::new());
     static DOWNLOADS: RefCell<HashMap<(String, String), Download>> = RefCell::new(HashMap::new());
-    static CAPTURES: RefCell<HashMap<String, (gtk::OffscreenWindow, gtk::Fixed, gtk::Allocation, gtk::glib::SignalHandlerId)>> = RefCell::new(HashMap::new());
+    static CAPTURES: RefCell<HashMap<String, (gtk::Layout, gtk::Fixed, gtk::Allocation, gtk::glib::SignalHandlerId)>> = RefCell::new(HashMap::new());
     static PAGE_LAYER: RefCell<Option<gtk::Fixed>> = const { RefCell::new(None) };
 }
 
@@ -51,8 +51,8 @@ fn embed_page(webview: &webkit2gtk::WebView) -> Result<(), String> {
     Ok(())
 }
 
-/// Map the SAME WebKit child in a detached GTK surface for a hidden-tab capture. Its page,
-/// profile and script state survive the move; the visible app receives no extra child or focus.
+/// GtkOffscreenWindow cannot create the GL context WebKit needs for composited pages on Wayland.
+/// A clipped GtkLayout keeps the same document on the main window's graphics backend.
 pub async fn capture_surface(view: &Webview, id: &str, size: Option<(i32, i32)>) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let id = id.to_owned();
@@ -62,16 +62,22 @@ pub async fn capture_surface(view: &Webview, id: &str, size: Option<(i32, i32)>)
             let mut held = held.borrow_mut();
             if let Some((width, height)) = size {
                 let parent = child.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()).ok_or("프로젝트 웹 탭의 GTK 표시 영역을 찾지 못했습니다.")?;
+                let overlay = parent.parent().and_then(|p| p.downcast::<gtk::Overlay>().ok()).ok_or("프로젝트 웹 탭의 캡처 영역을 찾지 못했습니다.")?;
                 if held.contains_key(&id) { return Err("화면 캡처가 진행 중입니다.".into()); }
                 let old = child.allocation();
-                let surface = gtk::OffscreenWindow::new();
-                surface.set_resizable(false);
-                surface.set_default_size(width, height);
+                let surface = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+                surface.set_halign(gtk::Align::Start);
+                surface.set_valign(gtk::Align::Start);
+                surface.set_size_request(1, 1);
+                surface.set_size(width as u32, height as u32);
+                surface.set_opacity(0.0);
+                surface.set_sensitive(false);
+                overlay.add_overlay(&surface);
+                overlay.set_overlay_pass_through(&surface, true);
                 parent.remove(&child);
                 child.set_size_request(width, height);
-                surface.add(&child);
-                // GtkWindow may allocate the child's previous preferred width on a later
-                // layout pass. Pin the WebView allocation itself for this one shot.
+                surface.put(&child, 0, 0);
+                // A later GTK allocation can still contain the previous viewport size.
                 let correcting = Cell::new(false);
                 let pin = child.connect_size_allocate(move |widget, actual| {
                     if (actual.width() != width || actual.height() != height) && !correcting.replace(true) {
@@ -88,7 +94,7 @@ pub async fn capture_surface(view: &Webview, id: &str, size: Option<(i32, i32)>)
                 surface.remove(&child);
                 parent.put(&child, old.x(), old.y());
                 child.set_size_request(old.width(), old.height());
-                surface.close();
+                if let Some(overlay) = surface.parent().and_then(|p| p.downcast::<gtk::Overlay>().ok()) { overlay.remove(&surface); }
             }
             Ok(())
         });
