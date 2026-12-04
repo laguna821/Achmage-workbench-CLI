@@ -100,6 +100,11 @@ export class BrowserRegistry {
     const profile = { id: randomUUID(), name: name.trim(), createdAt: Date.now() };
     this.profiles.set(profile.id, profile); this.save(); return profile;
   }
+  private requireTabSlot() {
+    this.expire();
+    const active = [...this.pages.values()].filter(page => page.status === "ready" || page.status === "opening");
+    if (active.length >= 64) throw fail("browser_tab_limit", "열린 웹 탭을 닫은 뒤 다시 열어 주세요.");
+  }
   create(input: BrowserPageCreate): BrowserPage {
     if (!input || !idOk(input.requestId) || !idOk(input.driverId) || !this.profiles.has(input.profileId)) throw new HttpError(400, "browser_create", "웹 탭과 프로필을 다시 선택해 주세요.");
     const url = webUrl(input.url), workspace = this.hooks.workspace(input.workspaceId), existing = this.pages.get(input.requestId);
@@ -109,23 +114,26 @@ export class BrowserRegistry {
       return existing;
     }
     if ((this.drivers.get(input.driverId) ?? 0) < Date.now() - 15000) throw fail("browser_driver_missing", "데스크톱 브라우저 연결을 기다린 뒤 다시 열어 주세요.");
-    if ([...this.pages.values()].filter(page => page.status !== "closed").length >= 64) throw fail("browser_tab_limit", "열린 웹 탭을 닫은 뒤 새 탭을 열어 주세요.");
+    this.requireTabSlot();
     const now = Date.now();
     const page: BrowserPage = { pageId: input.requestId, profileId: input.profileId, driverId: input.driverId, workspaceId: input.workspaceId, workId: workspace.workId, url, title: url === "about:blank" ? "새 탭" : url, status: "opening", sessionId: null, control: { generation: 0, owner: "human" }, native: null, error: null, createdAt: now, updatedAt: now };
     this.pages.set(page.pageId, page); this.store.setMeta(`shared-browser-create:${input.requestId}`, createHash); this.save(); return page;
   }
   /** Reconnect identity/profile/URL, never replay a command from the previous native document. */
-  restore(pageId: string, driverId: unknown): BrowserPage {
+  restore(pageId: string, driverId: unknown, forMember = false): BrowserPage {
     const page = this.get(pageId); this.expire();
     if (!idOk(driverId) || (this.drivers.get(driverId) ?? 0) < Date.now() - 15000) throw fail("browser_driver_missing", "데스크톱 브라우저 연결을 기다리고 있습니다.");
     if (page.status === "closed" && page.closedAt !== undefined) throw fail("browser_closed", "닫은 웹 탭입니다.");
     if (page.driverId !== driverId && (this.drivers.get(page.driverId) ?? 0) >= Date.now() - 15000) throw fail("browser_driver_busy", "이전 창의 연결을 마치는 중입니다. 잠시 뒤 자동으로 이어집니다.");
     if (page.driverId === driverId && (page.status === "opening" || page.status === "ready")) return page;
+    this.requireTabSlot();
     // Older builds closed pages on host switch but retained their open layout entries.
     // Only a requested, still-open layout tab takes this compatibility path.
     this.settlePage(pageId, "웹 탭을 다시 연결해 이전 동작을 종료했습니다.");
     page.driverId = driverId; page.status = "opening"; page.native = null; page.error = null;
     page.control = { generation: page.control.generation + 1, owner: "human" }; page.updatedAt = Date.now();
+    if (forMember) page.nativeCreateGeneration = page.control.generation;
+    else delete page.nativeCreateGeneration;
     this.observed.delete(pageId); this.save(); return page;
   }
   /**
@@ -138,7 +146,7 @@ export class BrowserRegistry {
     if (page.status !== "closed" || page.closedAt === undefined) return this.restore(pageId, driverId);
     if (page.forgottenAt !== undefined) throw fail("browser_forgotten", "목록에서 지운 웹 페이지입니다. 새 웹 페이지로 열어 주세요.");
     if (!idOk(driverId) || (this.drivers.get(driverId) ?? 0) < Date.now() - 15000) throw fail("browser_driver_missing", "데스크톱 브라우저 연결을 기다리고 있습니다.");
-    if ([...this.pages.values()].filter(entry => entry.status !== "closed").length >= 64) throw fail("browser_tab_limit", "열린 웹 탭을 닫은 뒤 다시 열어 주세요.");
+    this.requireTabSlot();
     const closedAt = page.closedAt;
     delete page.closedAt;
     this.hooks.reopened?.(pageId, closedAt);
@@ -174,6 +182,7 @@ export class BrowserRegistry {
     const live = (id: string) => (this.drivers.get(id) ?? 0) >= Date.now() - 15000;
     const driverId = live(page.driverId) ? page.driverId : [...this.drivers].sort((a, b) => b[1] - a[1]).find(([id]) => live(id))?.[0];
     if (!driverId) throw fail("browser_driver_missing", "데스크톱 브라우저 연결을 기다리고 있습니다.");
+    this.requireTabSlot();
     page.driverId = driverId; page.status = "opening"; page.native = null; page.error = null;
     page.control = { generation: page.control.generation + 1, owner: "human" }; page.updatedAt = Date.now();
     this.observed.delete(page.pageId); this.save();
@@ -213,7 +222,7 @@ export class BrowserRegistry {
   agentPage(sessionId: string): BrowserPage | undefined {
     const session = this.hooks.session(sessionId);
     if (session.pageAgent) return this.get(session.pageAgent.pageId);
-    return [...this.pages.values()].reverse().find(page => page.agentSessionId === sessionId);
+    return [...this.pages.values()].reverse().find(page => page.agentSessionId === sessionId && page.workId === session.workId && page.workspaceId === session.workspaceId);
   }
   memberBrowser(sessionId: string): import("@workbench/contracts").MemberToolReadiness["browser"] {
     if (!this.hooks.session(sessionId).browser) return "off";
@@ -240,10 +249,12 @@ export class BrowserRegistry {
   }
   /** Explicit tab-open creates a real desktop page. Background Lightpanda stays separate. */
   async openAgentPage(sessionId: string, url: string, existing = false): Promise<BrowserPage> {
+    this.expire();
     const session = this.hooks.session(sessionId);
     const driverId = [...this.drivers].sort((a, b) => b[1] - a[1]).find(([, at]) => at > Date.now() - 15000)?.[0];
     if (!driverId || !session.workspaceId) throw fail("browser_driver_missing", "웹 탭을 열려면 데스크톱 앱에 연결해 주세요.");
     let page = this.agentPage(sessionId);
+    if (page && (page.workId !== session.workId || page.workspaceId !== session.workspaceId)) throw fail("browser_session_scope", "같은 작업공간의 웹 탭을 선택해 주세요.");
     if (existing) {
       const address = webUrl(url);
       const available = this.availableProjectPages(sessionId);
@@ -270,14 +281,21 @@ export class BrowserRegistry {
       this.save();
       return target;
     }
-    if (page) await this.awaken(page);
-    const previousPage = page;
-    if (!page || page.status === "interrupted" || page.status === "closed") {
+    const taken = page?.status === "ready" && page.agentSessionId === sessionId && page.control.owner === "human" && page.control.generation > 0 && !session.pageAgent;
+    if (page?.restedAt !== undefined) await this.awaken(page);
+    const newDocument = !page || page.status === "closed" || taken;
+    if (page?.status === "interrupted") {
+      const sameDriver = (this.drivers.get(page.driverId) ?? 0) > Date.now() - 15000;
+      page = this.restore(page.pageId, sameDriver ? page.driverId : driverId, true);
+    } else if (!page || page.status === "closed" || taken) {
+      const previous = page;
       page = this.create({ requestId: randomUUID(), driverId, workspaceId: session.workspaceId, profileId: "default", url });
+      if (taken && previous) delete previous.agentSessionId;
       page.agentSessionId = sessionId; this.save();
     }
-    await this.waitForDocument(page, page !== previousPage && url !== "about:blank");
-    await this.control(page.pageId, sessionId, page.control.generation);
+    const generation = page.control.generation;
+    await this.waitForDocument(page, newDocument && url !== "about:blank");
+    await this.control(page.pageId, sessionId, generation);
     return page;
   }
   async waitForPage(sessionId: string, url: string) {
@@ -394,9 +412,11 @@ export class BrowserRegistry {
       const page = this.pages.get(native.pageId);
       if (!page || page.driverId !== input.driverId || page.profileId !== native.profileId || page.status === "closed" || page.status === "interrupted") continue;
       if (!Number.isSafeInteger(native.navigationRevision) || !native.control || !Number.isSafeInteger(native.control.generation) || (native.control.owner !== "human" && native.control.owner !== page.sessionId && native.control.owner !== page.agentSessionId)) continue;
+      if (page.status === "opening" && page.nativeCreateGeneration !== undefined && native.control.generation < page.control.generation) continue;
       if (native.control.generation > page.control.generation) { page.control = { ...native.control }; this.observed.delete(page.pageId); }
       if (JSON.stringify(page.native) !== JSON.stringify(native) || page.status !== "ready") {
         delete page.restedAt;
+        delete page.nativeCreateGeneration;
         page.native = native; page.url = native.url; page.title = native.title || native.url; page.status = "ready"; page.error = native.error; page.updatedAt = Date.now(); changed = true;
       }
     }

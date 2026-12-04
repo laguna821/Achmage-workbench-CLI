@@ -34,6 +34,8 @@ export type BrowserPage = {
   url: string; title: string; status: "opening" | "ready" | "interrupted" | "closed";
   sessionId: string | null; agentSessionId?: string; control: BrowserControl; native: NativeBrowserPage | null;
   createdAt: number; updatedAt: number; error: string | null;
+  /** Identifies an explicit member request to recreate this page's lost native view. */
+  nativeCreateGeneration?: number;
   /** Explicitly closed by the user/agent, distinct from legacy disconnected records. */
   closedAt?: number;
   /**

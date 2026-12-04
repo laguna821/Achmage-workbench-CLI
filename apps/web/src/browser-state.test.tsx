@@ -239,11 +239,24 @@ it("an explicit member reconnect can recreate a lost native view once even with 
   f.setNatives([]);
   await f.browser.poll(); await settle(); await f.browser.poll();
   expect(f.native.mock.calls.filter(([command]) => command.kind === "create")).toHaveLength(1);
+  expect(f.native).toHaveBeenCalledWith(expect.objectContaining({ kind: "create", pageId: "page-a", url: "about:blank" }));
   expect(f.browser.getState().pages[0]).toMatchObject({ pageId: "page-a", status: "ready" });
   f.setNatives([]);
   f.setRows([opening]);
   await f.browser.poll(); await settle();
   expect(f.native.mock.calls.filter(([command]) => command.kind === "create")).toHaveLength(1);
+});
+
+it("keeps a surviving native view with its human owner when the member tries to recover it", async () => {
+  const opening = { ...page(), status: "opening" as const, native: null, agentSessionId: "member",
+    control: { owner: "human", generation: 5 }, nativeCreateGeneration: 5 };
+  const f = fixture([opening]);
+  f.setNatives([{ ...nativePage(), control: { owner: "human", generation: 3 } }]);
+  f.endpoint.poll.mockResolvedValueOnce({ driverId, jobs: [], pages: [opening], profiles: [] });
+  await f.browser.poll(); await settle();
+  expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ pageId: "page-a",
+    action: { kind: "control", control: { owner: "human", generation: 6 } } }));
+  expect(f.native.mock.calls.filter(([command]) => command.kind === "create")).toHaveLength(0);
 });
 
 it("closes only for an explicit tab close, without requiring a working page script or replaying an action", async () => {

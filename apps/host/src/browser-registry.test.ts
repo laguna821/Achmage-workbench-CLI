@@ -224,7 +224,7 @@ it("reconnects the same member tab, fences its earlier request and respects a ta
 
   const nextUrl = "https://example.org/new-document";
   const reconnect = registry.openAgentPage(member.id, nextUrl);
-  await vi.waitFor(() => expect(registry.get(page.pageId)).toMatchObject({ status: "opening", url: nextUrl }));
+  await vi.waitFor(() => expect(registry.get(page.pageId)).toMatchObject({ status: "opening", nativeCreateGeneration: page.control.generation }));
   expect(registry.list().pages).toHaveLength(1);
   expect((await pending).error).toBeTruthy();
   expect(registry.receipt("member-old-navigation")?.status).toBe("outcome_unknown");
@@ -234,6 +234,21 @@ it("reconnects the same member tab, fences its earlier request and respects a ta
   await expect(reconnect).rejects.toMatchObject({ code: "browser_control_changed" });
   expect(page.control).toEqual(recovered.control);
   expect(registry.poll({ driverId, pages: [recovered], results: [] }).jobs).toEqual([]);
+
+  const next = registry.openAgentPage(member.id, nextUrl);
+  const fresh = registry.agentPage(member.id)!;
+  expect(fresh.pageId).not.toBe(page.pageId);
+  expect(page.agentSessionId).toBeUndefined();
+  const tabs = [recovered, native(fresh)];
+  registry.poll({ driverId, pages: tabs, results: [] });
+  await vi.waitFor(() => {
+    const job = registry.poll({ driverId, pages: tabs, results: [] }).jobs[0]!;
+    expect(job).toMatchObject({ pageId: fresh.pageId, action: { kind: "control" } });
+    tabs[1]!.control = job.control;
+    registry.poll({ driverId, pages: tabs, results: [{ id: job.id, pageId: fresh.pageId }] });
+  });
+  expect((await next).control.owner).toBe(member.id);
+  expect(page.control.owner).toBe("human");
 });
 
 it("keeps historical interrupted records restorable without consuming a live slot", () => {

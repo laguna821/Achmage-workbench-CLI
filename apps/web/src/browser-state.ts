@@ -45,8 +45,14 @@ function driverIdentity(): string {
 function savedPending(): Record<string, Pending> {
   try { return JSON.parse(sessionStorage.getItem(pendingKey) ?? "{}") as Record<string, Pending>; } catch { return {}; }
 }
-function createdPages(): Set<string> {
-  try { return new Set(JSON.parse(sessionStorage.getItem("workbench.browser.created") ?? "[]") as string[]); } catch { return new Set(); }
+function createdPages(): Map<string, number> {
+  try {
+    const saved: string[] = JSON.parse(sessionStorage.getItem("workbench.browser.created") ?? "[]");
+    return new Map(saved.map(entry => {
+      const [pageId, generation] = entry.split(":");
+      return [pageId!, Number(generation ?? 0)];
+    }));
+  } catch { return new Map(); }
 }
 
 /** One trusted main-window driver. Tab visibility never controls execution or native lifetime. */
@@ -155,13 +161,9 @@ export class SharedBrowser {
       if (version === this.version) this.change({ pages: reply.pages.map(page => this.creationState(page)), profiles: reply.profiles, closedPageIds: reply.closedPageIds ?? [], closedPages: reply.closedPages ?? [], connected: true, error: null });
       else this.change({ connected: true, error: null });
       for (const job of reply.jobs) this.scheduleJob(job);
-      // Host-created agent tabs use this same native driver; never a URL-copy viewer.
-      for (const page of reply.pages) if (page.agentSessionId && page.driverId === this.driverId && page.status === "opening" && !this.nativeCreates.has(page.pageId)) {
-        void this.connectCreated(page).catch(error => { this.creationErrors.set(page.pageId, message(error)); });
-      }
-      // Tab sleep: a resting page the gateway woke for its AI (its tab still off screen) is made again here — once;
-      // a view shown meanwhile joins this instead of making it a second time (`restore`).
-      for (const page of reply.pages) if (page.restedAt !== undefined && !page.agentSessionId && page.driverId === this.driverId && page.status === "opening" && !this.nativeCreates.has(page.pageId) && !this.restoring.has(page.pageId)) {
+      for (const page of reply.pages) {
+        if (page.driverId !== this.driverId || page.status !== "opening" || this.restoring.has(page.pageId) || this.creationAttempted(page)) continue;
+        if (!page.agentSessionId && page.nativeCreateGeneration === undefined && page.restedAt === undefined) continue;
         const waking: Promise<BrowserPage> = this.connectCreated(page).finally(() => { if (this.restoring.get(page.pageId) === waking) this.restoring.delete(page.pageId); });
         this.restoring.set(page.pageId, waking);
         void waking.catch(error => { this.creationErrors.set(page.pageId, message(error)); });
@@ -281,7 +283,7 @@ export class SharedBrowser {
     await this.native({ kind: "close", pageId, profileId: page.profileId });
     // Made again later under the same identity (shown, or woken by the gateway for its AI): not a creation in doubt.
     this.nativeCreates.delete(pageId);
-    try { sessionStorage.setItem("workbench.browser.created", JSON.stringify([...this.nativeCreates])); } catch { /* As in connectCreated. */ }
+    this.saveNativeCreates();
     await this.poll();
   }
   /**
@@ -306,6 +308,14 @@ export class SharedBrowser {
     if (page.driverId !== this.driverId || page.profileId !== input.profileId || page.workspaceId !== input.workspaceId) throw new Error("생성 요청의 대상이 일치하지 않습니다.");
     return this.connectCreated(page);
   }
+  private creationAttempted(page: BrowserPage) {
+    return this.nativeCreates.get(page.pageId) === (page.nativeCreateGeneration ?? 0);
+  }
+  private saveNativeCreates() {
+    // Keep the plain ID as well so older renderers still recognize an attempted creation.
+    const entries = [...this.nativeCreates].flatMap(([id, generation]) => generation ? [id, `${id}:${generation}`] : [id]);
+    try { sessionStorage.setItem("workbench.browser.created", JSON.stringify(entries)); } catch { /* Kept in memory for this driver. */ }
+  }
   private async connectCreated(page: BrowserPage): Promise<BrowserPage> {
     if (!this.native) throw new Error("데스크톱 기본 창에서 열어 주세요.");
     this.upsert(this.creationState(page));
@@ -313,17 +323,23 @@ export class SharedBrowser {
     const existing = (await this.listNative()).find(entry => entry.pageId === page.pageId);
     if (existing && existing.profileId !== page.profileId) throw new Error("다른 프로필의 웹 탭입니다.");
     if (existing && !sameBrowserControl(existing.control, page.control)) {
-      const result = await this.native<BrowserJobResult>({ kind: "execute", job: { id: `restore-${crypto.randomUUID()}`, pageId: page.pageId, driverId: this.driverId, action: { kind: "control", control: page.control }, expected: null, control: page.control, deadline: Date.now() + 20000 } });
+      // A human-controlled view may have survived the gateway disconnect. Fence the pending member handoff.
+      const humanKeptView = page.nativeCreateGeneration !== undefined && existing.control.owner === "human" && existing.control.generation > 0;
+      const control = humanKeptView ? { owner: "human", generation: Math.max(existing.control.generation, page.control.generation + 1) } : page.control;
+      const result = await this.native<BrowserJobResult>({ kind: "execute", job: { id: `restore-${crypto.randomUUID()}`, pageId: page.pageId, driverId: this.driverId, action: { kind: "control", control }, expected: null, control, deadline: Date.now() + 20000 } });
       if (result.error) throw new Error(result.error);
     }
     if (!existing) {
-      if (this.nativeCreates.has(page.pageId)) {
+      if (this.creationAttempted(page)) {
         this.creationErrors.set(page.pageId, "이 웹 페이지의 생성 결과를 확인할 수 없습니다. 새 탭으로 다시 열어 주세요.");
         const interrupted = this.creationState(page); this.upsert(interrupted); return interrupted;
       }
-      this.nativeCreates.add(page.pageId);
-      try { sessionStorage.setItem("workbench.browser.created", JSON.stringify([...this.nativeCreates])); } catch { /* Never retry within this driver. */ }
-      try { await this.native<NativeBrowserPage>({ kind: "create", pageId: page.pageId, profileId: page.profileId, url: page.url, control: page.control }); }
+      this.creationErrors.delete(page.pageId);
+      this.nativeCreates.set(page.pageId, page.nativeCreateGeneration ?? 0);
+      this.saveNativeCreates();
+      // The member's approved command navigates a recovered tab. Its previous URL may have expired.
+      const url = page.nativeCreateGeneration === undefined ? page.url : "about:blank";
+      try { await this.native<NativeBrowserPage>({ kind: "create", pageId: page.pageId, profileId: page.profileId, url, control: page.control }); }
       catch (error) {
         const found = await this.listNative().catch(() => []);
         if (!found.some(entry => entry.pageId === page.pageId)) {
