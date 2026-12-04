@@ -130,11 +130,23 @@ export async function handleBots(service: BotService, req: IncomingMessage, res:
   const id = parts[1];
   if (!id) return false;
   if (parts.length === 2 && method === "GET") return (sendJson(res, 200, await service.view(id)), true);
+  if (provisions && parts.length === 3 && parts[2] === "review-options" && method === "GET") return (sendJson(res, 200, provisions.reviewOptions(id, url.searchParams.get("hash") ?? "")), true);
   if (parts.length !== 3 || method !== "POST") return false;
   const body = await readJson(req);
   switch (parts[2]) {
     case "answers": return (sendJson(res, 200, service.answer(id, { questionId: body.questionId, answer: body.answer, answers: body.answers, hash: body.hash }, placeOf(req))), true);
     case "accept": return (sendJson(res, 200, service.acceptNoTeam(id, body.hash, body.proceed === true)), true);
+    case "start-review": {
+      if (!provisions || req.headers["x-workbench-device"] !== undefined) throw new HttpError(403, "pc_only", "팀 구성은 PC에서 확정해 주세요.");
+      const options = provisions.reviewOptions(id, typeof body.hash === "string" ? body.hash : "");
+      const card = cards && (await cards.list()).cards.find(entry => entry.kind === "plan_approval" && entry.subject.proposalId === id && entry.subject.proposalHash === body.hash);
+      const approval = await service.approveReview(id, body.hash, body.review, options, hash => provisions.precheck(id, hash), () => {
+        provisions.reserveTeam(id);
+        if (card) cards?.recordTeamReview(card);
+      }, body.proceed === true);
+      const provision = await provisions.start(id);
+      return (sendJson(res, 200, { ...approval, provision, provisionProblem: null }), true);
+    }
     case "approve": {
       // 0.5.8 51d: a no-team answer is never approved into a team (409 with the line naming 「이대로 받기」).
       service.refuseNoTeam(id, typeof body.hash === "string" ? body.hash : null);
@@ -179,6 +191,7 @@ async function handleTeams(provisions: ProvisionService, req: IncomingMessage, r
   }
   if (parts.length === 3 && parts[2] === "access" && method === "POST") {
     const body = await readJson(req);
+    if (typeof body.memberId === "string" && (body.access === "plan" || body.access === "inherit") && typeof body.revision === "number" && Number.isSafeInteger(body.revision)) return (sendJson(res, 200, await provisions.setMemberAccess(id, body.memberId, body.access, body.revision)), true);
     if (typeof body.localAccess !== "boolean" || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision)) throw new HttpError(400, "team_access", "팀 접근 방식과 확인한 판이 필요합니다.");
     return (sendJson(res, 200, await provisions.setLocalAccess(id, body.localAccess, body.revision)), true);
   }

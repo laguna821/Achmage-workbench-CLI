@@ -39,6 +39,7 @@ export type PolicyContext = {
   gatewayServers?: string[];
   /** Owner selected local work for this team's member and this turn. */
   localTeam?: boolean;
+  memberScope?: Pick<import("@workbench/contracts").MemberStartSettings, "writePaths" | "projectReadsOnly" | "excludedMcp"> | null;
   projectPreview?: boolean;
   sessionId?: string;
   /** For the deny list: the best place a word reaches, also through a broken link (default `denyResolve`). */
@@ -319,8 +320,9 @@ export function placeOutside(parsed: Extract<ParsedLine, { ok: true }>, cwd: str
 function insideGrant(context: PolicyContext, request: PermissionRequest, resolveWord: (path: string, cwd: string) => string | null): string | null {
   const grant = context.grant!;
   const project = context.project;
-  const writable = (path: string) => context.localTeam === true || (grant.files.write === "project" ? inside(project, path) : grant.files.write.some((entry) => placeEntryHolds(entry, path, project, resolveWord)));
-  const readable = (path: string) => grant.files.read === "anywhere" || inside(project, path) || writable(path) || (context.readable ?? []).some((root) => inside(root, path))
+  const writable = (path: string) => (context.memberScope?.writePaths == null || (inside(project, path) && context.memberScope.writePaths.some(entry => placeEntryHolds(entry, path, project, resolveWord))))
+    && (context.localTeam === true || (grant.files.write === "project" ? inside(project, path) : grant.files.write.some((entry) => placeEntryHolds(entry, path, project, resolveWord))));
+  const readable = (path: string) => context.memberScope?.projectReadsOnly ? inside(project, path) : grant.files.read === "anywhere" || inside(project, path) || writable(path) || (context.readable ?? []).some((root) => inside(root, path))
     || (grant.files.readPaths ?? []).some((entry) => placeEntryHolds(entry, path, project, resolveWord));
   if (request.unresolved) return null;
   switch (request.kind) {
@@ -341,6 +343,7 @@ function insideGrant(context: PolicyContext, request: PermissionRequest, resolve
       // that name (`gatewayServers`), never by the name alone (a project `.mcp.json` could define one).
       const registered = (context.gatewayServers ?? []).includes(server);
       if (GATEWAY_TOOLS.has(server) && registered) return `tools:${server}`;
+      if (context.memberScope?.excludedMcp?.includes(`mcp:${target}`)) return null;
       const entry = grant.tools.find((tool) => tool === `mcp:${target}` || (tool.startsWith("workbench-") && tool === server && registered));
       return entry ? `tools:${entry}` : context.localTeam && !server.startsWith("workbench-") ? "team:local-tool" : null;
     }

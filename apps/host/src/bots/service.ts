@@ -1,3 +1,5 @@
+import { reviewedDraft } from "./start-review.ts";
+import { revisionHash } from "./hash.ts";
 import { randomUUID } from "node:crypto";
 import type { CreateSessionRequest, ProjectNote, ProjectProposal, ProposalApproval, ProposalDraft, ProposalEntrance, ProposalRevision, ProposalSummary, ProposalView, Provider, ReadinessItem, RequestActor, Session, TranscriptItem, Work, WorkbenchEvent } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
@@ -378,6 +380,29 @@ export class BotService {
    * PROPOSAL_CHANGED); the same approval twice answers the same result. Open questions without an answer block it
    * unless the person chose 그대로 진행 (`proceed`). Nothing is provisioned here: unit B3 keys on `provisionId`.
    */
+  async approveReview(id: string, hash: unknown, review: unknown, options: import("@workbench/contracts").TeamReviewOptions,
+    precheck: (hash: string) => void, reserve: () => void, proceed: boolean): Promise<ProposalApproval> {
+    const record = this.record(id);
+    const base = this.options.store.revisions(id).find(entry => entry.hash === hash);
+    if (!record.creatorSessionId || this.reentryOf(id) || base?.kind === "new_expert") throw new HttpError(403, "pc_only", "PC에서 꾸리는 프로젝트 팀의 작전지도를 열어 주세요.");
+    if (!base || isNoTeam(base)) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+    const draft = reviewedDraft(base, review, options, this.options.scrub, !record.approvedHash);
+    const reviewedHash = revisionHash(draft);
+    if (record.approvedHash) return this.approve(id, reviewedHash, proceed);
+    const folder = this.options.works().get(record.workId ?? "")?.cwd ?? null;
+    const { roles, items } = await this.readiness(draft, folder);
+    return this.options.store.transaction(() => {
+      const now = this.record(id);
+      if (now.approvedHash) return this.approve(id, reviewedHash, proceed);
+      if (!OPEN_STATES.has(now.state) || this.options.store.current(id)?.revision.hash !== hash) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
+      precheck(base.hash);
+      const { revision } = this.options.store.append(id, { ...draft, roles }, items, { kind: "person" }, this.now(), () => undefined);
+      const approval = this.approve(id, revision.hash, proceed);
+      reserve();
+      return approval;
+    });
+  }
+
   approve(id: string, hash: unknown, proceed = false): ProposalApproval {
     if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) throw new HttpError(400, "hash", "어느 판을 승인하는지 알 수 없습니다. 계획을 다시 열어 주세요.");
     this.record(id);

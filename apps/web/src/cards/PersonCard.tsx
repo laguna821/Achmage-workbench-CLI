@@ -4,7 +4,7 @@ import type { Api } from "../api.ts";
 import { Icon } from "../components/Icon.tsx";
 import { codeOf, errorLine, teamApi } from "../team/team-api.ts";
 import { grantAdded, markContinued, when } from "../team/team-words.ts";
-import { LOCAL_TEAM_ACCESS } from "../team/TeamControls.tsx";
+import { TeamStartSheet } from "../team/TeamStartSheet.tsx";
 import { cardsApi } from "./cards-api.ts";
 import { basisSize, showsRequest, decidedLine, kindTitle, LONG_BASIS, NOTHING_UNTIL_PRESSED, PASSAGE_TITLE, PAUSED_REASON, PRIMARY, REFRAME_EFFECT, REFRAME_LABEL, reframeOffered, revisionWord, sends, subjectLine, WIDENS } from "./card-words.ts";
 import { extraFor, recordDecision } from "./use-cards.ts";
@@ -53,7 +53,7 @@ export function CardView({ api, card, onReload, onDecided, paused = false, first
   const [busy, setBusy] = useState<string | null>(null);
   const [line, setLine] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const [useLocal, setUseLocal] = useState(true);
+  const [reviewing, setReviewing] = useState(false);
   const [decided, setDecided] = useState<{ decision: CardDecision; extra: string[] } | null>(null);
   // 53b (review note): a long draft folded under its basis is read before it is handed over — 「내가 보낸다」 waits for one opening.
   const [opened, setOpened] = useState(false);
@@ -63,10 +63,11 @@ export function CardView({ api, card, onReload, onDecided, paused = false, first
   const ownerTeam = !command.phone && card.subject.localAccessChoice === true;
   if (decided) return <DecidedLine card={card} decision={decided.decision} extra={decided.extra} />;
   const choose = (choice: CardChoice) => {
+    if (choice.id === "approve" && ownerTeam) { setReviewing(true); return; }
     if (choice.text && choice.id === "answer" && !text.trim()) { setLine("답을 적어 주세요."); return; }
     if (choice.text && choice.id === "rewrite" && !text.trim()) { setLine("팀원에게 보낼 고칠 점을 한 줄 적어 주세요."); return; }
     setBusy(choice.id); setLine(null);
-    void cardsApi(api).decide(card.id, { choiceId: choice.id, revision: card.revision, ...(choice.id === "approve" && ownerTeam && useLocal ? { localAccess: true } : {}), ...(choice.text && text.trim() ? { text: text.trim() } : {}) }).then(
+    void cardsApi(api).decide(card.id, { choiceId: choice.id, revision: card.revision, ...(choice.text && text.trim() ? { text: text.trim() } : {}) }).then(
       async (decision) => {
         // 0.5.7 kept: what 「범위에 추가」 put in, read from the grant's newest revision (the decision says only that it was chosen).
         const extra = card.kind === "hold" && choice.widens && card.subject.workId ? await addedLines(api, card.subject.workId, card.createdAt) : [];
@@ -104,7 +105,7 @@ export function CardView({ api, card, onReload, onDecided, paused = false, first
       <p className="entry-body person-card-judgement"><span className="person-card-label">정할 것</span> {card.judgement}</p>
       {card.systemInitiated ? <p className="entry-note person-card-quiet" data-nothing-until-pressed="">{NOTHING_UNTIL_PRESSED}</p> : null}
       <div className="person-card-choices" role="group" aria-label="고를 수 있는 것">
-        {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} disabled={Boolean(busy)} onChange={(event) => setUseLocal(event.target.checked)} /> 팀 풀오토 · 내 PC 전체 접근 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
+        {reviewing && ownerTeam && card.subject.proposalId && card.subject.proposalHash && <TeamStartSheet api={api} proposalId={card.subject.proposalId} hash={card.subject.proposalHash} onClose={() => setReviewing(false)} onStarted={() => { setReviewing(false); onReload(); }} />}
         {textChoice ? (
           <textarea className="team-answer-field person-card-text" rows={2} value={text} aria-label={textChoice.label} placeholder={textChoice.id === "answer" ? "답을 적어 주세요" : textChoice.id === "rewrite" ? "「고쳐서 다시」: 팀원에게 보낼 고칠 점 한 줄" : "적을 말 (없어도 됩니다)"}
             onChange={(event) => setText(event.target.value)} disabled={Boolean(busy) || (paused && sends(textChoice.id))} />
@@ -118,10 +119,10 @@ export function CardView({ api, card, onReload, onDecided, paused = false, first
               <button type="button" className={choice.id === primary || (!card.choices.some((entry) => entry.id === primary) && choice === card.choices[0]) ? "button primary" : "button"}
                 disabled={Boolean(busy) || off || (choice.text === true && choice.id === "answer" && !text.trim())} aria-busy={busy === choice.id || undefined}
                 title={notHere ? command.why : unread ? UNREAD_DRAFT : off ? PAUSED_REASON : undefined} aria-describedby={`${basisId}-${choice.id}`} onClick={() => choose(choice)}>
-                {busy === choice.id ? "보내는 중…" : choice.label}
+                {busy === choice.id ? "보내는 중…" : ownerTeam && choice.id === "approve" ? "팀 구성 검토" : choice.label}
               </button>
               <span className="person-card-effect" id={`${basisId}-${choice.id}`}>
-                <span className="person-card-label">고르면</span> {choice.effect}
+                <span className="person-card-label">고르면</span> {ownerTeam && choice.id === "approve" ? "팀원별 목표·모델·권한을 확인하는 창을 엽니다." : choice.effect}
                 {choice.widens ? <span className="person-card-widens" data-widens-line=""><Icon name="unlock" size={13} /> {WIDENS}</span> : null}
                 {choice.outward ? <span className="person-card-widens">바깥으로 나갑니다</span> : null}
                 {unread ? <span className="person-card-widens" data-unread-draft="">{UNREAD_DRAFT}</span> : null}

@@ -73,6 +73,9 @@ export function handoverName(entry: HandoverRef): string {
 
 export type StepRequestInput = {
   browser?: boolean;
+  reviewedRole?: { duty: string; leaves: string };
+  commonInstructions?: string;
+  memberInstructions?: string;
   projectTitle: string;
   runTitle: string;
   goal: string;
@@ -102,6 +105,9 @@ export function stepRequest(input: StepRequestInput): string {
   lines.push(`[프로젝트 팀 단계 요청 v${STEP_REQUEST_VERSION}] 프로젝트 「${keep(input.projectTitle, 120)}」 · 일감 「${keep(input.runTitle, 120)}」`);
   lines.push(`${step.seq}단계(${input.stepsTotal}단계 중, ${KIND_LABEL[step.kind]}) · 맡은 역할: ${keep(step.role ?? "팀원", 40)} · 시도 ${step.attempt}`);
   lines.push(`목표: ${keep(input.goal, 600)}`);
+  if (input.reviewedRole) lines.push(`이 역할의 목표와 결과: ${keep(input.reviewedRole.duty, 400)} → ${keep(input.reviewedRole.leaves, 400)}`);
+  if (input.commonInstructions) lines.push(`팀 공통 지시(사람이 확정): ${keep(input.commonInstructions, 2000)}`);
+  if (input.memberInstructions) lines.push(`이 팀원에게 남긴 지시: ${keep(input.memberInstructions, 1200)}`);
   if (input.request) lines.push(`사람이 맡긴 일(이번 일감에 사람이 쓴 말): ${keep(input.request, 500)} — 승인한 계획의 이 단계를 이 일에 맞춰 하세요.`);
   lines.push(`이번 단계에서 할 일: ${keep(step.instruction, 600)}`);
   if (input.browser && step.sessionId) {

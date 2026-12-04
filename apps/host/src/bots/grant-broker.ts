@@ -57,6 +57,7 @@ export type GrantBrokerOptions = {
   member?: (sessionId: string) => boolean;
   projectPreview?: (sessionId: string) => boolean;
   localMember?: (sessionId: string, teamId: string) => boolean;
+  memberScope?: (sessionId: string, teamId: string) => import("@workbench/contracts").MemberStartSettings | null;
 };
 
 /** The ready-made read-only grant: reads anywhere outside the deny list, reading the project's other conversations, safe fetches; nothing written, run or sent. */
@@ -579,6 +580,7 @@ export class GrantBroker {
       grant, provider: view.provider, project: realTarget(view.cwd, "/"), unattended, now: this.now(), fixed: this.options.fixed(),
       resolve: plainResolve, denyResolve, readable: this.options.readable ?? [],
       localTeam: this.localMember(view, grant),
+      memberScope: grant && "teamId" in grant.subject && view.sessionId ? this.options.memberScope?.(view.sessionId, grant.subject.teamId) : null,
       projectPreview: view.sessionId ? this.options.projectPreview?.(view.sessionId) : false,
       sessionId: view.sessionId,
       gatewayServers: view.sessionId ? this.options.gatewayServers?.(view.sessionId) ?? [] : [],

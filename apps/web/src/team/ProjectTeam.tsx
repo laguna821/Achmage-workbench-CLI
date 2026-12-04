@@ -4,7 +4,7 @@ import type { Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { grantRowState, heldStepRowState, runRowState, stepRowState } from "../row-state.ts";
 import { MemberToolStatus } from "./MemberToolStatus.tsx";
-import { LOCAL_TEAM_ACCESS, TeamControls } from "./TeamControls.tsx";
+import { LOCAL_TEAM_ACCESS, TeamControls, MemberAccessPicker } from "./TeamControls.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { EngineMark } from "../components/EngineMark.tsx";
 import { StateMark, StateWord } from "../components/StateMark.tsx";
@@ -85,6 +85,11 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
                     <span className="team-member-name">{member.name}</span>
                     <StateWord state={(() => { const step = word?.stepId ? steps.find((entry) => entry.id === word.stepId) : undefined; return step ? heldStepRowState(step) : stepRowState(word?.state ?? null); })()} />
                   </button>
+                  {!command.phone && <details className="team-start-member-config"><summary>실행 설정</summary>
+                    <MemberAccessPicker api={api} team={team} member={member} onChange={reload} />
+                    <small>승인한 모델 · {member.startSettings?.model ?? "엔진·프로필 기본값"} / {member.startSettings?.effort ?? "기본 강도"}</small>
+                    <small>최근 엔진 보고 · {(member.sessionId && state.sessions[member.sessionId]?.engineModel) || "아직 보고 없음"}{member.sessionId && state.sessions[member.sessionId]?.engineEffort ? " / " + state.sessions[member.sessionId]?.engineEffort : ""}</small>
+                  </details>}
                   {member.expertId ? <LentExpert state={state} expertId={member.expertId} onOpenWork={onOpenWork} /> : null}
                 </span>
               );

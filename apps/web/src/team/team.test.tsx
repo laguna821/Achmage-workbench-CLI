@@ -25,7 +25,7 @@ function fakeApi(route: Route): Api & { calls: Call[] } {
     request: vi.fn(async (method: string, path: string, body?: unknown) => {
       const call = { method, path, body };
       calls.push(call);
-      const answer = route(call);
+      const answer = path.includes("/review-options?") ? { hostId: "test", defaults: {}, engines: [] } : route(call);
       if (answer instanceof Error) throw answer;
       return answer;
     }),
@@ -63,6 +63,8 @@ describe("one state word per step (row-state.ts)", () => {
   it("names each step in the plan's words; delivered is not done", () => {
     expect(stepRowState("dispatched")?.word).toBe("전달됨");
     expect(stepRowState("dispatched")?.id).not.toBe("done");
+    expect(stepRowState("turn_done")?.glyph).toBe("clock");
+    expect(stepRowState("turn_done")?.word).toContain("검토 대기");
     expect(stepRowState("verified")?.word).toBe("확인됨");
     expect(stepRowState("waiting_person")?.word).toBe("사람 기다림");
     expect(stepRowState("waiting_external")?.word).toBe("회신 기다림");
@@ -93,38 +95,43 @@ describe("the live 작전지도 beside the creator", () => {
     expect(document.body.textContent).not.toMatch(/[a-f0-9]{64}|\{"/);
   });
 
-  it("sends the hash of the revision on screen", async () => {
-    const api = fakeApi((call) => (call.method === "GET" ? proposalView([revision(HASH_1)]) : { proposalId: "p1", hash: HASH_1, provisionId: "op1", approvedAt: 3, state: "approved", provision: null, provisionProblem: null }));
+  it("opens the review without a submission, preserves the draft and sends the reviewed hash on the final click", async () => {
+    const api = fakeApi(call => call.method === "GET" ? proposalView([revision(HASH_1)]) : { proposalId: "p1", provisionId: "op1" });
     panel(api);
-    fireEvent.click(await screen.findByRole("button", { name: "이 판(1판)으로 팀 만들기" }));
-    await waitFor(() => expect(api.calls.some((call) => call.path === "/api/bots/proposals/p1/approve")).toBe(true));
-    expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1, localAccess: true });
+    fireEvent.click(await screen.findByRole("button", { name: "팀 구성 검토" }));
+    const common = await screen.findByLabelText("팀 공통으로 남길 마지막 지시");
+    fireEvent.change(common, { target: { value: "미확인 근거 표시" } });
+    fireEvent.click(screen.getByRole("button", { name: "작전지도로 돌아가기" }));
+    expect(api.calls.filter(c => c.method === "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "팀 구성 검토" }));
+    expect((await screen.findByLabelText("팀 공통으로 남길 마지막 지시") as HTMLTextAreaElement).value).toBe("미확인 근거 표시");
+    fireEvent.click(screen.getByRole("button", { name: "이 구성으로 시작" }));
+    await waitFor(() => expect(api.calls.find(c => c.path.endsWith("/start-review"))?.body).toMatchObject({ hash: HASH_1, review: { localAccess: true, instructions: "미확인 근거 표시" } }));
   });
 
-  it("a 409 '제안이 바뀌었습니다' reads the plan again, says so in place, and the key then carries the new revision", async () => {
+  it("keeps the person's edits when a stale approval reloads the new revision", async () => {
     let revisions = [revision(HASH_1)];
-    const api = fakeApi((call) => {
+    const api = fakeApi(call => {
       if (call.method === "GET") return proposalView(revisions);
-      revisions = [revision(HASH_1), revision(HASH_2, { goal: "요청서 준비까지만 한다." })];
-      return refuse(409, "proposal_changed", "제안이 바뀌었습니다. 다시 확인해 주세요.");
+      revisions = [...revisions, revision(HASH_2, { goal: "요청서 준비까지만 한다." })];
+      return refuse(409, "proposal_changed", "새 판이 있습니다.");
     });
     panel(api);
-    fireEvent.click(await screen.findByRole("button", { name: "이 판(1판)으로 팀 만들기" }));
-    await screen.findByText("제안이 바뀌었습니다. 새 판을 읽은 뒤 다시 눌러 주세요.");
-    const key = await screen.findByRole("button", { name: "이 판(2판)으로 팀 만들기" });
-    expect(key.getAttribute("data-hash")).toBe(HASH_2);
-    expect(screen.getByText("요청서 준비까지만 한다.")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "팀 구성 검토" }));
+    fireEvent.change(await screen.findByLabelText("팀 공통으로 남길 마지막 지시"), { target: { value: "보존할 문장" } });
+    fireEvent.click(screen.getByRole("button", { name: "이 구성으로 시작" }));
+    await screen.findByText("요청서 준비까지만 한다.");
+    expect((screen.getByLabelText("팀 공통으로 남길 마지막 지시") as HTMLTextAreaElement).value).toBe("보존할 문장");
   });
 
-  it("unanswered questions offer 그대로 진행, which approves with proceed", async () => {
-    const asked = revision(HASH_1, { openQuestions: [{ id: "q1", text: "요청서 준비까지인가요, 수정 완료 확인까지인가요?", choices: ["요청서 준비까지", "수정 완료 확인까지"], recommended: "수정 완료 확인까지" }] });
-    const api = fakeApi((call) => (call.method === "GET" ? proposalView([asked]) : { proposalId: "p1", hash: HASH_1, provisionId: "op1", approvedAt: 3, state: "approved", provision: null, provisionProblem: null }));
+  it("shows unanswered questions and includes the choice to proceed with the final approval", async () => {
+    const asked = revision(HASH_1, { openQuestions: [{ id: "q1", text: "범위는?", recommended: "수정 완료 확인까지" }] });
+    const api = fakeApi(call => call.method === "GET" ? proposalView([asked]) : { proposalId: "p1", provisionId: "op1" });
     panel(api);
-    fireEvent.click(await screen.findByRole("button", { name: "이 판(1판)으로 팀 만들기" }));
-    expect(api.calls.some((call) => call.path.endsWith("/approve"))).toBe(false);
-    expect(screen.getByText(/답하지 않은 질문이 1개 있습니다/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "그대로 진행" }));
-    await waitFor(() => expect(api.calls.find((call) => call.path.endsWith("/approve"))?.body).toEqual({ hash: HASH_1, proceed: true, localAccess: true }));
+    fireEvent.click(await screen.findByRole("button", { name: "팀 구성 검토" }));
+    await screen.findByText("답하지 않은 질문 1개 · 추천안 적용");
+    fireEvent.click(screen.getByRole("button", { name: "이 구성으로 시작" }));
+    await waitFor(() => expect(api.calls.find(c => c.path.endsWith("/start-review"))?.body).toMatchObject({ hash: HASH_1, proceed: true }));
   });
 
   it("a question answered from the plan's side posts its answer with the shown hash", async () => {
@@ -178,7 +185,9 @@ describe("the live 작전지도 beside the creator", () => {
   it("another team in the project: the line naming it, nothing else", async () => {
     const api = fakeApi((call) => (call.method === "GET" ? proposalView([revision(HASH_1)]) : refuse(409, "team_exists", "이 프로젝트에는 이미 팀이 있습니다: 「수정 요청서 다시 내기」.")));
     panel(api);
-    fireEvent.click(await screen.findByRole("button", { name: "이 판(1판)으로 팀 만들기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "팀 구성 검토" }));
+    await screen.findByLabelText("팀 공통으로 남길 마지막 지시");
+    fireEvent.click(screen.getByRole("button", { name: "이 구성으로 시작" }));
     expect(await screen.findByText("이 프로젝트에는 이미 팀이 있습니다: 「수정 요청서 다시 내기」.")).toBeTruthy();
   });
 

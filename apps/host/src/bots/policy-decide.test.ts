@@ -123,6 +123,14 @@ function expected(engine: Provider, kind: Kind, scenario: Scenario): PolicyDecis
 }
 
 describe("the generated table: engine × kind × scenario", () => {
+  it.each(ENGINES)("checks a reviewed member's file edit on %s against both the team and member paths", engine => {
+    const own = join(project, "src", "review.md"), other = join(project, "src", "slides.html");
+    const ctx = context({ provider: engine, memberScope: { writePaths: ["src/review.md"], projectReadsOnly: true, excludedMcp: ["mcp:docs/search"] } });
+    expect(decide(ctx, TEAM, build(engine, "edit", own)).decision).toBe("allow");
+    expect(decide(ctx, TEAM, build(engine, "edit", other)).decision).toBe("hold");
+    expect(decide(ctx, TEAM, build(engine, "mcp", "docs/search")).decision).toBe("hold");
+    expect(decide({ ...ctx, memberScope: { writePaths: [] } }, TEAM, build(engine, "edit", own)).decision).toBe("hold");
+  });
   const rows: [Provider, Kind, Scenario, PolicyDecision["decision"]][] = [];
   for (const engine of ENGINES) for (const kind of KINDS) for (const scenario of ["inside", "outside", "deny", "effect"] as Scenario[]) {
     const want = expected(engine, kind, scenario);

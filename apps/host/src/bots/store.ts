@@ -57,7 +57,7 @@ export class BotStore {
     if (!columns.includes("reentry")) db.exec(`ALTER TABLE project_proposals ADD COLUMN reentry TEXT`);
   }
 
-  private transaction<T>(run: () => T): T {
+  transaction<T>(run: () => T): T {
     // 0.5.8 55a: inside the caller's transaction (an amended plan applied as one transition) — part of it.
     if (this.db.isTransaction) return run();
     this.db.exec("BEGIN IMMEDIATE");

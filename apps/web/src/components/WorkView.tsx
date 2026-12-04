@@ -41,7 +41,8 @@ import { paneDrag, usePaneActions, useNoteDrop } from "../panedrag.ts";
 import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
 import { MemberCards } from "../team/StepCards.tsx";
-import { TeamAccessButton } from "../team/TeamControls.tsx";
+import { memberAccess } from "@workbench/contracts";
+import { MemberAccessPicker, TeamAccessButton } from "../team/TeamControls.tsx";
 import { botsVersion, useWorkTeam } from "../team/use-team.ts";
 import { TalkHeader } from "../talk/TalkHeader.tsx";
 import { AskHeader } from "../ask/Ask.tsx";
@@ -416,9 +417,12 @@ export function WorkView({
   const memberTeamId = active?.teamMember?.teamId;
   const { data: teamData, reload: reloadTeam } = useWorkTeam(api, memberTeamId ? work.id : null, botsVersion(state.pkm));
   const memberTeam = teamData?.team && teamData.team.id === memberTeamId ? teamData.team : null;
+  const teamMember = memberTeam?.members.find(member => member.sessionId === active?.id);
   const pendingTeamAccess = useMemo(() => !api.isRemote && memberTeam?.state === "active"
-    ? <TeamAccessButton api={api} team={memberTeam} pending onChange={reloadTeam} /> : undefined,
-    [api, memberTeam, reloadTeam]);
+    ? (teamMember && memberAccess(teamMember) === "plan"
+      ? <MemberAccessPicker api={api} team={memberTeam} member={teamMember} onChange={reloadTeam} />
+      : <TeamAccessButton api={api} team={memberTeam} pending onChange={reloadTeam} />) : undefined,
+    [api, memberTeam, teamMember, reloadTeam]);
   const canUseEngineFull = !memberTeamId && !active?.expert && !active?.ask;
   // A document AI whose document was deleted: history only, until the document comes back from 보관함.
   const retiredDoc = active?.documentAgent && !state.artifacts[active.documentAgent.artifactId] ? active.documentAgent.artifactId : null;

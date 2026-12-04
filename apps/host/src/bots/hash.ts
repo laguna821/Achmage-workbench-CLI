@@ -26,6 +26,7 @@ export function hashedContent(draft: ProposalDraft): unknown {
     properties: draft.properties,
     roles: draft.roles.map((role) => ({ ...role, skills: role.skills.map((skill) => skill.name) })),
     steps: draft.steps,
+    ...(draft.startReview ? { startReview: draft.startReview } : {}),
     grant: draft.grant,
     openQuestions: draft.openQuestions,
     // (C4) The expert part of a `new_expert` plan; absent for the team kinds, so their hashes are as before.

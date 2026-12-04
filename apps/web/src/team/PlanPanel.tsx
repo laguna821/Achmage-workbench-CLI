@@ -12,7 +12,8 @@ import { amendApi } from "../amend/amend-api.ts";
 import { ResultReview } from "../amend/ResultReview.tsx";
 import { AmendPreviewBlock } from "../amend/AmendPreview.tsx";
 import { PlanQuestions } from "./PlanQuestions.tsx";
-import { TeamControls, LOCAL_TEAM_ACCESS } from "./TeamControls.tsx";
+import { TeamStartSheet } from "./TeamStartSheet.tsx";
+import { TeamControls } from "./TeamControls.tsx";
 import { botsVersion, useProposal, useWorkTeam } from "./use-team.ts";
 import { BASIS_ICON, BASIS_WORD, clock, evidenceLabel, grantLines, outsideWarning } from "./team-words.ts";
 import { ProvisionProgress } from "./ProvisionProgress.tsx";
@@ -82,7 +83,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
   const [approval, setApproval] = useState<ProposalApproval | null>(null);
   const revision = view?.proposal.revisions.at(-1) ?? null;
   const number = view?.proposal.revisions.length ?? 0;
-  const [useLocal, setUseLocal] = useState(true);
+  const [reviewing, setReviewing] = useState(false);
   const target = revision && (revision.kind === "team_in_project" || revision.kind === "join_existing") ? revision.targetWorkId ?? view?.proposal.workId ?? null : null;
   const managing = useWorkTeam(api, api.isRemote ? null : target, version);
   const existing = managing.data?.team;
@@ -168,7 +169,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
     if (!revision) return;
     const hash = revision.hash;
     setBusy(true); setLine(null);
-    void teamApi(api).approve(proposal.id, hash, proceed, ownerTeam && useLocal).then(
+    void teamApi(api).approve(proposal.id, hash, proceed).then(
       (answer) => { setApproval(answer); setAsk(null); if (answer.provisionProblem) setLine(answer.provisionProblem); reload(); },
       (reason) => {
         const code = codeOf(reason);
@@ -197,7 +198,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
     void cardsApi(api).list().then((list) => {
       const fresh = list.cards.find((entry) => (entry.kind === "plan_approval" || entry.kind === "amend_approval") && entry.subject.proposalId === proposalId && entry.basis.documents[0]?.revision === number) ?? null;
       if (!fresh) throw new ApiRequestError(409, { code: "proposal_changed", message: "제안이 바뀌었습니다. 새 판을 읽은 뒤 다시 눌러 주세요." });
-      return cardsApi(api).decide(fresh.id, { choiceId: approveChoice.id, revision: fresh.revision, ...(ownerTeam && useLocal ? { localAccess: true } : {}) });
+      return cardsApi(api).decide(fresh.id, { choiceId: approveChoice.id, revision: fresh.revision });
     }).then(
       (decision) => { recordDecision(decision); setAsk(null); if (!/승인했습니다\. 만드는 중입니다\./.test(decision.line)) setLine(decision.line.replace(/^PC에서 승인했습니다\. /, "")); reload(); reloadCards(); reloadPreview(); },
       (reason) => {
@@ -211,6 +212,7 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
 
   return (
     <section className="team-plan" aria-label={title} data-plan-kind={forExpert ? "expert" : "team"}>
+      {reviewing && ownerTeam && revision && <TeamStartSheet api={api} proposalId={proposal.id} hash={revision.hash} onClose={() => setReviewing(false)} onStarted={result => { setApproval(result); setReviewing(false); setAsk(null); reload(); reloadCards(); }} />}
       <div className="team-plan-scroll">
         <header className="team-plan-head">
           <h2 className="team-plan-title">{title}</h2>
@@ -350,9 +352,13 @@ export function PlanPanel({ api, state, proposalId, onOpenSession, onOpenDocumen
             {busy ? "보내는 중…" : unanswered.length ? `그대로 승인(정할 것 ${unanswered.length}개는 추천대로)` : `이 판(${number}판)으로 바꾸기`}
           </button>
         </footer>
+      ) : revision && !approved && CLOSED_LINE[proposal.state] === undefined && ownerTeam ? (
+        <footer className="team-plan-foot">
+          <span className="team-plan-note">{line ?? "팀원별 목표·모델·권한을 확인하고 시작합니다."}</span>
+          <button type="button" className="button primary" data-hash={revision.hash} disabled={busy || Boolean(existing)} onClick={() => setReviewing(true)}>팀 구성 검토</button>
+        </footer>
       ) : revision && !approved && CLOSED_LINE[proposal.state] === undefined ? (
         <footer className="team-plan-foot">
-          {ownerTeam && <label className="team-plan-note"><input type="checkbox" checked={useLocal} onChange={(event) => setUseLocal(event.target.checked)} /> 팀 풀오토 · 내 PC 전체 접근 <span>{useLocal ? LOCAL_TEAM_ACCESS : "작전지도에 적은 범위로 진행합니다."}</span></label>}
           {approveChoice ? (
             <span className="team-plan-note" data-plan-effect="">{line ?? `고르면: ${approveChoice.effect} 고칠 곳은 대화에서 말하면 새 판이 됩니다.`}</span>
           ) : ask !== null ? (

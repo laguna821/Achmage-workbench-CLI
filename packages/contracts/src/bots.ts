@@ -295,7 +295,28 @@ export type ReadinessItem = { id: string; label: string; ok: boolean; detail: st
   /** 0.5.8 51d: a question for the person (not a refusal; `ok` stays true), e.g. MORE_STEPS_QUESTION. */
   ask?: string };
 
+/** Human choices for one member of this project. Absent on older plans and creator proposals. */
+export type MemberStartSettings = {
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  access: "inherit" | "plan";
+  browser: boolean;
+  writePaths: string[] | null;
+  projectReadsOnly?: boolean;
+  excludedMcp?: string[];
+};
+export type TeamReviewRole = MemberStartSettings & {
+  key: string; source: string | null; name: string; provider: Provider; duty: string; leaves: string;
+};
+export type TeamStartReview = { localAccess: boolean; instructions: string; roles: TeamReviewRole[]; assignments: string[] };
+export type TeamReviewOptions = {
+  hostId: string;
+  engines: { provider: Provider; installed: boolean; loggedIn: boolean | null; models: import("./index.ts").ModelOption[] }[];
+  defaults: Record<string, { provider: Provider; model: string | null; effort: string | null }>;
+};
 export type ProposalRole = {
+  startSettings?: MemberStartSettings;
   name: string;
   profileId?: string;
   expertId?: string;
@@ -395,6 +416,7 @@ export type ProposalRevision = {
   /** Properties (YAML) a new project is made with. */
   properties: Record<string, string[]>;
   roles: ProposalRole[];
+  startReview?: { baseHash: string; localAccess: boolean; instructions: string };
   steps: ProposalStep[];
   grant: GrantDraft;
   readiness: ReadinessItem[];
@@ -616,6 +638,10 @@ export type TeamMember = {
   id: string;
   /** The role's name in the plan. */
   name: string;
+  startSettings?: MemberStartSettings;
+  commonInstructions?: string;
+  reviewedRole?: { duty: string; leaves: string };
+  accessOverride?: "inherit" | "plan";
   profileId: string | null;
   /** An expert lent to the project: its role and a copy of its memory go with the member's conversation. */
   expertId: string | null;
@@ -625,6 +651,10 @@ export type TeamMember = {
   /** 0.5.8 55a: an approved amended plan no longer has this role — its conversation is kept, marked 「이 일감에서 빠짐」. */
   left?: { at: number; proposalId: string; line: string } | null;
 };
+
+export function memberAccess(member: TeamMember): "inherit" | "plan" {
+  return member.accessOverride ?? member.startSettings?.access ?? "inherit";
+}
 
 /** What the named provider session reported. A submitted ACP server can still be connecting. */
 export type TeamMcpServer = { name: string; state: "connected" | "supplied" | "pending" | "needs_auth" | "failed" | "disabled" | "unknown" };
@@ -834,7 +864,7 @@ export type WorkflowRun = {
   /** 0.5.7 B7: why the journal could not be written into the project note now (retried later), or null. */
   journalProblem?: string | null;
   /** 0.5.8 B5: paused by a person (멈춤): no new request goes to any step until 이어 가기; null / absent: not paused. */
-  paused?: { at: number; place: import("./cards.ts").CardPlace } | null;
+  paused?: { at: number; place: import("./cards.ts").CardPlace; recovered?: boolean } | null;
   /**
    * 0.5.8 Z2 (rule 10): what the person already answered for this run — the plan's questions answered at approval and the
    * members' questions answered on a card (normalised question → answer). A member asking the same again is answered from it.
@@ -887,7 +917,7 @@ export const RUN_STATE_LABEL: Record<RunState, string> = {
 };
 
 export const STEP_STATE_LABEL: Record<StepState, string> = {
-  pending: "대기", dispatched: "전달됨", running: "작업 중", turn_done: "끝났는지 확인 중", verified: "확인됨", waiting_person: "사람 기다림",
+  pending: "대기", dispatched: "전달됨", running: "작업 중", turn_done: "결과 제출 · 검토 대기", verified: "확인됨", waiting_person: "사람 기다림",
   waiting_tool: "도구 복구 대기", waiting_external: "회신 기다림", rework: "다시 작업", failed: "실패", needs_check: "결과 확인 필요", skipped: "건너뜀",
   taken_over: "사람이 하는 중",
 };

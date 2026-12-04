@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import type { WorkbenchEvent } from "@workbench/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkbenchEvent, ProviderStatus } from "@workbench/contracts";
 import type { HttpError } from "../errors.ts";
 import { readDraft } from "./draft.ts";
 import { gatewayBots, type GatewayBots } from "./gateway.ts";
@@ -50,6 +50,45 @@ async function serve(r: Rig) {
 }
 
 describe("/api/bots provisioning and teams", () => {
+  it("reviews the exact owner plan, persists the chosen members before starting, and can replay a lost response", async () => {
+    const r = rig(newDir());
+    const { work } = personProject(r);
+    const { bots, call } = await serve(r);
+    vi.spyOn(r.manager, "engineStatus").mockImplementation(provider => ({ provider, installed: true, loggedIn: true, models: [{ id: provider + "-fixture", label: provider, efforts: ["high"], defaultEffort: "high", isDefault: true, description: null }] }) as ProviderStatus);
+    const p = offered(r, work.id, {}, "owner-creator");
+    const route = `/api/bots/proposals/${p.id}`;
+    const base = r.store.bots.current(p.id)!.revision;
+    const options = await call("GET", route + "/review-options?hash=" + p.hash);
+    expect(options.body.engines).toHaveLength(3);
+    expect(bots.provisions.teams(work.id)).toHaveLength(0);
+    const roles = base.roles.map((role, i) => ({ key: "m" + i, source: role.name, name: role.name + " 담당", provider: i === 0 ? "codex" : "gemini", duty: role.duty, leaves: role.leaves,
+      access: i === 0 ? "plan" : "inherit", writePaths: i === 0 ? ["검토.md"] : null, browser: i !== 0, model: (i === 0 ? "codex" : "gemini") + "-fixture", effort: "high", instructions: "개별 지시 " + i }));
+    const review = { localAccess: true, instructions: "공통 검토 기준", roles, assignments: base.steps.map(step => roles.find(r => r.source === step.role)!.key) };
+    const body = { hash: p.hash, review };
+    expect((await call("POST", route + "/start-review", body, { "x-workbench-device": "phone" })).status).toBe(403);
+    expect((await call("POST", route + "/start-review", { ...body, review: { ...review, assignments: [] } })).status).toBe(400);
+    expect(r.store.bots.revisions(p.id)).toHaveLength(1);
+    const [first, duplicate] = await Promise.all([call("POST", route + "/start-review", body), call("POST", route + "/start-review", body)]);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(duplicate.body.provisionId).toBe(first.body.provisionId);
+    const [team] = bots.provisions.teams(work.id);
+    expect(bots.provisions.teams(work.id)).toHaveLength(1);
+    expect(team?.localAccess).toBe(true);
+    expect(r.store.bots.revisions(p.id)).toHaveLength(2);
+    expect(r.manager.view.sessions.get(team!.members[0]!.sessionId!)).toMatchObject({ provider: "codex", model: "codex-fixture", effort: "high", browser: false });
+    expect(team!.members[0]).toMatchObject({ commonInstructions: review.instructions, startSettings: { access: "plan", writePaths: ["검토.md"], instructions: "개별 지시 0" } });
+    expect(team!.members[1]?.provider).toBe("gemini");
+    const change = { memberId: team!.members[0]!.id, access: "inherit", revision: team!.revision };
+    expect((await call("POST", "/api/bots/teams/" + team!.id + "/access", change, { "x-workbench-device": "phone" })).status).toBe(403);
+    expect((await call("POST", "/api/bots/teams/" + team!.id + "/access", change)).status).toBe(200);
+    expect(bots.provisions.team(team!.id).members[0]?.accessOverride).toBe("inherit");
+    expect((await call("POST", "/api/bots/teams/" + team!.id + "/access", change)).status).toBe(409);
+    const approved = r.store.bots.current(p.id)!.revision;
+    expect(approved.hash).not.toBe(p.hash);
+    expect(approved.steps[0]?.role).toBe(roles[0]?.name);
+    expect(approved.startReview?.baseHash).toBe(p.hash);
+    expect((await call("POST", route + "/start-review", { ...body, review: { ...review, instructions: "다른 지시" } })).status).toBe(409);
+  });
   it("records owner-selected access before the first run, and can change it without restarting or replacing the team", async () => {
     const r = rig(newDir());
     const { work } = personProject(r);

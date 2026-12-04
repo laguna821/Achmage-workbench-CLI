@@ -1,5 +1,5 @@
 import {
-  CARD_CHANGED, CARD_PLACE_LABEL, STOP_KINDS, WITHDRAW_AFTER_DAYS, isNoTeam,
+  memberAccess, CARD_CHANGED, CARD_PLACE_LABEL, STOP_KINDS, WITHDRAW_AFTER_DAYS, isNoTeam,
   type ApprovalGrant, type Case, type CardDecideInput, type CardDecision, type CardPassage, type CardPlace, type CardsList, type GrantDraft, type MemoryCandidate,
   type OutwardHandoff, type PermissionRequest, type PersonCard, type ProposalRevision, type ProposalView, type RunView, type StopKind, type Team, type WorkbenchEvent, type Work,
 } from "@workbench/contracts";
@@ -157,7 +157,7 @@ export class CardService {
       const team = this.options.team(run.teamId);
       const made = runCards({
         run, work: works.get(run.workId)?.title ?? null, folder: works.get(run.workId)?.cwd ?? null, scrub,
-        localAccess: team?.localAccess === true,
+        memberLocalAccess: id => team?.localAccess === true && team.members.some(member => member.id === id && memberAccess(member) === "inherit"),
         canRetryHold: this.options.runs.hooks.canRetryHold,
         additionProblem: (grantId, sessionId, request) => {
           const result = this.options.grants?.additionFor(grantId, sessionId, request);
@@ -261,6 +261,10 @@ export class CardService {
     const next = this.chain.then(() => this.decideNow(place, cardId, input), () => this.decideNow(place, cardId, input));
     this.chain = next.catch(() => undefined);
     return next;
+  }
+
+  recordTeamReview(item: PersonCard): CardDecision {
+    return this.options.store.add({ cardId: item.id, revision: item.revision, choiceId: "approve", place: "pc", at: this.now(), line: "PC에서 작전지도 최종 구성을 확인하고 시작했습니다." });
   }
 
   private async decideNow(place: CardPlace, cardId: string, raw: CardDecideInput | Record<string, unknown>): Promise<CardDecision> {

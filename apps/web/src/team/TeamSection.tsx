@@ -89,7 +89,12 @@ export function TeamSection({ api, state, work, folded, onFold, visibleSessionId
   const run = data?.run ?? null;
   const members = team.members.filter((member) => member.state === "active");
   const words = new Map(run?.members.map((member) => [member.memberId, member]) ?? []);
-  const lead = leadState(members, (member) => stepRowState(words.get(member.id)?.state ?? null))?.state ?? runRowState(run?.run.state);
+  const stateOfMember = (id: string) => {
+    const word = words.get(id);
+    const step = word?.stepId ? run?.run.steps.find(entry => entry.id === word.stepId) : undefined;
+    return step ? heldStepRowState(step) : stepRowState(word?.state);
+  };
+  const lead = leadState(members, member => stateOfMember(member.id))?.state ?? runRowState(run?.run.state);
   const here = folded && members.some((member) => member.sessionId === visibleSessionId);
   return (
     <InsideSection id="team" label="팀" count={members.length} folded={folded} here={here} lead={lead && lead.id !== "done" && lead.id !== "queued" ? lead : null}
@@ -100,7 +105,7 @@ export function TeamSection({ api, state, work, folded, onFold, visibleSessionId
             const word = words.get(member.id);
             const step = word?.stepId ? run?.run.steps.find((entry) => entry.id === word.stepId) : undefined;
             // 0.5.7 F1: a step held by a limit says so (never "작업 중").
-            const mark = step ? heldStepRowState(step) : stepRowState(word?.state ?? null);
+            const mark = stateOfMember(member.id);
             // An ended run asks nothing any more, whatever its last step still records.
             const ended = run?.run.state === "done" || run?.run.state === "cancelled" || run?.run.state === "failed";
             const waiting = !ended && step?.state === "waiting_person" && step.waiting?.kind === "person" ? step.waiting.question : null;

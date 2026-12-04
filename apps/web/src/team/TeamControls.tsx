@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Team } from "@workbench/contracts";
+import { memberAccess, type Team, type TeamMember } from "@workbench/contracts";
 import type { Api } from "../api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { teamApi } from "./team-api.ts";
@@ -35,6 +35,17 @@ export function TeamAccessButton({ api, team, onChange, compact = false, pending
       lines={[local ? "다음 팀원 요청부터 작전지도의 허락 범위를 적용합니다." : LOCAL_TEAM_ACCESS, local ? "멈춰 둔 일감은 직접 이어 갈 수 있습니다." : "기다리는 요청도 새 권한으로 바로 확인합니다. 멈춰 둔 일감은 직접 이어 갈 수 있습니다."]}
       onConfirm={async () => { await teamApi(api).access(team, !local); onChange(); }} onClose={() => setOpen(false)} />}
   </>;
+}
+
+export function MemberAccessPicker({ api, team, onChange, member }: TeamControlProps & { member: TeamMember }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  return <span><label>{member.name} 권한 <select value={memberAccess(member)} disabled={api.isRemote || busy || team.state !== "active"} onChange={async event => {
+    const access = event.target.value === "plan" ? "plan" : "inherit";
+    setBusy(true); setError("");
+    try { await teamApi(api).memberAccess(team, member.id, access); onChange(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "팀원 권한을 적용하지 못했습니다."); }
+    finally { setBusy(false); }
+  }}><option value="inherit">팀 기본값 따르기</option><option value="plan">작전지도 범위</option></select></label>{error && <small role="alert">{error}</small>}</span>;
 }
 
 export function TeamControls({ api, team, onChange }: TeamControlProps) {

@@ -69,6 +69,7 @@ export type ProvisionOptions = {
   /** The gateway database's transaction (`Store.transaction`, which nests). */
   transaction: <T>(run: () => T) => T;
   manager: ProvisionManager;
+  reviewCatalog?: () => Pick<import("@workbench/contracts").TeamReviewOptions, "hostId" | "engines">;
   projects: ProvisionProjects;
   publish: (event: WorkbenchEvent) => void;
   hooks?: ProvisionHooks;
@@ -186,6 +187,21 @@ export class ProvisionService {
     return target ? this.teamRefusal(target, provisionId(proposalId, revision.hash)) : null;
   }
 
+  reviewOptions(id: string, hash: string): import("@workbench/contracts").TeamReviewOptions {
+    const revision = this.options.bots.revisions(id).find(entry => entry.hash === hash);
+    if (!revision) throw new HttpError(409, "proposal_changed", "작전지도의 최신 판을 확인해 주세요.");
+    const catalog = this.options.reviewCatalog?.() ?? { hostId: "local", engines: [] };
+    const defaults = Object.fromEntries(revision.roles.map(role => {
+      const expert = role.expertId ? this.hooks.expertRunSettings?.(role.expertId, role, revision.targetWorkId ?? "") : null;
+      const provider = expert?.provider ?? role.provider;
+      let profile: AgentProfile | null = null;
+      const id = expert?.profileId ?? role.profileId;
+      if (id) try { profile = this.options.manager.profiles.get(id, provider); } catch { /* missing profile falls back to the planned role */ }
+      return [role.name, { provider, model: expert?.model ?? profile?.model ?? null, effort: expert?.effort ?? profile?.effort ?? null }];
+    }));
+    return { ...catalog, defaults };
+  }
+
   precheck(proposalId: string, hash: string) {
     const record = this.options.bots.record(proposalId);
     if (!record) return;
@@ -204,6 +220,10 @@ export class ProvisionService {
       if (!this.experts) throw new HttpError(501, "experts_off", "전문가 기능이 없어 전문가를 만들 수 없습니다.");
       return this.experts.start(proposalId);
     }
+    return this.drive(this.reserveTeam(proposalId, localAccess).id);
+  }
+
+  reserveTeam(proposalId: string, localAccess = false): ProvisionOperation {
     const { revision, target, id } = this.approved(proposalId);
     let operation = this.store.get(id);
     if (!operation) {
@@ -215,13 +235,13 @@ export class ProvisionService {
       const at = this.now();
       operation = this.options.transaction(() => {
         const opened = this.store.open({ id, proposalId, revisionHash: revision.hash, workId, at,
-          ...(localAccess ? { made: { team: { localAccess: "owner" } } } : {}) });
+          ...((revision.by.kind === "person" && revision.startReview ? revision.startReview.localAccess : localAccess) ? { made: { team: { localAccess: "owner" } } } : {}) });
         if (opened.made) this.options.bots.setState(proposalId, "provisioning", at);
         return opened.operation;
       });
       this.changed(proposalId, operation.workId);
     }
-    return this.drive(id);
+    return operation;
   }
 
   /** "다시 시도": an operation that waits for a person goes on from its first step not done. */
@@ -411,7 +431,7 @@ export class ProvisionService {
       return;
     }
     const at = this.now();
-    const members: TeamMember[] = revision.roles.map((role) => ({ id: randomUUID(), name: role.name, profileId: null, expertId: role.expertId ?? null, provider: role.provider, sessionId: null, state: "active" }));
+    const members: TeamMember[] = revision.roles.map((role) => ({ id: randomUUID(), name: role.name, ...(revision.by.kind === "person" && revision.startReview && role.startSettings ? { startSettings: role.startSettings, commonInstructions: revision.startReview.instructions, reviewedRole: { duty: role.duty, leaves: role.leaves } } : {}), profileId: null, expertId: role.expertId ?? null, provider: role.provider, sessionId: null, state: "active" }));
     const localAccess = operation.steps.find((step) => step.name === "team")?.made.localAccess === "owner";
     const team: Team = { ...(localAccess ? { localAccess: true } : {}), id: randomUUID(), workId: operation.workId, revision: 1, state: "forming", members, grantId: null, proposalId: record.id, createdAt: at, updatedAt: at, disbandedAt: null };
     this.options.transaction(() => {
@@ -461,10 +481,20 @@ export class ProvisionService {
           notes.push(`「${role.name}」: 고른 역할 프로필을 쓸 수 없어 계획의 역할 설명으로 만들었습니다.`);
         }
       }
+      if (member.startSettings) {
+        const selected = member.startSettings.model;
+        if (selected && this.options.reviewCatalog && !this.options.reviewCatalog().engines.find(engine => engine.provider === role.provider)?.models.some(entry => entry.id === selected && (!member.startSettings?.effort || entry.efforts.includes(member.startSettings.effort)))) {
+          throw new NeedsPerson(`「${role.name}」의 승인된 모델·추론 강도를 현재 엔진에서 찾지 못했습니다. 엔진 연결을 확인한 뒤 다시 시도해 주세요.`);
+        }
+        if (provider !== role.provider) profileId = null;
+        provider = role.provider;
+        model = member.startSettings.model;
+        effort = member.startSettings.effort;
+      }
       const current = team;
       const session = this.options.transaction(() => {
         if (!profileId) profileId = manager.profiles.saveTeamProfile(current.id, `team-${current.id}-${member.id}`, { name: `${role.name} · 팀원`, instructions: memberInstructions(role, work.title) }).id;
-        const created = manager.createSession(work.id, { provider, purpose: role.name.slice(0, 80), profileId, model, effort, access: "auto" }, false);
+        const created = manager.createSession(work.id, { provider, purpose: role.name.slice(0, 80), profileId, model, effort, access: "auto", ...(member.startSettings ? { browser: member.startSettings.browser } : {}) }, false);
         const marked = manager.markTeamMember(created.id, { teamId: current.id, memberId: member.id }, lent);
         team = { ...current, members: current.members.map((entry) => (entry.id === member.id ? { ...entry, sessionId: marked.id, profileId, provider } : entry)), updatedAt: this.now() };
         this.store.saveTeam(team);
@@ -531,6 +561,19 @@ export class ProvisionService {
    * request: `releasedFor`); schedules of those conversations turned off with the reason; the grant revoked through
    * the hook. The project, its note, its journal and its conversations are not touched.
    */
+  async setMemberAccess(teamId: string, id: string, access: "inherit" | "plan", revision: number): Promise<Team> {
+    const current = this.options.transaction(() => {
+      const team = this.team(teamId);
+      const member = team.members.find(entry => entry.id === id && entry.state === "active");
+      if (!member || team.state !== "active" || team.revision !== revision) throw new HttpError(409, "team_changed", "현재 팀과 팀원 권한을 다시 확인해 주세요.");
+      this.store.saveTeam({ ...team, members: team.members.map(entry => entry.id === id ? { ...entry, accessOverride: access } : entry), revision: revision + 1, updatedAt: this.now() });
+      return this.team(teamId);
+    });
+    this.changed(current.proposalId, current.workId, teamId);
+    if (current.localAccess && access === "inherit") await this.options.manager.recheckTeamApprovals?.(current);
+    return this.team(teamId);
+  }
+
   async setLocalAccess(teamId: string, enabled: boolean, revision: number): Promise<Team> {
     const team = this.team(teamId);
     if (team.state !== "active" || team.revision !== revision) throw new HttpError(409, "team_changed", "팀 상태가 바뀌었습니다. 현재 팀을 다시 확인해 주세요.");

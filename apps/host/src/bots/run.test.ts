@@ -33,6 +33,35 @@ const requestsIn = (t: RunRig, sessionId: string) => t.sent.filter((entry) => en
 const refusal = async (run: () => Promise<unknown>): Promise<string> => { try { await run(); } catch (error) { return (error as Error).message; } throw new Error("not refused"); };
 
 describe("a run from an approved plan", () => {
+  it.each(["live", "restart"] as const)("settles an accepted steer on its original turn end (%s)", async mode => {
+    const t = kit();
+    const { run, member, cwd } = await startedRun(t, FOUR_STEPS);
+    const worker = member("자료 점검"), reviewer = member("검토");
+    write(cwd, "근거.md", "확인");
+    write(cwd, "인계/1-자료 점검.md", "근거 확인");
+    await t.runs.done(worker, { summary: "확인", outputs: ["근거.md"], handover: "인계/1-자료 점검.md" });
+    await t.end(worker, step(t, run.id, 1).requestId!);
+    const current = step(t, run.id, 2), root = current.commandId!, steer = root + ".2";
+    t.store.bots.runs.saveStep({ ...current, requestId: steer, sent: 2 });
+    t.manager.sink.upsertItem(reviewer, { kind: "user", id: "user:" + steer, steered: true, text: "이어서", at: Date.now(), actor: { kind: "team", runId: run.id, stepId: current.id } });
+    await t.settle();
+    await t.runs.verdict(reviewer, { pass: true, note: null, met: [], unmet: [], evidence: [] });
+    await t.end(reviewer, "wf.other.step.1");
+    expect(step(t, run.id, 2).state).toBe("running");
+    const count = t.sent.length;
+    if (mode === "restart") t.runs.close();
+    await t.end(reviewer, root);
+    if (mode === "restart") await t.runs.resumeAll();
+    expect(step(t, run.id, 1).state).toBe("verified");
+    expect(step(t, run.id, 2).state).toBe("verified");
+    expect(t.sent).toHaveLength(count + (mode === "live" ? 1 : 0));
+    if (mode === "restart") {
+      expect(t.runs.run(run.id).paused?.recovered).toBe(true);
+      expect(step(t, run.id, 3).state).toBe("pending");
+    }
+    await t.runs.resumeAll();
+    expect(t.sent).toHaveLength(count + (mode === "live" ? 1 : 0));
+  });
   it("startRun is the provisioning's hook: one run per team and revision, its first step sent once with the team actor", async () => {
     const t = kit();
     const { run, team, member, operation } = await startedRun(t);

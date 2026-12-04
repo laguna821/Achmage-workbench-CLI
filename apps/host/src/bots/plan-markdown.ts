@@ -131,6 +131,19 @@ export function planMarkdown(revision: ProposalRevision, names: PlanNames = {}):
     }
   }
 
+  if (revision.startReview) {
+    out.push("", `팀 기본 권한 · ${revision.startReview.localAccess ? "내 PC 팀 풀오토" : "작전지도 범위"}`);
+    if (revision.startReview.instructions) out.push(`팀 공통 지시 · ${line(revision.startReview.instructions)}`);
+    for (const role of revision.roles) {
+      const settings = role.startSettings;
+      if (!settings) continue;
+      out.push(`- ${cell(role.name)} · ${PROVIDER_LABEL[role.provider]} / ${line(settings.model ?? "기본 모델")} / ${line(settings.effort ?? "기본 강도")} · ${settings.access === "plan" ? "작전지도 범위" : "팀 권한 상속"} · 프로젝트 웹 탭 ${settings.browser ? "사용" : "끔"}`);
+      if (settings.writePaths !== null) out.push(`  - 파일 편집 자동 허용 경로 · ${settings.writePaths.map(line).join(", ") || "없음"}`);
+      if (settings.projectReadsOnly) out.push("  - 파일 읽기 자동 허용 · 프로젝트 안");
+      if (settings.excludedMcp?.length) out.push(`  - 자동 허용에서 뺀 MCP 도구 · ${settings.excludedMcp.map(line).join(", ")}`);
+      if (settings.instructions) out.push(`  - 개별 지시 · ${line(settings.instructions)}`);
+    }
+  }
   out.push("", `### ${PLAN_SECTIONS[4]}`);
   if (!revision.steps.length) out.push(noTeam ? "팀 없이 끝나는 답이라 단계가 없습니다." : "아직 정한 단계가 없습니다.");
   revision.steps.forEach((step, index) => {

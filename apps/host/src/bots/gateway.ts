@@ -130,6 +130,10 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
   // 0.5.7 B3 / B4: provisioning from an approved revision, and teams. The plan text is the proposals service's (names resolved).
   const provisions = new ProvisionService({
     bots: options.store.bots,
+    reviewCatalog: () => ({ hostId: manager.workspaces.hostId, engines: (["claude", "codex", "gemini"] as const).map(provider => {
+      const status = manager.engineStatus(provider);
+      return { provider, installed: status?.installed ?? false, loggedIn: status?.loggedIn ?? null, models: status?.models ?? [] };
+    }) }),
     transaction: (run) => options.store.transaction(run),
     manager,
     projects: options.projects,

@@ -10,7 +10,6 @@ import { initialState, type State } from "../state.ts";
 import { CardView, PassageRow } from "./PersonCard.tsx";
 import { NowCards } from "./NowCards.tsx";
 import { RunCards } from "../team/StepCards.tsx";
-import { PlanPanel } from "../team/PlanPanel.tsx";
 import { forgetCardReads } from "./use-cards.ts";
 import { forgetTeamReads } from "../team/use-team.ts";
 import { clock12, LONG_BASIS, NOTHING_UNTIL_PRESSED, PASSAGE_TITLE, PAUSED_REASON, PRIMARY, WIDENS } from "./card-words.ts";
@@ -238,15 +237,15 @@ describe("the plan's approval through its card: one press with open 정할 것",
     basis: { request: null, places: [], rule: null, documents: [{ name: "작전지도", revision: 1 }], counts: [], lines: ["## 작전지도"] },
     choices: [{ id: "approve", label: "그대로 승인(정할 것 1개는 추천대로)", effect: "정할 것 1개는 추천대로 두고 이 판(1판)으로 팀원 1명, 단계 1개, 허락 범위를 만들고 일을 시작합니다.", widens: true, outward: false },
       { id: "snooze", label: "나중에", effect: "내일까지 내립니다.", widens: false, outward: false }, { id: "decline", label: "하지 않기", effect: "닫습니다.", widens: false, outward: false }] });
-  it("「그대로 승인(정할 것 1개는 추천대로)」: ONE press, the card's decision (bound to its revision), never the two-step 0.5.7 path", async () => {
-    const api = fakeApi((call) => call.path === "/api/bots/cards" ? listOf([plan]) : call.path.endsWith("/decide") ? { cardId: "plan:p1", revision: REV, choiceId: "approve", place: "pc", at: AT, again: false, line: "PC에서 승인했습니다. 만드는 중입니다." } : proposal);
-    render(<PlanPanel api={api} state={stateWith(1)} proposalId="p1" onOpenSession={vi.fn()} onOpenDocument={vi.fn()} />);
-    const key = await screen.findByRole("button", { name: "그대로 승인(정할 것 1개는 추천대로)" });
-    expect(screen.getByText(/고르면: 정할 것 1개는 추천대로 두고/)).toBeTruthy();
-    fireEvent.click(key);
-    await waitFor(() => expect(api.calls.some((call) => call.path === "/api/bots/cards/plan%3Ap1/decide")).toBe(true));
-    expect(api.calls.find((call) => call.path.endsWith("/decide"))!.body).toEqual({ choiceId: "approve", revision: REV, localAccess: true });
-    expect(api.calls.some((call) => call.path.endsWith("/approve"))).toBe(false);
-    expect(screen.queryByRole("button", { name: "그대로 진행" })).toBeNull();
+  it("opens the same owner review from the Now card and records a single final start", async () => {
+    const ownerCard = { ...plan, subject: { ...plan.subject, localAccessChoice: true, proposalHash: HASH } };
+    const api = fakeApi(call => call.path.includes("/review-options?") ? { hostId: "test", defaults: {}, engines: [] } : call.path.endsWith("/start-review") ? { provisionId: "op" } : call.path === "/api/bots/cards" ? listOf([ownerCard]) : proposal);
+    render(<CardView api={api} card={ownerCard} onReload={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "팀 구성 검토" }));
+    await screen.findByLabelText("팀 공통으로 남길 마지막 지시");
+    expect(api.calls.filter(c => c.method === "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "이 구성으로 시작" }));
+    await waitFor(() => expect(api.calls.filter(c => c.method === "POST")).toHaveLength(1));
+    expect(api.calls.find(c => c.path.endsWith("/start-review"))?.body).toMatchObject({ hash: HASH, proceed: true, review: { localAccess: true } });
   });
 });

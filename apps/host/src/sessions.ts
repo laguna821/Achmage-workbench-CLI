@@ -2011,7 +2011,7 @@ export class SessionManager {
       queued: [],
       access: isAccessMode(request.access) ? request.access : null,
       context: null,
-      ...(request.browser === true ? { browser: true } : {}),
+      ...(typeof request.browser === "boolean" ? { browser: request.browser } : {}),
       ...(expertHome ? { expert: { expertId: expertHome.expertId } } : {}),
       createdAt: now,
       updatedAt: now,

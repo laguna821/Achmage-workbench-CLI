@@ -1,3 +1,4 @@
+import { memberAccess } from "@workbench/contracts";
 import { inspectRoleSkills } from "./bots/readiness.ts";
 import { phoneBots } from "./devices/phone-bots.ts";
 import { pcSideDeviceCheck } from "./devices/phone-pc.ts";
@@ -291,7 +292,13 @@ const grantBroker = new GrantBroker({
     if (member?.teamId !== teamId) return false;
     const team = store.bots.provisions.team(teamId);
     return Boolean(team?.localAccess && (team.state === "active" || team.state === "forming")
-      && team.members.some((entry) => entry.id === member.memberId && entry.sessionId === sessionId && entry.state === "active"));
+      && team.members.some((entry) => entry.id === member.memberId && entry.sessionId === sessionId && entry.state === "active" && memberAccess(entry) === "inherit"));
+  },
+  memberScope: (sessionId, teamId) => {
+    const member = manager.view.sessions.get(sessionId)?.teamMember;
+    if (member?.teamId !== teamId) return null;
+    const entry = store.bots.provisions.team(teamId)?.members.find(row => row.id === member.memberId && row.sessionId === sessionId);
+    return entry && memberAccess(entry) === "plan" ? entry.startSettings ?? null : null;
   },
   // 53b (review F2): a member's conversation gets the draft rule whatever its grant (revoked, expired, none).
   member: (sessionId) => Boolean(manager.view.sessions.get(sessionId)?.teamMember),

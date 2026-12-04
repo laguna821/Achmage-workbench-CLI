@@ -8,7 +8,8 @@ import type {
   RequestActor, RunAction, RunState, RunView, RunWaitingList, Session, StepOutput, StepState, Team, TranscriptItem, Work,
   WorkbenchEvent, WorkflowRun, WorkflowStep,
 } from "@workbench/contracts";
-import { AGAIN_NOTE_MAX, CARD_CHANGED, CARD_PLACE_LABEL, HAND_OUTPUTS_MAX, HAND_TEXT_MAX, STEP_STATE_LABEL, WHY_MAX, pauseLine } from "@workbench/contracts";
+import { endsStep } from "./turn-owner.ts";
+import { memberAccess, AGAIN_NOTE_MAX, CARD_CHANGED, CARD_PLACE_LABEL, HAND_OUTPUTS_MAX, HAND_TEXT_MAX, STEP_STATE_LABEL, WHY_MAX, pauseLine } from "@workbench/contracts";
 import { MemoryKept, safeName, sha256Of, writeInProject, type Kept } from "./hands-files.ts";
 import { HttpError } from "../errors.ts";
 import type { Span } from "../project-note.ts";
@@ -162,6 +163,7 @@ const dayOf = (at: number) => { const date = new Date(at); return `${date.getFul
 const HOLD_VALUE = { "이번만 허용": "once", "범위에 추가": "add", "거절": "deny" } as const;
 const isReviewer = (step: WorkflowStep | undefined) => Boolean(step && (step.kind === "review" || step.kind === "verify"));
 const commandOf = (runId: string, stepId: string, attempt: number) => `wf.${runId}.${stepId}.${attempt}`;
+const RESTART_PROBLEM = "앱이 다시 시작될 때 진행 중이었습니다. 결과를 확인하지 못했습니다.";
 const userOf = (item: TranscriptItem) => (item.kind === "user" && item.id.startsWith("user:wf.") ? item.id.slice(5) : null);
 
 export class ToolRefusal extends Error {}
@@ -295,6 +297,7 @@ export class RunService {
 
   /** 0.5.8 B5: the one line of what stays as it is while paused. */
   pauseLineOf(run: WorkflowRun): string {
+    if (run.paused?.recovered) return "종료 기록에서 팀원의 결과를 복구했습니다. 이어 가기를 누르면 다음 단계로 진행합니다.";
     const finished = run.steps.filter((step) => FINAL.has(step.state) || step.state === "turn_done").length;
     const busy = run.steps.find((step) => IN_FLIGHT.has(step.state) && !step.pausedNudge);
     return pauseLine(finished, busy ? `${busy.seq}단계 「${line(busy.role ?? "팀원", 40)}」` : null);
@@ -526,9 +529,26 @@ export class RunService {
     for (const run of this.store.live()) {
       await this.serial(run.id, async () => {
         const now = this.run(run.id);
-        for (const step of now.steps) {
-          if (!IN_FLIGHT.has(step.state) || step.pausedNudge) continue;
-          this.apply(now, step, "restart");
+        for (const saved of now.steps) {
+          const current = this.run(run.id);
+          const step = this.step(current, saved.id);
+          const pendingVerdict = step.state === "turn_done" && step.declared?.kind === "verdict";
+          if (step.pausedNudge || (!IN_FLIGHT.has(step.state) && step.state !== "needs_check" && !pendingVerdict)) continue;
+          if (step.sessionId && step.declared && step.declared.requestId === step.requestId) {
+            const items = this.options.items(step.sessionId);
+            const end = items.findLast((item): item is Extract<TranscriptItem, { kind: "turnEnd" }> =>
+              item.kind === "turnEnd" && endsStep(step, item, items));
+            if (end?.status === "completed" && end.cause !== "restart" && (!step.problem || step.problem === RESTART_PROBLEM || IN_FLIGHT.has(step.state))) {
+              // Record a missed result without launching the next member on opening an upgraded gateway.
+              if (!current.paused && (step.seq < current.steps.length || step.declared.verdict === "rework")) {
+                this.store.saveRun({ ...current, paused: { at: this.now(), place: "pc", recovered: true }, updatedAt: this.now() });
+              }
+              if (pendingVerdict) await this.applyVerdict(this.run(run.id), step, step.declared, { kind: "item", sessionId: step.sessionId, itemId: end.id });
+              else await this.turnEnded(this.run(run.id), step, end);
+              continue;
+            }
+          }
+          if (IN_FLIGHT.has(step.state)) this.apply(current, step, "restart");
         }
         await this.advance(run.id);
       });
@@ -546,7 +566,7 @@ export class RunService {
     const at = this.now();
     const next: WorkflowStep = { ...step, ...patch, state: move.state, attempt: move.attempt === "next" ? step.attempt + 1 : step.attempt };
     if (move.state === "needs_check" || move.state === "failed" || FINAL.has(move.state) || move.state === "turn_done") next.endedAt = at;
-    if (move.problem && !patch.problem) next.problem = move.problem === "restart" ? "앱이 다시 시작될 때 진행 중이었습니다. 결과를 확인하지 못했습니다."
+    if (move.problem && !patch.problem) next.problem = move.problem === "restart" ? RESTART_PROBLEM
       : move.problem === "lost" ? "보낸 요청의 결과를 받지 못했습니다."
       : move.problem === "no_done" ? "턴이 끝났지만 끝났다는 알림(done)이 없었습니다."
       : move.problem === "check" ? "원본 확인 턴이 끝났지만 끝났다는 알림이 없었습니다."
@@ -753,7 +773,7 @@ export class RunService {
     if (this.store.run(run.id)?.paused) throw new HttpError(409, "run_paused", PAUSED_LINE);
     // 0.5.8 53c hook (E5, HC-18): a rule step is done here by the gateway — nothing is sent to any conversation.
     if (step.rule) return this.ruleDispatch(run, step, why, extra.place ?? null);
-    const { sessionId } = this.member(run, step);
+    const { member, sessionId } = this.member(run, step);
     const work = this.workOf(run);
     if (!sessionId) {
       const failed = this.apply(run, step, step.state === "pending" || step.state === "rework" ? "start" : "answer", undefined, { problem: "이 단계를 맡을 팀원 대화가 없습니다." });
@@ -781,6 +801,7 @@ export class RunService {
     const body = text ?? stepRequest({
       projectTitle: work.title, runTitle: run.title, goal: run.goal, step: { ...step, attempt, sessionId }, stepsTotal: run.steps.length,
       browser: this.options.sessions().get(sessionId)?.browser === true,
+      reviewedRole: member?.reviewedRole, commonInstructions: member?.commonInstructions, memberInstructions: member?.startSettings?.instructions,
       ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value), use: run.use ?? null, personNote: fresh ? personNote?.text ?? null : null,
       request: run.request?.text ?? null, // 0.5.8 55b hook (E1)
     });
@@ -880,12 +901,14 @@ export class RunService {
     const ended = item.kind === "turnEnd" && item.requestId?.startsWith("wf.") ? item.requestId : null;
     const requestId = started ?? ended;
     if (!requestId) return;
-    const found = this.store.stepsOf(sessionId, ["dispatched", "running", "needs_check", "waiting_person", "waiting_tool", "waiting_external", "turn_done"]).find((step) => step.requestId === requestId);
+    const matches = (step: WorkflowStep) => step.requestId === requestId ||
+      (item.kind === "turnEnd" && endsStep(step, item, this.options.items(sessionId)));
+    const found = this.store.stepsOf(sessionId, ["dispatched", "running", "needs_check", "waiting_person", "waiting_tool", "waiting_external"]).find(matches);
     if (!found) return;
     void this.serial(found.runId, async () => {
       const run = this.run(found.runId);
       const step = this.step(run, found.id);
-      if (step.requestId !== requestId) return;
+      if (ENDED.has(run.state) || !matches(step)) return;
       if (started) {
         if (step.state === "dispatched" || step.state === "needs_check") this.apply(run, step, "turn_started");
         return;
@@ -1377,7 +1400,8 @@ export class RunService {
         }
         const permissionRetry = this.hooks.permissionRetryRecorder?.(waiting.hold.id);
         if (answer === "현재 팀 권한으로 다시 시도") {
-          if (!this.options.team(run.teamId)?.localAccess || !this.hooks.clearHold) throw new HttpError(409, "team_access", "PC에서 팀 접근 방식을 먼저 정해 주세요.");
+          const { team, member } = this.member(run, step);
+          if (!team?.localAccess || !member || memberAccess(member) === "plan" || !this.hooks.clearHold) throw new HttpError(409, "team_access", "PC에서 팀 접근 방식을 먼저 정해 주세요.");
           if (this.hooks.canRetryHold && !this.hooks.canRetryHold(waiting.hold.id)) {
             permissionRetry?.refused();
             throw new HttpError(409, "hold_still_outside", "현재 팀 권한으로는 이 요청을 실행할 수 없습니다. 실행할 요청을 확인하고 ‘이번만 허용’을 선택하세요.");

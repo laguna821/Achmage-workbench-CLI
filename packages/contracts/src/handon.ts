@@ -86,6 +86,7 @@ export const EXPERT_EXPORT_FIELDS = ["name", "keeps", "role", "provider", "skill
  */
 export const REVISION_FIELD_PLACE: Record<keyof ProposalRevision, true | string> = {
   title: true, why: true, goal: true, goalAsResult: true, use: true, doneCriteria: true, criteriaOpen: true, roles: true, steps: true, removed: true, way: true,
+  startReview: "팀 공통 지시와 이 PC에서 승인한 권한은 받는 PC에서 다시 정합니다",
   hash: "이 PC에서 만든 판의 표시 — 받는 쪽에서 새로 만듭니다",
   at: "이 PC의 시각 기록", by: "이 PC에서 누가 썼는지의 기록",
   kind: "이 PC에서의 종류 — 받는 쪽에서는 새 프로젝트입니다", targetWorkId: "이 PC의 프로젝트 id",
@@ -96,6 +97,7 @@ export const REVISION_FIELD_PLACE: Record<keyof ProposalRevision, true | string>
   expert: "전문가 계획 — 팀 묶음에는 없습니다",
 };
 export const ROLE_FIELD_PLACE: Record<keyof ProposalRole, true | string> = {
+  startSettings: "개별 지시·모델·로컬 접근 권한은 이 PC에서 정한 값입니다",
   name: true, provider: true, duty: true, reads: true, leaves: true, when: true, humanDecides: true, linksTo: true, skills: true, skillWhy: true,
   profileId: "이 PC의 역할 프로필 연결", expertId: "빌려 온 전문가 — 전문가는 따로 건넵니다(받는 쪽에서는 보통 팀원)",
 };

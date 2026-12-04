@@ -76,8 +76,8 @@ const STEP_ROW: Record<StepState, RowStateInfo> = {
   waiting_person: teamWord(ROW_STATES.attention, STEP_STATE_LABEL.waiting_person, 0.1),
   failed: teamWord(ROW_STATES.failed, STEP_STATE_LABEL.failed, 1),
   running: teamWord(ROW_STATES.running, STEP_STATE_LABEL.running, 2),
-  rework: teamWord(ROW_STATES.running, STEP_STATE_LABEL.rework, 2.1),
-  turn_done: teamWord(ROW_STATES.running, STEP_STATE_LABEL.turn_done, 2.2),
+  rework: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.rework, 2.1),
+  turn_done: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.turn_done, 2.2),
   // Delivered is not done (plan § 2.1-4): the request reached the conversation, its turn has not begun.
   dispatched: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.dispatched, 2.4),
   waiting_tool: teamWord(ROW_STATES.queued, STEP_STATE_LABEL.waiting_tool, 2.6),
@@ -86,14 +86,14 @@ const STEP_ROW: Record<StepState, RowStateInfo> = {
   verified: teamWord(ROW_STATES.done, STEP_STATE_LABEL.verified, 5),
   skipped: teamWord(ROW_STATES.done, STEP_STATE_LABEL.skipped, 5.1),
   // 0.5.8 53a: the person took the step over — work going on (theirs), never an attention mark (it is not a stop).
-  taken_over: teamWord(ROW_STATES.running, STEP_STATE_LABEL.taken_over, 2.05),
+  taken_over: teamWord(ROW_STATES.waiting, STEP_STATE_LABEL.taken_over, 2.05),
 };
 const RUN_ROW: Record<RunState, RowStateInfo> = {
   needs_check: teamWord(ROW_STATES.attention, RUN_STATE_LABEL.needs_check, 0),
   waiting_person: teamWord(ROW_STATES.attention, RUN_STATE_LABEL.waiting_person, 0.1),
   failed: teamWord(ROW_STATES.failed, RUN_STATE_LABEL.failed, 1),
   running: teamWord(ROW_STATES.running, RUN_STATE_LABEL.running, 2),
-  verifying: teamWord(ROW_STATES.running, RUN_STATE_LABEL.verifying, 2.2),
+  verifying: teamWord(ROW_STATES.waiting, RUN_STATE_LABEL.verifying, 2.2),
   waiting_tool: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.waiting_tool, 2.6),
   waiting_external: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.waiting_external, 2.6),
   planned: teamWord(ROW_STATES.queued, RUN_STATE_LABEL.planned, 4),
@@ -116,7 +116,8 @@ export function limitStepRowState(cause: "budget" | "usage" | "repeat" | null | 
 }
 
 /** A step's word with its limit when one holds it (the member row, the run card, the card's head). */
-export function heldStepRowState(step: { state: StepState; waiting?: { kind: string; budget?: { cause?: "budget" | "usage" | "repeat" } } | null } | null | undefined): RowStateInfo | null {
+export function heldStepRowState(step: { state: StepState; pausedNudge?: boolean; waiting?: { kind: string; budget?: { cause?: "budget" | "usage" | "repeat" } } | null } | null | undefined): RowStateInfo | null {
+  if (step?.pausedNudge) return quiet("이어 가기 대기", "clock", 2.7);
   if (step?.waiting?.kind === "person" && step.waiting.budget) return limitStepRowState(step.waiting.budget.cause ?? "budget");
   return stepRowState(step?.state ?? null);
 }
