@@ -252,7 +252,7 @@ it("keeps a surviving native view with its human owner when the member tries to 
     control: { owner: "human", generation: 5 }, nativeCreateGeneration: 5 };
   const f = fixture([opening]);
   f.setNatives([{ ...nativePage(), control: { owner: "human", generation: 3 } }]);
-  f.endpoint.poll.mockResolvedValueOnce({ driverId, jobs: [], pages: [opening], profiles: [] });
+  f.endpoint.poll.mockResolvedValueOnce({ jobs: [], pages: [opening], profiles: [] });
   await f.browser.poll(); await settle();
   expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ pageId: "page-a",
     action: { kind: "control", control: { owner: "human", generation: 6 } } }));
