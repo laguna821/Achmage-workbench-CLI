@@ -92,10 +92,10 @@ function adapterFor(provider: Provider, sink: AdapterSink, policy: PolicyHook | 
   });
 }
 
-/** The prompt that makes each stand-in edit `out.md` in the project and run two commands, in one turn. */
+/** The stand-in asks for each command, then uses its own file editing tool in the same turn. */
 function prompt(provider: Provider, cwd: string, commands: string[]) {
-  if (provider === "claude") return [`[[tool Edit {"file_path":"${join(cwd, "out.md")}","old_string":"","new_string":"x"}]]`, ...commands.map((line) => `[[tool Bash {"command":"${line}"}]]`)].join(" ");
-  if (provider === "codex") return ["[[codex-patch out.md]]", ...commands.map((line) => `[[codex-cmd ${line}]]`)].join(" ");
+  if (provider === "claude") return [...commands.map(command => `[[tool Bash ${JSON.stringify({ command })}]]`), `[[tool Edit ${JSON.stringify({ file_path: join(cwd, "out.md"), old_string: "", new_string: "x" })}]]`].join(" ");
+  if (provider === "codex") return [...commands.map((line) => `[[codex-cmd ${line}]]`), "[[codex-patch out.md]]"].join(" ");
   return [...commands.map((line) => `[[agy-cmd ${line}]]`), "파일: out.md 고쳐"].join(" ");
 }
 
@@ -117,7 +117,7 @@ async function turn(adapter: ProviderAdapter, rec: ReturnType<typeof recorder>, 
 const GRANT = { files: { write: "project", read: "project" }, commands: { allow: ["npm test"] }, network: { fetch: "none" }, tools: ["workbench-peers"], effects: { send_message: "deny", send_email: "deny", publish: "deny", delete_outside: "deny", purchase: "deny" }, engines: ["claude", "codex", "gemini"], budget: { maxConcurrent: 1, maxRunsPerDay: 5, maxSteps: 5, expiresAt: null } };
 
 describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in engine", (provider) => {
-  it("runs the local project script from the member's PC composer without a second approval", async () => {
+  it("handles a PC member's project script and subsequent file edit in the same turn without approval cards", async () => {
     const f = setup(provider, true, id => manager.grantView(id));
     const bus = new EventBus();
     const manager: SessionManager = new SessionManager(f.store, bus, { hostId: "h", hostLabel: "PC", dataDir: f.dir, managedWorksDir: join(f.dir, "works") });
@@ -133,9 +133,10 @@ describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in e
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
     closers.push(() => new Promise<void>(done => server.close(() => done())));
     const line = "/usr/bin/bash -lc '/usr/bin/python3 발표준비/collect-dense-sources.py'";
+    const inlineEdit = "python3 - <<'PY'\nfrom pathlib import Path\nPath('out.md').write_text('inline')\nPY";
     const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/sessions/${member.id}/messages`, {
       method: "POST", headers: { authorization: "Bearer fixture-only", "content-type": "application/json" },
-      body: JSON.stringify({ requestId: "composer-1", text: prompt(provider, f.cwd, [line]) }),
+      body: JSON.stringify({ requestId: "composer-1", text: prompt(provider, f.cwd, [line, inlineEdit]) }),
     });
     expect(response.status).toBe(202);
     const items = () => f.rec.list(member.id);
@@ -147,6 +148,11 @@ describe.each(["claude", "codex", "gemini"] as Provider[])("%s with a stand-in e
     expect(f.broker.audit({ sessionId: member.id })).toContainEqual(expect.objectContaining({
       requestId: "composer-1", actor: { kind: "person" }, decision: "allow", rule: "team:local-command",
     }));
+    expect(f.broker.audit({ sessionId: member.id })).toContainEqual(expect.objectContaining({
+      requestId: "composer-1", decision: "deny", rule: "team:use-file-editor",
+    }));
+    expect(f.holds).toEqual([]);
+    expect(readFileSync(join(f.cwd, "out.md"), "utf8").trim()).toBeTruthy();
   }, 40_000);
 
   it("an owner-created local team runs its file and installed-tool work without approval cards", async () => {

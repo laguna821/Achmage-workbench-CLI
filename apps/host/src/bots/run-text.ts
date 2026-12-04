@@ -31,6 +31,7 @@ workbench-team draft --file <초안.json>   (바깥으로 보낼 글: {"kind":"�
 /** Lines every member conversation carries (its engine's instructions). */
 export const TEAM_INSTRUCTIONS = `[프로젝트 팀 도구 v${STEP_REQUEST_VERSION}] 이 대화는 프로젝트 팀원의 대화입니다. 단계 요청은 Workbench가 보냅니다.
 단계를 끝내면 반드시 workbench-team done 으로 알리세요. 말로 "끝났다"고만 하면 Workbench는 끝난 것으로 보지 않습니다.
+프로젝트 파일은 경로를 지정하는 엔진의 파일 편집 도구로 고치세요. 여러 줄의 Python으로 파일을 고치는 셸 명령이 거절되면, 같은 턴에서 대상 파일을 읽고 파일 편집 도구로 변경을 요청하세요. 같은 셸 명령에 대해 사람에게 다시 묻지 마세요. 파일 접근 자체가 거절되면 그 경계를 지키세요.
 사람에게 물을 것이 있으면 workbench-team ask, 바깥 회신을 기다려야 하면 workbench-team wait 를 쓰고 이 턴을 마치세요.
 바깥으로 나가는 것(메일 · 메시지 · 게시 등)은 직접 보내지 마세요. workbench-team draft 로 초안을 올리고 이 턴을 마치면, 사람이 읽고 직접 보냅니다. 메일 프로그램, git push, 보내기 도구 같은 바깥으로 나가는 일은 허락 범위와 상관없이 실행되지 않습니다.
 ${TEAM_USAGE}`;

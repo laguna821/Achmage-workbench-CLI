@@ -125,12 +125,28 @@ export function decide(context: PolicyContext, actor: RequestActor | null | unde
     if (context.once?.(request)) return { decision: "allow", grantId: grant.id, grantRevision: grant.revision, rule: "once" };
     const rule = insideGrant(context, context.localTeam ? specific : request, resolveWord);
     if (rule) return { decision: "allow", grantId: grant.id, grantRevision: grant.revision, rule };
+    if (context.localTeam && inlinePythonFileEdit(specific)) {
+      return { decision: "deny", rule: "team:use-file-editor", message: "이 셸 요청은 실행하지 않았습니다. 팀원은 같은 단계에서 수정할 파일 경로를 지정해 엔진의 파일 편집 도구로 이어갈 수 있습니다." };
+    }
   }
 
   // 6. outside it
   if (isPerson(actor) && !context.unattended) return { decision: "ask" };
   const why = blocked ?? `outside:${request.kind}`;
   return { decision: "hold", grantId: grant.id, rule: why, message: holdLine(why, request) };
+}
+
+/** A fallback for an unapproved Python here-document used to edit files. Only declines the shell
+ * form. The native file edit is a separate request with its own target and permission check. */
+function inlinePythonFileEdit(request: PermissionRequest): boolean {
+  if (request.kind !== "command" || request.targets.length !== 1) return false;
+  const line = request.targets[0]!;
+  if (!line.includes("<<") || !line.includes("\n") || !/\.(?:write_text|write_bytes|write)\s*\(/.test(line)) return false;
+  const parsed = parseCommandLine(line);
+  if (!parsed.ok) return false;
+  const first = parsed.commands[0];
+  return Boolean(first && /^python(?:3(?:\.\d+)?)?$/.test(basename(first.words[0] ?? ""))
+    && first.words.includes("-") && first.redirects.some(redirect => redirect.op === "<<"));
 }
 
 /** The lines the conversation shows. */

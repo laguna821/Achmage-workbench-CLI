@@ -47,6 +47,22 @@ it("uses the actual named skill or MCP operation for a full-access team across n
   expect(decide(ctx, TEAM, geminiRequest({ toolCallId: "r", kind: "read", name: "mcp__library__lookup", rawInput: { path: join(home, ".ssh/config") } }, project)).decision).toBe("deny");
 });
 
+it("directs a local member's inline Python edit to a separately checked file operation", () => {
+  const script = "/usr/bin/bash -lc \"python3 - <<'PY'\nfrom pathlib import Path\np=Path('out.md');p.write_text('done')\nPY\"";
+  const request = codexRequest("item/commandExecution/requestApproval", { command: script, cwd: project }, project);
+  const local = context({ localTeam: true });
+  for (const actor of [TEAM, { kind: "person" }] as const) {
+    expect(decide(local, actor, request)).toMatchObject({ decision: "deny", rule: "team:use-file-editor" });
+    const edit = claudeRequest("Edit", { file_path: join(project, "out.md") }, project)!;
+    expect(decide(local, actor, edit)).toMatchObject({ decision: "allow", rule: "team:local-write" });
+    const protectedEdit = claudeRequest("Edit", { file_path: join(home, ".ssh/config") }, project)!;
+    expect(decide(local, actor, protectedEdit).decision).toBe("deny");
+  }
+  expect(decide(context(), { kind: "person" }, request).decision).toBe("ask");
+  expect(decide(context(), TEAM, request).decision).toBe("hold");
+  expect(decide({ ...local, grant: grant({ state: "paused" }) }, TEAM, request)).toMatchObject({ decision: "hold", rule: "grant:paused" });
+});
+
 it("allows a jq object projection locally and routes a public project tab to the browser's own permission check", () => {
   const command = (line: string, ctx = context({ localTeam: true })) => decide(ctx, TEAM, { kind: "command", targets: [line], title: "", detail: null, cwd: project, tool: "Bash" });
   expect(command(`/usr/bin/bash -lc "jq '{stores, qmd: (.qmd|keys)}' project.json"`).decision).toBe("allow");
