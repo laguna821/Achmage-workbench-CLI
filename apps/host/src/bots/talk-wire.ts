@@ -71,7 +71,7 @@ export function attachTalk(options: {
     send: async (sessionId, requestId, shown, engineText, actor, unattended) => {
       if (unattended) grants.markUnattended(requestId);
       const name = actor?.kind === "expert" ? expertOf(actor.expertId)?.name : undefined;
-      return manager.send(sessionId, requestId, shown, [], null, null, "auto", { engineText, activate: false, ...(actor ? { actor } : {}), ...(unattended ? { automated: true } : {}), ...(name ? { actorName: name } : {}) });
+      return manager.send(sessionId, requestId, shown, [], null, null, "auto", { engineText, requireGrant: true, activate: false, ...(actor ? { actor } : {}), ...(unattended ? { automated: true } : {}), ...(name ? { actorName: name } : {}) });
     },
     vaultRoot: options.vaultRoot,
     // 해 보자: the creator in the expert's place, a NEW project (the person decides at the plan), the talk as material.

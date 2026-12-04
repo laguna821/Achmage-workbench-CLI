@@ -72,6 +72,25 @@ function world(options: { handOverFirst?: boolean } = {}) {
 }
 
 describe("F1 — 그만 / 마치기 against a turn being handed over", () => {
+  it("ending a room withdraws its actual slot queue before either expert can speak", async () => {
+    const kit = await tableKit();
+    const first = expertWithDesk(kit, "진행자");
+    const second = expertNamed(kit, "검토자");
+    kit.manager.resources.updateSettings({ mode: "manual", manual: 1 });
+    await kit.manager.send(first.desk.id, "keep-slot", "진행 중인 대화");
+    const { room } = kit.table.table.open({ subject: "비교", seats: [{ expertId: first.expert.id }, { expertId: second.id }] }, "pc");
+    const requested = await kit.table.table.act(room.id, { act: "all" }, "pc", null);
+    expect(requested.turns.filter(turn => turn.speaker.kind === "expert").map(turn => turn.state)).toEqual(["sending", "sending"]);
+    expect(room.seats.every(seat => kit.manager.view.sessions.get(seat.sessionId)!.queued.length === 1)).toBe(true);
+    await kit.table.table.end(room.id, "pc");
+    kit.claude.finish(first.desk.id, "completed");
+    await settleTable(kit);
+    for (const seat of room.seats) {
+      expect(kit.manager.view.sessions.get(seat.sessionId)!.queued).toHaveLength(0);
+      expect(userItems(kit, seat.sessionId)).toHaveLength(0);
+    }
+  });
+
   it("그만 between 'count saved' and 'request handed over': nothing reaches the engine; the turn ends stopped; the count stays", async () => {
     const w = world();
     const view = w.open();

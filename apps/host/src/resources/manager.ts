@@ -336,7 +336,7 @@ export class ResourceManager {
   sessionChanged(session: Session) {
     if (busy(session)) {
       for (const [id, ticket] of this.tickets) if (ticket.sessionId === session.id && !ticket.requestId?.startsWith("document:")) this.tickets.delete(id);
-      if (!this.turns.has(session.id)) this.turns.set(session.id, { engine: session.provider === "codex" ? "codex" : "claude", peak: 0, since: this.now(), bytes: null, root: null });
+      if (!this.turns.has(session.id)) this.turns.set(session.id, { engine: session.provider, peak: 0, since: this.now(), bytes: null, root: null });
       this.ensureSampling();
     } else {
       // Its turn ended (it was seen working): the "지금 바로 실행" mark ends with it. An idle save before the

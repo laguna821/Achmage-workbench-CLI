@@ -50,6 +50,8 @@ export type StoreMigration = { from: number; to: number; backupPath: string | nu
 
 /** The sender of a request as the gateway recorded it (0.5.7). */
 export type RequestSender = { actor?: RequestActor; chain?: ActorChain; actorName?: string };
+/** Host-authored instructions for an entry in the public session queue. */
+export type QueuedPrompt = { id: string; text: string; engineText: string; activate: boolean; requireGrant?: boolean };
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -113,6 +115,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS workspace_preparations (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS terminal_output (terminal_id TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(terminal_id, start));
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, work_id TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS queued_prompts (session_id TEXT NOT NULL, request_id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(session_id, request_id));
       CREATE TABLE IF NOT EXISTS items (
         session_id TEXT NOT NULL,
         item_id TEXT NOT NULL,
@@ -708,7 +711,7 @@ export class Store {
     const sessionIds = new Set(this.sessions().filter(session => session.workId === id).map(session => session.id));
     this.transaction(() => {
       this.search.removeWork(id);
-      for (const table of ["items", "requests"]) this.db.prepare(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE work_id = ?)`).run(id);
+      for (const table of ["items", "requests", "queued_prompts"]) this.db.prepare(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE work_id = ?)`).run(id);
       const kept = JSON.stringify([...keep]);
       this.db.prepare("DELETE FROM proposals WHERE artifact_id IN (SELECT id FROM artifacts WHERE work_id = ?)").run(id);
       this.db.prepare("DELETE FROM revisions WHERE artifact_id IN (SELECT id FROM artifacts WHERE work_id = ? AND id NOT IN (SELECT value FROM json_each(?)))").run(id, kept);
@@ -737,10 +740,24 @@ export class Store {
     this.indexSafely(() => this.search.put(workEntry(work, this.workExtras?.(work.id) ?? null)));
   }
 
-  saveSession(session: Session) {
-    this.db
+  queuedPrompt(sessionId: string, requestId: string): QueuedPrompt | null {
+    const row = this.db.prepare("SELECT json FROM queued_prompts WHERE session_id = ? AND request_id = ?").get(sessionId, requestId);
+    return row ? JSON.parse(String(row.json)) as QueuedPrompt : null;
+  }
+
+  saveSession(session: Session, queueChange?: { prompt?: QueuedPrompt }) {
+    const save = () => this.db
       .prepare("INSERT OR REPLACE INTO sessions (id, work_id, json) VALUES (?, ?, ?)")
       .run(session.id, session.workId, JSON.stringify(session));
+    if (queueChange) {
+      this.transaction(() => {
+        const prompt = queueChange.prompt;
+        if (prompt) this.db.prepare("INSERT OR REPLACE INTO queued_prompts VALUES (?, ?, ?)").run(session.id, prompt.id, JSON.stringify(prompt));
+        this.db.prepare("DELETE FROM queued_prompts WHERE session_id = ? AND request_id NOT IN (SELECT value FROM json_each(?))")
+          .run(session.id, JSON.stringify(session.queued.map(entry => entry.id)));
+        save();
+      });
+    } else save();
     this.indexSafely(() => this.search.put(sessionEntry(session)));
   }
 

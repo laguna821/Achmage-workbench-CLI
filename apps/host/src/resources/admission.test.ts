@@ -115,6 +115,21 @@ describe("admission and the line", () => {
     expect(manager.resources.costs.figure("gemini")).toEqual({ bytes: 685 * MiB, learned: true, turns: 1 });
   });
 
+  it("rechecks a withdrawn read grant when an expert's prepared request reaches the front", async () => {
+    const { manager, engine, sessions } = setup(2);
+    const [ordinary, expert] = sessions as [Session, Session];
+    manager.grantGate = id => id === expert.id;
+    manager.resources.updateSettings({ mode: "manual", manual: 1 });
+    await manager.send(ordinary.id, "occupied", "진행 중");
+    const queued = await manager.send(expert.id, "topic", "이야깃거리", [], null, null, "auto", { engineText: "읽기 전용 자료", requireGrant: true });
+    expect(queued.waitingFor).toBe("slot");
+    manager.grantGate = () => false;
+    engine.finish(ordinary.id);
+    await vi.waitFor(() => expect(session(manager, expert.id).queued[0]?.held).toBe(true));
+    expect(engine.started).toEqual(["occupied"]);
+    expect(manager.resources.state().running).toEqual([]);
+  });
+
   it("limit 2: five asked → two run, three wait in order with their places; one ends → the next starts", async () => {
     const { manager, engine, sessions } = setup(5);
     manager.resources.updateSettings({ mode: "manual", manual: 2 });

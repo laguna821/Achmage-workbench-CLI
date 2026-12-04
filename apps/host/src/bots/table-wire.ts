@@ -53,8 +53,9 @@ export function attachTable(options: {
       if (!grants.governed(sessionId)) throw new HttpError(409, "table_grant", "이 자리의 읽기만 하는 허락 범위가 거두어져 보내지 않았습니다.");
       // The last moment before the hand-over (review F1): 그만 / 마치기 since the turn was recorded → nothing goes.
       if (!stillWanted()) throw new TableWithdrawn("그만");
-      return manager.send(sessionId, requestId, shown, [], null, null, "auto", { engineText, activate: false, ...(actor ? { actor } : {}) });
+      return manager.send(sessionId, requestId, shown, [], null, null, "auto", { engineText, requireGrant: true, activate: false, ...(actor ? { actor } : {}) });
     },
+    cancelQueued: (sessionId, requestId) => { manager.cancelQueued(sessionId, requestId); },
     // All or nothing (review F4): the grant asked before any conversation is made; a conversation of a room that did not
     // open is unbound and archived (0.5.7 has no way to delete a conversation).
     grantReady: (expert) => { try { const grantId = grants.createGrant(TALK_READ, { expertId: expert.id, missionId: TALK_SUBJECT }, expert.homeWorkId, TALK_GRANT_HASH); return grants.get(grantId)?.state === "active"; } catch { return false; } },

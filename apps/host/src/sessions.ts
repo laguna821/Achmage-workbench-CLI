@@ -79,7 +79,7 @@ import type { Kordoc } from "./kordoc.ts";
 import type { AdapterSink, LoginStart, ProviderAdapter } from "./providers/types.ts";
 import { CHAIN_REPEAT_ALLOWED, CHAIN_REPEAT_LINE, REPEAT_ALLOWED, REPEAT_LINE, repeats, textKey, type Earlier } from "./bots/limit-rules.ts";
 import { chainRefusal, nextChain, providerRefusal, takesOnlyPeople, type PolicySurface, type ProviderPolicySettings } from "./provider-policy.ts";
-import type { Store } from "./store.ts";
+import type { QueuedPrompt, Store } from "./store.ts";
 import { adaptTitle, titleFor } from "./titles.ts";
 import { blankDesign, copyDesignAssets, designProblem, designStem, type DesignPreset } from "./design.ts";
 import { IeumOffice } from "./ieumoffice.ts";
@@ -196,7 +196,11 @@ export type SendOptions = {
   runSettings?: RunSettings;
   attachments?: Attachment[];
   plan?: boolean;
+  /** The gateway accepted the pending approval for the preceding planning turn. */
+  planContinuation?: boolean;
   engineText?: string;
+  /** A talk or roundtable was started under its read-only grant. Recheck it at dispatch. */
+  requireGrant?: boolean;
   draw?: RequestDraw;
   activate?: boolean;
   /** A message a linked-session relay hands over: marked on the request, `header` read by the engine only. */
@@ -1113,7 +1117,8 @@ export class SessionManager {
   /** Keep every waiting request of a session until the user sends it; the number newly kept. `slotsWait`: requests waiting for a slot stay in the line. */
   private holdQueued(sessionId: string, slotsWait = false) {
     const session = this.sessions.get(sessionId);
-    const keep = (entry: QueuedMessage) => !entry.held && !(slotsWait && entry.slot);
+    // A room closes its outstanding turns on restart. Leave those for the room to withdraw.
+    const keep = (entry: QueuedMessage) => !entry.held && (!slotsWait || !entry.slot || Boolean(session?.expert?.tableId && this.store.table.turnByRequest(entry.id)));
     const fresh = session?.queued.filter(keep).length ?? 0;
     if (session && fresh) this.saveSession({ ...session, queued: session.queued.map((entry) => (keep(entry) ? { ...entry, held: true } : entry)) });
     return fresh;
@@ -1127,7 +1132,14 @@ export class SessionManager {
   // An automated request (a schedule, a hub event, the API, a project team's step) never brings its conversation to the
   // screen — sent at once it does not (tasks.submit), and waiting first does not change that (0.5.7 B5, AC-19).
   private sendWaiting(sessionId: string, entry: QueuedMessage): Promise<SendResult> {
-    return this.send(sessionId, entry.id, entry.text, entry.refs, null, entry.create, entry.plan ? "queue" : "steer", { attachments: entry.attachments ?? [], plan: entry.plan === true, notes: entry.notes ?? [], runSettings: entry.runSettings, waiting: true, ...(entry.origin ? { origin: entry.origin } : {}), ...(entry.automated ? { automated: true, activate: false } : {}), ...(entry.actor ? { actor: entry.actor } : {}), ...(entry.chain ? { chain: entry.chain } : {}), ...(entry.actorName ? { actorName: entry.actorName } : {}) });
+    const prepared = this.store.queuedPrompt(sessionId, entry.id);
+    return this.send(sessionId, entry.id, entry.text, entry.refs, null, entry.create, entry.plan ? "queue" : "steer", {
+      attachments: entry.attachments ?? [], plan: entry.plan === true, notes: entry.notes ?? [], runSettings: entry.runSettings, waiting: true,
+      ...(entry.origin ? { origin: entry.origin } : {}), ...(entry.automated ? { automated: true, activate: false } : {}),
+      ...(entry.actor ? { actor: entry.actor } : {}), ...(entry.chain ? { chain: entry.chain } : {}), ...(entry.actorName ? { actorName: entry.actorName } : {}),
+      // An edit in the queue replaces the prepared request with the person's words.
+      ...(prepared ? { activate: prepared.activate, requireGrant: prepared.requireGrant, engineText: prepared.text === entry.text ? prepared.engineText : entry.text } : {}),
+    });
   }
 
   /** The turn ended normally: the oldest request not kept back becomes the next turn. */
@@ -2522,6 +2534,7 @@ export class SessionManager {
     // prepared is not sent.
     const mustStillGo = () => {
       const now = this.requireSession(sessionId);
+      if (options.requireGrant && !this.grantGate?.(sessionId)) throw new HttpError(409, "grant_revoked", "이 대화의 읽기 허락 범위가 거두어져 요청을 보내지 않았습니다.");
       const retired = this.retiredAgent(now);
       if (retired) throw new HttpError(409, "document_removed", retired);
       if (now.archivedAt) throw archivedRefusal();
@@ -2563,7 +2576,7 @@ export class SessionManager {
     if (session.workspaceId) this.workspaces.requireActive(session.workspaceId, work.id);
     const execution = this.engineWork(session, work);
     if (session.workspaceId) this.preparation.assertAgentReady(session.workspaceId);
-    // A drawing is a turn of its own: never steered in or kept for later without its instructions.
+    // A prepared prompt belongs to its own turn and must never steer into another.
     if (options.engineText && session.status !== "idle" && session.status !== "error") throw new HttpError(409, "session_busy", "이 세션이 일하는 중입니다. 끝난 뒤에 다시 보내 주세요.");
     if (session.status !== "idle" && session.status !== "error") {
       if (relay) throw new HttpError(409, "session_busy", "받을 세션이 아직 응답 중입니다.");
@@ -2651,7 +2664,7 @@ export class SessionManager {
     // queue (`slot`), and the line starts it when its turn comes. Never asked: a relayed link message and
     // a drawing (turns the gateway starts for another conversation's tool; they count as running), and the
     // plan's go-ahead (an answer to the plan's question).
-    if (!relay && !options.engineText && !requestId.startsWith("go-")) {
+    if (!relay && !options.draw && !options.planContinuation) {
       const fresh = this.requireSession(sessionId);
       const forced = this.forcing.has(requestId);
       // A conversation's own waiting requests stay ahead of a new one.
@@ -2674,7 +2687,8 @@ export class SessionManager {
             ...(options.automated ? { automated: true } : {}),
             ...sender,
           };
-          this.saveSession({ ...now, queued: [...now.queued, later] });
+          const prompt = options.engineText !== undefined ? { id: requestId, text: trimmed, engineText: options.engineText, activate: options.activate ?? !options.automated, requireGrant: options.requireGrant } : undefined;
+          this.saveSession({ ...now, queued: [...now.queued, later] }, prompt);
         }
         return { duplicate: false, delivery: "queued", waitingFor: "slot" };
       }
@@ -3395,7 +3409,7 @@ export class SessionManager {
       // A plan asked for from a messenger chat goes ahead as that chat's request (its answer goes back there).
       const asked = this.loadItems(sessionId).find((item) => item.id === `user:${itemId.slice(5)}`);
       const origin = asked?.kind === "user" ? asked.origin : undefined;
-      if (decision === "accept") await this.send(sessionId, `go-${itemId.slice(5)}`, "계획대로 진행해 주세요.", [], null, null, "auto", origin ? { origin, activate: false } : {});
+      if (decision === "accept") await this.send(sessionId, `go-${itemId.slice(5)}`, "계획대로 진행해 주세요.", [], null, null, "auto", { planContinuation: true, ...(origin ? { origin, activate: false } : {}) });
       return;
     }
     // The agent browser's own cards are answered there (browse.ts), the rest by the engine.
@@ -3680,9 +3694,11 @@ export class SessionManager {
     this.bus.publish({ type: "work.upserted", work });
   }
 
-  private saveSession(session: Session) {
+  private saveSession(session: Session, prompt?: QueuedPrompt) {
+    const previous = this.sessions.get(session.id);
+    const queueChanged = previous && previous.queued !== session.queued && (previous.queued.length > 0 || session.queued.length > 0);
+    this.store.saveSession(session, queueChanged ? { prompt } : undefined);
     this.sessions.set(session.id, session);
-    this.store.saveSession(session);
     this.bus.publish({ type: "session.upserted", session });
     this.options.browse?.sessionChanged(session);
     this.resources?.sessionChanged(session);

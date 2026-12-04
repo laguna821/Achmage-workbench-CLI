@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Provider } from "@workbench/contracts";
 import { writeAtomic } from "../atomic-write.ts";
 
 // The resource manager's pure rules (0.5.3): how many AI turns may run at once on this computer, who waits
@@ -14,13 +15,13 @@ export const GiB = 1024 * MiB;
 export const MAX_LIMIT = 32;
 /** A request that has waited this long goes first and is no longer kept out by "지금 바로 실행" turns. */
 export const AGED_MS = 15 * 60_000;
-/** What one turn costs until this computer has measured its own: a Claude Code process with its tools, Codex's share of its app-server. */
-export const DEFAULT_COST = { claude: 450 * MiB, codex: 300 * MiB } as const;
+/** Initial estimates: a standalone CLI process with its tools, or Codex's share of its app-server. */
+export const DEFAULT_COST = { claude: 450 * MiB, codex: 300 * MiB, gemini: 450 * MiB } satisfies Record<Provider, number>;
 /** A learned figure is never taken below this (a reading taken while the process was still starting). */
 export const COST_FLOOR = 100 * MiB;
 const KEEP_TURNS = 20;
 
-export type Engine = "claude" | "codex";
+export type Engine = Provider;
 export type MachineFacts = { totalBytes: number; availableBytes: number; cores: number };
 export type LimitSettings = { mode: "auto" | "manual"; manual: number };
 
@@ -116,7 +117,8 @@ export function waitingReason(state: { pressure: boolean; limit: number }): stri
   return state.pressure ? "메모리가 부족해 잠시 기다립니다" : `지금 동시에 ${state.limit}개까지 돌리고 있습니다`;
 }
 
-type CostFile = Partial<Record<Engine, number[]>>;
+type CostFile = Partial<Record<Engine, number[]>> & { previousMixedCost?: number };
+const engines = Object.keys(DEFAULT_COST) as Engine[];
 
 /**
  * What one turn costs, per engine: the mean of the peaks of the last 20 turns' process trees, kept in a
@@ -124,25 +126,34 @@ type CostFile = Partial<Record<Engine, number[]>>;
  */
 export class CostBook {
   private readonly file: string | null;
-  private peaks: Record<Engine, number[]> = { claude: [], codex: [] };
+  private peaks: Record<Engine, number[]> = { claude: [], codex: [], gemini: [] };
+  private previousMixedCost: number | null = null;
   constructor(file: string | null) {
     this.file = file;
     if (!file) return;
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as CostFile;
-      for (const engine of ["claude", "codex"] as const) {
+      for (const engine of engines) {
         const list = Array.isArray(raw?.[engine]) ? raw[engine]!.filter((value) => typeof value === "number" && Number.isFinite(value) && value > 0) : [];
         this.peaks[engine] = list.slice(-KEEP_TURNS);
+      }
+      // Through 0.5.10 the Claude bucket could also contain Gemini. Keep its estimate until a new sample identifies the CLI.
+      if (raw?.gemini === undefined && this.peaks.claude.length) {
+        this.previousMixedCost = this.figure("claude").bytes;
+        this.peaks.claude = [];
+      } else if (typeof raw?.previousMixedCost === "number" && Number.isFinite(raw.previousMixedCost) && raw.previousMixedCost > 0) {
+        this.previousMixedCost = raw.previousMixedCost;
       }
     } catch { /* No file yet, or unreadable: the defaults. */ }
   }
   record(engine: Engine, peakBytes: number) {
     if (!Number.isFinite(peakBytes) || peakBytes <= 0) return;
     this.peaks[engine] = [...this.peaks[engine], Math.round(peakBytes)].slice(-KEEP_TURNS);
+    if (engine !== "codex") this.previousMixedCost = null;
     if (!this.file) return;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      writeAtomic(this.file, JSON.stringify(this.peaks));
+      writeAtomic(this.file, JSON.stringify({ ...this.peaks, ...(this.previousMixedCost === null ? {} : { previousMixedCost: this.previousMixedCost }) }));
     } catch { /* Kept in memory; written with the next turn. */ }
   }
   figure(engine: Engine): { bytes: number; learned: boolean; turns: number } {
@@ -152,8 +163,9 @@ export class CostBook {
   }
   /** The figure the limit uses: the larger of the engines this computer has measured; the larger default until then. */
   cost(): { bytes: number; learned: boolean } {
-    const learned = (["claude", "codex"] as const).map((engine) => this.figure(engine)).filter((figure) => figure.learned);
-    if (learned.length) return { bytes: Math.max(...learned.map((figure) => figure.bytes)), learned: true };
-    return { bytes: Math.max(DEFAULT_COST.claude, DEFAULT_COST.codex), learned: false };
+    const learned = engines.map(engine => this.figure(engine)).filter(figure => figure.learned).map(figure => figure.bytes);
+    if (this.previousMixedCost !== null) learned.push(this.previousMixedCost);
+    if (learned.length) return { bytes: Math.max(...learned), learned: true };
+    return { bytes: Math.max(...Object.values(DEFAULT_COST)), learned: false };
   }
 }

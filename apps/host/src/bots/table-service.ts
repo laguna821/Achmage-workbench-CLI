@@ -64,6 +64,7 @@ export type TableDeps = {
    * false → throw `TableWithdrawn` and hand nothing over.
    */
   send: (sessionId: string, requestId: string, shown: string, engineText: string, actor: RequestActor | null, stillWanted: () => boolean) => Promise<unknown>;
+  cancelQueued?: (sessionId: string, requestId: string) => void;
   interrupt: (sessionId: string) => Promise<unknown>;
   defaultProvider: (expert: Expert) => Provider;
   subscribe: (listener: (event: WorkbenchEvent) => void) => () => void;
@@ -93,6 +94,7 @@ export class TableService {
   private readonly chains = new Map<string, Promise<unknown>>();
   /** Seat conversations to interrupt as soon as they run (a request handed over after 그만). */
   private readonly toStop = new Set<string>();
+  private readonly waitingSeats = new Map<string, TableTurn>();
   /** Rooms the start found in flight (their restart line goes to the messenger once onNews is set: `announce`). */
   private recovered: string[] = [];
   private readonly unsubscribe: () => void;
@@ -104,6 +106,7 @@ export class TableService {
     this.recover();
     this.unsubscribe = deps.subscribe((event) => {
       if (event.type === "item.upserted" && event.item.kind === "turnEnd") this.turnEnded(event.sessionId, event.item);
+      else if (event.type === "session.upserted" && this.waitingSeats.has(event.session.id)) this.checkWaitingSeat(event.session);
       // A request handed over after 그만: stopped as soon as its conversation runs.
       else if (event.type === "session.upserted" && this.toStop.has(event.session.id) && event.session.status !== "idle" && event.session.status !== "error") void this.deps.interrupt(event.session.id).catch(() => undefined);
     });
@@ -331,8 +334,10 @@ export class TableService {
     const stillWanted = () => this.store.turn(turn.id)?.state === "sending" && this.store.room(roomId)?.state !== "ended";
     if (!stillWanted()) return;
     let failure: { state: "refused" | "unknown"; line: string } | null = null;
+    let queued = false;
     try {
-      await this.deps.send(seat.sessionId, turn.requestId!, shownAsk(ask, room, this.deps.scrub), text, actor, stillWanted);
+      const result = await this.deps.send(seat.sessionId, turn.requestId!, shownAsk(ask, room, this.deps.scrub), text, actor, stillWanted);
+      queued = typeof result === "object" && result !== null && "delivery" in result && result.delivery === "queued";
     } catch (error) {
       if (error instanceof TableWithdrawn) return;
       const status = error instanceof HttpError ? error.status : 500;
@@ -340,6 +345,19 @@ export class TableService {
     }
     const now = this.store.turn(turn.id);
     if (!now) return;
+    if (queued) {
+      const session = this.deps.sessions().get(seat.sessionId)!;
+      if (now.state === "sending") {
+        this.waitingSeats.set(seat.sessionId, now);
+        this.checkWaitingSeat(session);
+        return;
+      }
+      if (session.queued.some(entry => entry.id === turn.requestId)) {
+        this.deps.cancelQueued?.(seat.sessionId, turn.requestId!);
+        return;
+      }
+      if (!this.deps.items(seat.sessionId).some(item => item.id === `user:${turn.requestId}`)) return;
+    }
     // Handed over while 그만 / 마치기 happened: stop it as soon as it runs; what it says is kept, marked, passed on to nobody.
     if (now.state === "stopped" && !failure && !now.afterStop) {
       this.store.putTurn({ ...now, afterStop: "pending", line: AFTER_STOP_LINE });
@@ -359,6 +377,25 @@ export class TableService {
     }
     this.store.putTurn({ ...now, state: "speaking" });
     this.changed(this.room(roomId));
+  }
+
+  /** An independent seat starts speaking only when its queued request reaches the conversation. */
+  private checkWaitingSeat(session: Session) {
+    const turn = this.waitingSeats.get(session.id);
+    if (!turn || session.queued.some(entry => entry.id === turn.requestId)) return;
+    this.waitingSeats.delete(session.id);
+    if (this.store.turn(turn.id)?.state !== "sending") return;
+    const sent = this.deps.items(session.id).some(item => item.id === `user:${turn.requestId}`);
+    this.store.putTurn(sent ? { ...turn, state: "speaking" } : { ...turn, state: "stopped", line: STOPPED_BEFORE_LINE, endedAt: this.now() });
+    this.changed(this.room(turn.roomId));
+  }
+
+  private withdrawQueued(room: TableRoom, turn: TableTurn) {
+    if (!turn.requestId || turn.speaker.kind !== "expert") return;
+    const speaker = turn.speaker;
+    const seat = room.seats.find(entry => entry.id === speaker.seatId);
+    if (seat && this.deps.sessions().get(seat.sessionId)?.queued?.some(entry => entry.id === turn.requestId))
+      this.deps.cancelQueued?.(seat.sessionId, turn.requestId);
   }
 
   /** A turn of a seat's conversation ended: its words are taken (once), and the exchange goes on only within the bound. */
@@ -441,7 +478,8 @@ export class TableService {
       this.store.putRoom(next);
       for (const turn of live) if (turn.state === "sending") this.store.putTurn({ ...turn, state: "stopped", line: STOPPED_BEFORE_LINE, endedAt: at });
     });
-    for (const turn of live.filter((entry) => entry.state === "speaking")) {
+    for (const turn of live) {
+      if (turn.state === "sending") { this.withdrawQueued(room, turn); continue; }
       const seat = room.seats.find((entry) => turn.speaker.kind === "expert" && entry.id === turn.speaker.seatId);
       if (seat) await this.deps.interrupt(seat.sessionId).catch(() => undefined);
     }
@@ -549,6 +587,8 @@ export class TableService {
     const rooms = new Set<string>();
     const at = this.now();
     for (const turn of live) {
+      const room = this.store.room(turn.roomId);
+      if (room) this.withdrawQueued(room, turn);
       this.store.putTurn({ ...turn, state: "unknown", line: TABLE_LINES.unknownTurn, endedAt: at });
       rooms.add(turn.roomId);
     }
