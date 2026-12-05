@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,17 @@ describe("Office CLI platform adapter", () => {
     const cli = join(fixtures, "fake-codex.mjs");
     expect(await locateSubscriptionProgram("codex", { configuredPath: cli })).toMatchObject({ entry: cli, source: "configured" });
     expect(resolveCodex).not.toHaveBeenCalled();
+  });
+  it("locates Antigravity on its own path when the Workbench engines are installed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-office-agy-"));
+    try {
+      const entry = join(dir, process.platform === "win32" ? "agy.exe" : "agy");
+      writeFileSync(entry, "", { mode: 0o755 });
+      vi.stubEnv("PATH", dir);
+      vi.mocked(resolveClaude).mockResolvedValue(binary("claude"));
+      expect(await locateSubscriptionProgram("antigravity")).toMatchObject({ provider: "antigravity", entry, source: "path" });
+      expect(resolveClaude).not.toHaveBeenCalled();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it("routes original status, model catalogue and requests through the same automatic CLI", async () => {
     vi.stubEnv("FAKE_CODEX_VERSION", "0.135.0");

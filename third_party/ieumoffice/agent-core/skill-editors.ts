@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/agent-core/src/skill-editors.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/agent-core/src/skill-editors.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Where a skill is used: every editor, or only some of them (decision 0122).
@@ -24,6 +24,7 @@ export const SKILL_EDITORS = [
   'mindmap',
   'epub',
   'diagram',
+  'whiteboard',
 ] as const
 
 export type SkillEditorId = (typeof SKILL_EDITORS)[number]

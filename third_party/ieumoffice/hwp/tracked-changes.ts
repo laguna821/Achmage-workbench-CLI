@@ -1,7 +1,15 @@
-// Adapted from IeumOffice apps/hwp/src/main/tracked-changes.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice apps/hwp/src/main/tracked-changes.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
+import { stripTrackedChanges as wasmStripTrackedChanges } from '../../../vendor/ieumoffice/packages/hwp5-wasm/src/index.ts'
 import * as CFB from 'cfb'
-import { SECTION, openHwp, sectionCount, writeContainer } from './hwp5-file.ts'
+import {
+  SECTION,
+  ensureHwp5Wasm,
+  inspectHwp5WithWasm,
+  openHwp,
+  sectionCount,
+  writeContainer,
+} from './hwp5-file.ts'
 
 const SIGNATURE = 'HWP Document File'
 /** FileHeader property: the document keeps a record of changes */
@@ -11,7 +19,7 @@ const VIEW_TEXT = /\/ViewText\//i
 /** A directory entry with its links to its siblings and first child, which cfb's types leave out. */
 type LinkedEntry = CFB.CFB$Entry & { L: number; R: number; C: number }
 
-/** The file's header and container when it is an HWP file with tracked changes, else null. */
+/** The file's header and container when it is an HWP file with tracked changes, else null (JS cfb fallback). */
 function trackedContainer(file: Uint8Array): { cfb: CFB.CFB$Container; header: Buffer } | null {
   const cfb = CFB.read(Buffer.from(file.buffer, file.byteOffset, file.byteLength), {
     type: 'buffer',
@@ -31,6 +39,14 @@ function trackedContainer(file: Uint8Array): { cfb: CFB.CFB$Container; header: B
  * read here is taken to have none.
  */
 export function hasTrackedChanges(file: Uint8Array): boolean {
+  if (ensureHwp5Wasm()) {
+    try {
+      const { info } = inspectHwp5WithWasm(file)
+      return info.valid && info.tracked && info.hasViewText
+    } catch {
+      return false
+    }
+  }
   try {
     return trackedContainer(file) !== null
   } catch {
@@ -53,6 +69,23 @@ export function hasTrackedChanges(file: Uint8Array): boolean {
  * throws.
  */
 export function withoutTrackedChanges(file: Uint8Array): Uint8Array | null {
+  if (ensureHwp5Wasm()) {
+    try {
+      const { bytes, info } = inspectHwp5WithWasm(file)
+      if (
+        !info.valid ||
+        !info.tracked ||
+        !info.hasViewText ||
+        info.encrypted ||
+        info.distribution
+      ) {
+        return null
+      }
+      return wasmStripTrackedChanges(bytes)
+    } catch {
+      return null
+    }
+  }
   try {
     const tracked = trackedContainer(file)
     if (!tracked) return null
@@ -81,7 +114,7 @@ export function withoutTrackedChanges(file: Uint8Array): Uint8Array | null {
     const written = writeContainer(cfb)
     // read back: a plain HWP file (no second copy, not encrypted), the body as it was
     const check = openHwp(written)
-    if (!check || sectionCount(check) !== bodies.size) return null
+    if (!check || check.backend !== 'cfb' || sectionCount(check) !== bodies.size) return null
     for (const [path, body] of bodies) {
       const entry = CFB.find(check.cfb, path)
       if (!entry?.content || !Buffer.from(entry.content as Uint8Array).equals(body)) return null

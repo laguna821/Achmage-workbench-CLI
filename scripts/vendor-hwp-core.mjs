@@ -14,7 +14,7 @@ if (commit !== readFileSync(join(root, IEUM_HWP_PIN_FILE), 'utf8').match(/^commi
 const names = ['hwp5-file', 'tracked-changes', 'field-kinds', 'section-tails', 'tab-widths', 'save-plan', 'save-fixes', 'memos', 'preview-parts'];
 const files = [...names.map((name) => [`apps/hwp/src/main/${name}.ts`, `hwp/${name}.ts`]), ['packages/file-parse/src/hwp.ts', 'file-parse/hwp.ts'], ['apps/hwp/src/renderer/save-flow.ts', 'hwp/save-flow.ts']];
 const sha = (data) => createHash('sha256').update(data).digest('hex');
-const manifest = { source: 'https://github.com/pblsketch/ieumoffice', commit, changes: 'Attribution headers; explicit .ts imports; local HWP contract/ZIP gate/file parser; pinned shared WASM resource resolver', files: [] };
+const manifest = { source: 'https://github.com/pblsketch/ieumoffice', commit, changes: 'Attribution headers; explicit .ts imports; local HWP contract/ZIP gate/file parser; pinned shared layout engine and HWP5 stream codec resource resolvers', files: [] };
 for (const [input, output] of files) {
   const original = readFileSync(join(source, input), 'utf8');
   let text = original.replace(/\bfrom (['"])(\.[^'"]+)\1/g, (_, q, path) => `from ${q}${path.endsWith('.ts') ? path : path + '.ts'}${q}`)
@@ -22,7 +22,17 @@ for (const [input, output] of files) {
     .replaceAll("'@genoffice/file-parse'", "'../file-parse/hwp.ts'")
     .replaceAll("'@genoffice/docx-engine'", "'../zip-gate/index.ts'")
     .replaceAll("'@rhwp/core'", "'../../../third_party/hop/engine.ts'");
-  if (output === 'hwp/save-flow.ts') text = text.replace('  HwpApi,', '  HwpSaveApi as HwpApi,');
+  // The stream codec is shipped next to the gateway. Test/checkouts read the identical pinned upstream binary.
+  if (output === 'hwp/hwp5-file.ts' || output === 'hwp/tracked-changes.ts') {
+    text = text.replaceAll("'@genoffice/hwp5-wasm'", "'../../../vendor/ieumoffice/packages/hwp5-wasm/src/index.ts'");
+  }
+  if (output === 'hwp/hwp5-file.ts') {
+    const fallback = "return createRequire(import.meta.url).resolve('@genoffice/hwp5-wasm/pkg/hwp5_wasm_bg.wasm')";
+    if (text.split(fallback).length !== 2) throw new Error('HWP5 stream codec resource hook changed upstream');
+    text = text.replace("import { createRequire } from 'node:module'", "import { hwp5WasmPath } from '../../../apps/host/src/hwp-resource.ts'")
+      .replace(fallback, "return hwp5WasmPath()");
+  }
+  if (output === 'hwp/save-flow.ts') text = text.replace('  HwpApi,', '  HwpSaveApi,\n  HwpSubmissionApi,').replaceAll('Pick<HwpApi,', 'Pick<HwpSaveApi,').replace(/Pick<\n    HwpApi,\n    'beginSubmissionSave'/, "Pick<\n    HwpSubmissionApi,\n    'beginSubmissionSave'");
   if (output === 'file-parse/hwp.ts') {
     text = text.replace("import { createRequire } from 'node:module'\n", '').replace("import { join } from 'node:path'\n", '');
     // v0.13.0 exports it: the module keeps the name, answered by Workbench's resolver

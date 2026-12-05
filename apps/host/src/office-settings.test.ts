@@ -135,8 +135,8 @@ describe("Office settings persistence", () => {
       await expect(f.store.write(configure(next.settings, "__workbench_secret_ref_not-yours__"), next.revision)).rejects.toMatchObject({ code: "office_settings_secret_changed" });
       await expect(f.store.write(configure(next.settings, OFFICE_SECRET_PLACEHOLDER), next.revision)).rejects.toMatchObject({ code: "office_settings_secret_invalid" });
       expect(readFileSync(f.store.path)).toEqual(before);
-      const saved = await f.store.write({ ...next.settings, meteredAccepted: { codex: true, "claude-code": true } }, next.revision);
-      expect(saved.settings.meteredAccepted).toEqual({ codex: false, "claude-code": false });
+      const saved = await f.store.write({ ...next.settings, meteredAccepted: { codex: true, "claude-code": true, antigravity: true } }, next.revision);
+      expect(saved.settings.meteredAccepted).toEqual({ codex: false, "claude-code": false, antigravity: false });
     } finally { f.close(); }
   });
   it("rechecks exact disk bytes after an asynchronous vault unlock and preserves external edits", async () => {

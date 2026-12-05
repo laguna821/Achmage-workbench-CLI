@@ -5,9 +5,9 @@
 import path from "path-browserify";
 
 const { posix } = path;
-import { vfs } from "./fs.ts";
+import { renameSync, vfs } from "./fs.ts";
 
-const ERRNO = { SUCCESS: 0, BADF: 8, EXIST: 20, INVAL: 28, ISDIR: 31, NOENT: 44, NOTDIR: 54, NOTEMPTY: 55 } as const;
+const ERRNO = { SUCCESS: 0, BADF: 8, EXIST: 20, INVAL: 28, ISDIR: 31, NOENT: 44, NOTDIR: 54, NOTEMPTY: 55, NOTSUP: 58 } as const;
 const FILETYPE = { CHARACTER_DEVICE: 2, DIRECTORY: 3, REGULAR_FILE: 4 } as const;
 const OFLAGS = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 } as const;
 const FDFLAGS_APPEND = 1;
@@ -274,6 +274,19 @@ export function createWasi(log: (stream: "stdout" | "stderr", text: string) => v
       },
       path_readlink() {
         return ERRNO.INVAL;
+      },
+      // The ODS writer closes its temporary file, then atomically replaces the destination.
+      path_rename(fromFd: number, fromPtr: number, fromLen: number, toFd: number, toPtr: number, toLen: number) {
+        const from = resolve(fromFd, fromPtr, fromLen), to = resolve(toFd, toPtr, toLen);
+        if (!from || !to) return ERRNO.BADF;
+        const source = vfs.stat(from), parent = vfs.stat(posix.dirname(to));
+        if (!source || !parent) return ERRNO.NOENT;
+        if (from === to) return ERRNO.SUCCESS;
+        if (!parent.directory) return ERRNO.NOTDIR;
+        if (source.directory) return ERRNO.NOTSUP;
+        if (vfs.stat(to)?.directory) return ERRNO.ISDIR;
+        renameSync(from, to);
+        return ERRNO.SUCCESS;
       },
       path_unlink_file(fd: number, pathPtr: number, pathLen: number) {
         const path = resolve(fd, pathPtr, pathLen);

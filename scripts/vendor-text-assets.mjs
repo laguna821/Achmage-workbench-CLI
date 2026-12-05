@@ -12,6 +12,7 @@ if (commit !== readFileSync(join(root, 'vendor/ieumoffice.PINNED'), 'utf8').matc
 const files = [
   ['apps/markdown/src/main/asset-lifecycle.ts', 'text-assets/asset-lifecycle.ts'],
   ['packages/electron-utils/src/atomic-write.ts', 'text-assets/atomic-write.ts'],
+  ['packages/electron-utils/src/copy-file.ts', 'text-assets/copy-file.ts'],
   ['apps/html/src/main/preview-document.ts', 'text-assets/preview-document.ts'],
   ['apps/html/src/main/asset-mime.ts', 'text-assets/asset-mime.ts'],
   ['apps/html/src/main/asset-lifecycle.ts', 'text-assets/css-urls.ts'],
@@ -20,7 +21,7 @@ const sha = (data) => createHash('sha256').update(data).digest('hex');
 const manifest = { source: 'https://github.com/pblsketch/ieumoffice', commit, changes: 'Attribution headers; explicit .ts import; inline image MIME type; extract the unchanged CSS URL scanner. Host uses create/read/SaveAs helpers and rollback of new assets, never historical asset cleanup.', files: [] };
 for (const [input, output] of files) {
   const original = readFileSync(join(source, input), 'utf8');
-  let text = original.replace("from './atomic-write'", "from './atomic-write.ts'")
+  let text = original.replace(/from '(?:@genoffice\/electron-utils\/copy-file|\.\/copy-file)'/g, "from './copy-file.ts'").replace("from './atomic-write'", "from './atomic-write.ts'")
     .replace("import type { ImageData } from '../shared/ipc'", "type ImageData = { mime: 'image/png' | 'image/jpeg' | 'image/gif' }");
   if (output.endsWith('/css-urls.ts')) {
     const start = original.indexOf('export interface CssUrlMatch {');

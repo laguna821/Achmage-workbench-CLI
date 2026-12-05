@@ -78,31 +78,6 @@ export function restorePresentationSelection(slides: Slide[], saved: Presentatio
   return { current, ids };
 }
 
-type ClarifyQuestion = { id: string; label: string; description?: string; options: string[]; multi?: boolean };
-/** The original cards' multi-choice, Other and explicit 'decide for me' remain
- * actual answers. An empty/missing answer never becomes implicit approval. */
-export async function askPresentationClarification(questions: ClarifyQuestion[], decideLabel: string): Promise<{ answers: string; cancelled?: boolean }> {
-  const answers: string[] = [];
-  for (let start = 0; start < questions.length; start += 24) {
-    const batch = questions.slice(start, start + 24);
-    const response = await askOfficeExecutionInteraction({ prompt: "문서 작업을 이어가기 위한 질문입니다.", fields: batch.map((question, index) => ({
-      id: `q${start + index}`, prompt: [question.label, question.description].filter(Boolean).join("\n"),
-      options: [...question.options.map((label, option) => ({ id: `option.${option}`, label })), { id: "decide", label: decideLabel }],
-      multiple: Boolean(question.multi), required: true, allowOther: true,
-    })) });
-    if (response === null) return { answers: "", cancelled: true };
-    batch.forEach((question, index) => {
-      const value = response[`q${start + index}`];
-      const selected = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-      if (!selected.length || selected.some(answer => !answer.trim())) throw new Error("문서 추가 질문에 대한 답변이 없습니다.");
-      const chosen = selected.map(answer => answer === "decide" ? decideLabel : /^option\.\d+$/.test(answer) ? question.options[Number(answer.slice(7))] : answer);
-      if (chosen.some(answer => answer === undefined)) throw new Error("문서 추가 질문의 선택지가 올바르지 않습니다.");
-      answers.push(`${question.label}: ${chosen.join("、")}`);
-    });
-  }
-  return { answers: answers.join("\n") };
-}
-
 type BriefStyle = {
   name?: string; tone: string; palette: { primary?: string; accent?: string; bg?: string; surface?: string; text?: string };
   typography: { heading?: string; body?: string; scale?: string }; tokens?: { radius?: string; spacing?: string; shadow?: string };

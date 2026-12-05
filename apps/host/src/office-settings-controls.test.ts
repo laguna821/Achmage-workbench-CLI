@@ -47,6 +47,19 @@ describe("original Office settings controls", () => {
       expect(install).toHaveBeenCalledTimes(2);
     } finally { f.close(); }
   });
+  it("leaves other providers' install and update requests with their original handlers", async () => {
+    const install = vi.fn(async () => ({ ok: true })), update = vi.fn(async () => ({ ok: true }));
+    const managed = vi.fn(async () => ({ ok: true }));
+    const f = fixture({ subscriptionActions: { launchInstall: install, launchUpdate: update } }, { install: managed });
+    try {
+      await f.call("ai:subscription-install", { provider: "codex" });
+      await f.call("ai:subscription-install", { provider: "antigravity" });
+      await f.call("ai:subscription-update", { provider: "antigravity" });
+      expect(managed.mock.calls).toEqual([["codex"]]);
+      expect(install.mock.calls).toEqual([["antigravity"]]);
+      expect(update.mock.calls).toEqual([["antigravity"]]);
+    } finally { f.close(); }
+  });
   it("does not transfer saved metered consent to a different unsaved CLI, or persist the draft", async () => {
     const chat = vi.fn(async () => ({ ok: true, content: "OK" }));
     let draftState = "metered";

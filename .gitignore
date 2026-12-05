@@ -14,6 +14,7 @@ vendor/ieumoffice-0127/
 # Built from vendor/ieumoffice by apps/office/native/build-xlsx-wasm.sh
 apps/office/native/xlsx-wasm/engine/
 apps/office/src/sheets/xlsx-engine.wasm
+apps/office/src/sheets/xlsx-engine.build.json
 apps/office/public/studio/
 apps/office/public/pdf-runtime/
 apps/office/public/pdfjs/

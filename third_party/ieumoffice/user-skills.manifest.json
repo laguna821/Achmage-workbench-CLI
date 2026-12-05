@@ -1,139 +1,145 @@
 {
   "source": "https://github.com/pblsketch/ieumoffice",
-  "commit": "8602a39410adb86037f3008588b64efc75b08c60",
+  "commit": "053efd211824dc5c9b90f2dbe81608964411a701",
   "changes": "Apache-2.0 source headers, explicit .ts relative imports, local paths for zip-gate and the agent-core skill helpers",
   "files": [
     {
       "source": "packages/ai-provider/src/user-skills/archive.ts",
       "output": "user-skills/archive.ts",
       "sourceSha256": "99b10de7d752187c5f0f8f8e09b7238e58b5d0795316896529a3f88f2ff92a08",
-      "outputSha256": "89ec9b1a07c149d0c2d93901f8ad9387b3e9da5df52b40f4820c58d772f3080e"
+      "outputSha256": "c6fccce1d1aa3983c7328bac66d096070868684c90e344726f360e78e1cc1e30"
     },
     {
       "source": "packages/ai-provider/src/user-skills/constants.ts",
       "output": "user-skills/constants.ts",
-      "sourceSha256": "9fe0c7d77a0d5dbf9eeaff59084b0fd36fccb0d48a515959887512ebd896f195",
-      "outputSha256": "7b40b90055d60e9cd5b8578b0442bb25a937d10dc323a959f1f37575adaf5400"
+      "sourceSha256": "f2031e0efde667d694d86b4b4ca81b268d1cc6ed218b08eee7e5f3bb1d2855d9",
+      "outputSha256": "746b90b5fa521b0d5234de3e84fb56c8125782492d9a6f0c748694123dc6c596"
     },
     {
       "source": "packages/ai-provider/src/user-skills/errors.ts",
       "output": "user-skills/errors.ts",
       "sourceSha256": "5754ebba8715b120ab86cedd6a6a309fa74421c34f7c2736c2eff982e449f98c",
-      "outputSha256": "04e2874cc449e0b2bb5346f8eb388f72a8a1cd4d2b4a02b96019ffbc39e95eea"
+      "outputSha256": "4af3ad139d9f8f50a4260355f24eaf1ca226e09e83816be5ee4407cb8efd7b39"
     },
     {
       "source": "packages/ai-provider/src/user-skills/export.ts",
       "output": "user-skills/export.ts",
       "sourceSha256": "ba35bb88b0bc7f3ba30681a8fdcebe10a0dc1fd4fdc53911756780a793cec9a8",
-      "outputSha256": "7f30980cd760536c78656d0017f2babaf11e6f35af0a6c36cdc37fa6462a600e"
+      "outputSha256": "309e507571dee99f99838259b8ef6348a6fd553a6d6ef21d473674a70922734d"
     },
     {
       "source": "packages/ai-provider/src/user-skills/folder.ts",
       "output": "user-skills/folder.ts",
-      "sourceSha256": "a6745784613eeb4876600de4b5dc76ac0db8cdea28db5955ba706ff1aa0978e7",
-      "outputSha256": "06146b60496cc6e18cba0880f000f60c6bb6020a9ec36e2345cf6daaf40f4537"
+      "sourceSha256": "67a34a183b2734fd11843bd70fd8a7d1f6248a9a32e1c8217179d954f8f96c2f",
+      "outputSha256": "244df6bb36e4fce3ebac338618d93e9f3870ffc1d306914d9c280e79d7ad4b1f"
     },
     {
       "source": "packages/ai-provider/src/user-skills/frontmatter.ts",
       "output": "user-skills/frontmatter.ts",
-      "sourceSha256": "07d53f1330fedf98488cbee7b6ad39486ecc1e6d38cf8c060b1aa6fe69528f19",
-      "outputSha256": "82e5cd7da3d490c739c3af888adc558643c3239a695f9e5ad1e9d2dd62b0bb92"
+      "sourceSha256": "a7518204765b97a4cb19256c67a3dee70e9cd3b09927ab2bbd42bb303358df6c",
+      "outputSha256": "df1059992aec4cb0fc4399d2acfc72106c46f623cfbcad580554e2d5a867691f"
     },
     {
       "source": "packages/ai-provider/src/user-skills/github.ts",
       "output": "user-skills/github.ts",
       "sourceSha256": "b52e76e73ca91d97674ae86a654a81bd52aeb9c6501f531c0584fa9298c372aa",
-      "outputSha256": "0a4c106258fb4871f451a2cb56aac7ef4e00a43f511677a543e025056c0d1678"
+      "outputSha256": "e2f567dc14b367821b68578ca19a27641cdaa9267e0aaa85b2cbba1dbebdd909"
     },
     {
       "source": "packages/ai-provider/src/user-skills/history.ts",
       "output": "user-skills/history.ts",
       "sourceSha256": "2bc74d6a8d890603efd244da02be8b3013aa16537bd299ae5087e089d5a4d63c",
-      "outputSha256": "0074ca45aabf2e37251aa719594986142c9c8d6379094663d5afad6cf83ccaef"
+      "outputSha256": "288ea354c81532d38941b0a1b2aded181f3ee3a97750a99918eee694b9915338"
     },
     {
       "source": "packages/ai-provider/src/user-skills/import.ts",
       "output": "user-skills/import.ts",
       "sourceSha256": "0aee1f1fdc806a7624bd48bb52246b9ec83029451d799fd85c4d9e6aed5fd169",
-      "outputSha256": "9376480bdb57e3493710a4c976e1f48795327dd843856708001ed005d08edf84"
+      "outputSha256": "b255aa6a1a0949abec69ccd90ba3498bda7dbebf250f59a2c8f642faf53e3aa4"
     },
     {
       "source": "packages/ai-provider/src/user-skills/index.ts",
       "output": "user-skills/index.ts",
       "sourceSha256": "3740e174b7b1257eb808ed55cfa7c4f856693a65b42643acaab60d4be8595244",
-      "outputSha256": "f61c5af9d6f95413751516ed9d44ecf077e27d91e5625da7394bc78c000fa4d1"
+      "outputSha256": "b14db2cb777c5c1ca14f7ce8a4bed16954eb22f05732ff17708af5ef87cbd00f"
     },
     {
       "source": "packages/ai-provider/src/user-skills/names.ts",
       "output": "user-skills/names.ts",
       "sourceSha256": "b8407d028f09dc254ebc651e9bcca17b32035306ff3bb8cb615441ef326498a7",
-      "outputSha256": "8fd1b395bcac4df619ba6bf3ff820f3a01739b10d23bd4d82bfe25ab58428228"
+      "outputSha256": "fd3bf9e39f53edde876da944fb20b891a2a19a0129e06dea1a944ccac270367f"
     },
     {
       "source": "packages/ai-provider/src/user-skills/source-record.ts",
       "output": "user-skills/source-record.ts",
       "sourceSha256": "6d6a422f17d8e5960bbc0f462fdd127165eb1195c4df64ddb7598f41c391231b",
-      "outputSha256": "aec4870b6f9ba3fea469b17ba5f7474217b094a3c6a6823b62fd7491573b5b5c"
+      "outputSha256": "c1d174003306c2bd31db78502929603290d16057bf40d7908af8ab3cd4a3d11e"
     },
     {
       "source": "packages/ai-provider/src/user-skills/sources.ts",
       "output": "user-skills/sources.ts",
       "sourceSha256": "4d91a900f77c21dfb4b42e4988d698d4c4732bc3ca8c86fa346c84ef86c70d7d",
-      "outputSha256": "291269976512db976f1cbed8294d60927cf3d7d8a8c677b09c783e7e7123c245"
+      "outputSha256": "3b198651a22d26d6e61e0ff6e0d0cced3e07c146333d111e7923c5f492d3b672"
     },
     {
       "source": "packages/ai-provider/src/user-skills/states.ts",
       "output": "user-skills/states.ts",
       "sourceSha256": "4cb5ebf6ec69f4d2410cc589439cf329ce40ff5970256b560b63ec3f7946a1aa",
-      "outputSha256": "3d2ba99bc571e3449ba33e044d3ec0e497e78468fa69482ac358ff830a01b326"
+      "outputSha256": "e661682b12e0d95ac20db8c1f63ea317903db9f930ad839b38bf3cd0cd2ecb66"
     },
     {
       "source": "packages/ai-provider/src/user-skills/types.ts",
       "output": "user-skills/types.ts",
-      "sourceSha256": "cf278ca9d9b6c6a93630eb48f8fa667d7ecc755c87357bdaf6d91e18b808463d",
-      "outputSha256": "7c844b5a5d09d2629005912de9f1a88e64a22bf88e854b946c2ac86004e95cb7"
+      "sourceSha256": "6956fca510c8a8eab313cc591efaafacc930c92aa992865220985b3d420a9b49",
+      "outputSha256": "a23cfb727eff1cd7b799302de40b52bd8668782fb1b10549d376dcf92ebef73a"
     },
     {
       "source": "packages/ai-provider/src/user-skills/update.ts",
       "output": "user-skills/update.ts",
       "sourceSha256": "2bc15b5ca5037c0c63250bae9368851f5a1133cf382c70215cdd940b3745a52c",
-      "outputSha256": "52dabf91c162fc218fc66b71e2a05450feb71820dbaaec4d22a638de1b2c407d"
+      "outputSha256": "f72dc2e07085328f2d83c55f2831fc2cb946f09c9b18897593de6a061f234b37"
     },
     {
       "source": "packages/ai-provider/src/user-skills/warnings.ts",
       "output": "user-skills/warnings.ts",
       "sourceSha256": "dde0bff0ac869412b52c7720605466b62ff06bbab55029a23ce32a36fb95903c",
-      "outputSha256": "b95f2c4ef0dcc6b2e92d1cae7eb746003de468424398b528bd705d0a06471905"
+      "outputSha256": "e9633d9d592adf6c6a851dde8b8fc63e3764da27d76017b7c8a79ed2eb649d05"
     },
     {
       "source": "packages/zip-gate/src/byte-stream.ts",
       "output": "zip-gate/byte-stream.ts",
       "sourceSha256": "6904c15a55a602308168d084f1ebb6f3aa0d924286ddb366c3fd0a637eec16f8",
-      "outputSha256": "dd0089092e795ed4e1eee2d13e59d4ea2e66f5e25be82fc9fa278516acf64d8f"
+      "outputSha256": "bba6ec0a2054fbf3d54f32945eba38409a015c991133bbfe284155505be8791f"
+    },
+    {
+      "source": "packages/zip-gate/src/crc32.ts",
+      "output": "zip-gate/crc32.ts",
+      "sourceSha256": "a2a5ce0ab9072befa1c083b4acd0744a6729b5a89be3ee713229219a8b819efe",
+      "outputSha256": "14e8f215c2cfbe498819782ddbfbbd1262f6bb6442afc7fa05144e8a340eedfd"
     },
     {
       "source": "packages/zip-gate/src/index.ts",
       "output": "zip-gate/index.ts",
-      "sourceSha256": "2ea37fc1a9c556499317fa5fa401ca09fd874ee4c3e2fed12018a1c0a279c048",
-      "outputSha256": "05e58ed4f30641f21d8f1bb70c4548e7f88f18288a0c3440421d61b3a2b6bc23"
+      "sourceSha256": "c5ed5c253d4056d080dfe30a3507993d8b8c012abfe225602259b40ae3517d38",
+      "outputSha256": "7689dd009593563c3c2ddea19e8072ade86175bc8d533671d88f39e2498e8175"
     },
     {
       "source": "packages/agent-core/src/user-skill-names.ts",
       "output": "agent-core/user-skill-names.ts",
       "sourceSha256": "35882a32ff76f8fe6a2022f66ea61d0fae658d6cc8647933054b8fc6a1c82c69",
-      "outputSha256": "164f8187301dccf2bfcd3c119590b45d5bd3e54bd380bdd6c408cc37bfb3f0be"
+      "outputSha256": "bfdb422c189530f7bddd87f69353f8fd0439b5998e4242e2b7f358a022ad07bf"
     },
     {
       "source": "packages/agent-core/src/skill-editors.ts",
       "output": "agent-core/skill-editors.ts",
-      "sourceSha256": "ab8df9aae9b6e789aa30be551f097bfacf76e004d73132f417b3b50e8487ecbf",
-      "outputSha256": "5026a42597269ab1a8ddc6e8c779e210b09b621a4b31bd55b76010f09b01d359"
+      "sourceSha256": "7acea50f5b40d37fb1b8c75387945c4d12ba4d6c2d020115881631509de928dd",
+      "outputSha256": "cd8ed15fce7b9add865bdc4a779992ba1dcf4f4e3920910726c8a00f57b65c59"
     },
     {
       "source": "packages/agent-core/src/skill-mcp-refs.ts",
       "output": "agent-core/skill-mcp-refs.ts",
       "sourceSha256": "d744857917469c8eda714bf1e14232fe414f33d4f70244d51a16a5818a4f9271",
-      "outputSha256": "3e1a44f1dfeb1cc5df8a619a8fe5c4fec6f4d7796d498509b4a1b768cb40f548"
+      "outputSha256": "6aa6318fec4c61dedccf3243b5c10a62ffc417ca047a25eecb5179f3d4bd8170"
     }
   ]
 }

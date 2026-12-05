@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/zip-gate/src/index.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/zip-gate/src/index.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Metered-inflation zip bomb gate, shared by the docx engine, the pptx engine
@@ -24,6 +24,7 @@
  */
 
 import { decompressionStream, streamBytes } from './byte-stream.ts'
+import { Crc32 } from './crc32.ts'
 
 export { decompressionStream, streamBytes } from './byte-stream.ts'
 
@@ -87,6 +88,7 @@ interface ScannedPart {
   method: number
   csize: number
   usize: number
+  crc32: number
   /** first byte of the (compressed) data inside the archive */
   dataStart: number
 }
@@ -108,6 +110,7 @@ const FLAG_ENCRYPTED = 0x1
 export async function assertZipInflatesWithinLimits(
   bytes: Uint8Array,
   limits: ZipLimits = DEFAULT_ZIP_LIMITS,
+  options: { allowHwpxBinDataTrailer?: boolean } = {},
 ): Promise<void> {
   const parts = scanParts(bytes)
   if (parts.length > limits.maxParts) {
@@ -121,7 +124,7 @@ export async function assertZipInflatesWithinLimits(
           `(limit ${limits.maxPartBytes})`,
       )
     }
-    total += await verifiedSize(bytes, part)
+    total += await verifiedSize(bytes, part, options.allowHwpxBinDataTrailer === true)
     if (total > limits.maxTotalBytes) {
       throw new Error(
         `zip rejected: total uncompressed size ${total} exceeds the ` +
@@ -138,7 +141,7 @@ export async function assertZipInflatesWithinLimits(
  * renderer bundles reach this file, and richer readers — built on `node:fs`,
  * `node:zlib` and `Buffer` — cannot be tree-shaken out of those bundles once
  * something actually calls into them, which fails the browser build on Vite's
- * externalized stubs. Only the five fields the gate uses are read, and every
+ * externalized stubs. Only the fields the gate uses are read, and every
  * offset is bounds-checked against the file before it is touched.
  */
 function scanParts(bytes: Uint8Array): ScannedPart[] {
@@ -149,10 +152,20 @@ function scanParts(bytes: Uint8Array): ScannedPart[] {
   if (end < 0) throw new Error('zip: end of central directory not found')
   let eocd = -1
   for (let i = end; i >= Math.max(0, end - 0xffff); i--) {
-    if (at(i, 4) === EOCD_SIG) {
-      eocd = i
-      break
-    }
+    if (at(i, 4) !== EOCD_SIG) continue
+    // The archive comment can contain the same signature. Only a record whose
+    // comment reaches the end of the file and whose central directory fits
+    // before it is the real EOCD; taking the last bare signature lets a comment
+    // smuggle in an empty directory that skips every part.
+    if (i + 22 + at(i + 20, 2) !== bytes.byteLength) continue
+    const count = at(i + 10, 2)
+    const cdSize = at(i + 12, 4)
+    const cdOffset = at(i + 16, 4)
+    if (cdOffset + cdSize > i) continue
+    if (count > 0 && (cdSize < 46 || at(cdOffset, 4) !== CENTRAL_SIG)) continue
+    if (count === 0 && (cdOffset !== i || cdSize !== 0)) continue
+    eocd = i
+    break
   }
   if (eocd < 0) throw new Error('zip: end of central directory not found')
   if (eocd >= 20 && at(eocd - 20, 4) === ZIP64_LOCATOR_SIG) {
@@ -186,11 +199,12 @@ function scanParts(bytes: Uint8Array): ScannedPart[] {
     const rawName = bytes.subarray(nameStart, nameStart + nameLen)
     parts.push({
       // latin1 keeps byte-for-byte round-tripping of the non-UTF8 names Word and
-      // JSZip accept; the string is only ever used to name a rejection.
+      // JSZip accept.
       name: decodeLatin1(rawName),
       method: at(pos + 10, 2),
       csize: at(pos + 20, 4),
       usize: at(pos + 24, 4),
+      crc32: at(pos + 16, 4),
       dataStart: localOffset,
     })
     pos = nameStart + nameLen + extraLen + commentLen
@@ -214,7 +228,11 @@ function scanParts(bytes: Uint8Array): ScannedPart[] {
 }
 
 /** The part's real length, refusing to inflate past what it declared. */
-async function verifiedSize(bytes: Uint8Array, part: ScannedPart): Promise<number> {
+async function verifiedSize(
+  bytes: Uint8Array,
+  part: ScannedPart,
+  allowHwpxBinDataTrailer: boolean,
+): Promise<number> {
   const raw = bytes.subarray(part.dataStart, part.dataStart + part.csize)
   if (part.method === 0) {
     if (raw.length > part.usize) throw underDeclared(part)
@@ -223,7 +241,7 @@ async function verifiedSize(bytes: Uint8Array, part: ScannedPart): Promise<numbe
   if (part.method !== 8) {
     throw new Error(`zip: unsupported compression method ${part.method} for ${part.name}`)
   }
-  return inflateRawBounded(raw, part)
+  return inflateRawBounded(raw, part, allowHwpxBinDataTrailer)
 }
 
 /**
@@ -232,7 +250,11 @@ async function verifiedSize(bytes: Uint8Array, part: ScannedPart): Promise<numbe
  * the gzip cap in the docx engine's metafile module, which is there for the
  * same renderer reason.
  */
-async function inflateRawBounded(raw: Uint8Array, part: ScannedPart): Promise<number> {
+async function inflateRawBounded(
+  raw: Uint8Array,
+  part: ScannedPart,
+  allowHwpxBinDataTrailer: boolean,
+): Promise<number> {
   let seen = 0
   try {
     const reader = streamBytes(raw).pipeThrough(decompressionStream('deflate-raw')).getReader()
@@ -247,6 +269,10 @@ async function inflateRawBounded(raw: Uint8Array, part: ScannedPart): Promise<nu
     }
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('zip rejected:')) throw err
+    if (allowHwpxBinDataTrailer && part.name.startsWith('BinData/')) {
+      const trailerless = await inflatedBeforeGzipTrailer(raw, part)
+      if (trailerless !== null) return trailerless
+    }
     // DecompressionStream rejects with an empty-message TypeError on bad data.
     const message = err instanceof Error ? err.message || err.name : String(err)
     throw new Error(`zip rejected: part ${part.name} cannot be inflated: ${message}`, {
@@ -256,6 +282,52 @@ async function inflateRawBounded(raw: Uint8Array, part: ScannedPart): Promise<nu
   return seen
 }
 
+/** CRC-32 and ISIZE, little-endian: the end of a gzip member (RFC 1952). */
+const GZIP_TRAILER_BYTES = 8
+
+/**
+ * The verified length of a part whose raw deflate data is followed by a gzip
+ * member trailer, or null when the part is not exactly that.
+ *
+ * Some HWP 5 writers store a compressed BinData stream that way, and the HWPX
+ * writer of the Hangul engine copied such a stream into the zip entry as it was
+ * (#693). zlib, `unzip`, Hancom Hangul and the engine itself stop at the end of
+ * the deflate stream and read the part; DecompressionStream rejects the eight
+ * bytes after it. Only that trailer is let through: the deflate data before it
+ * must inflate completely, to the declared size, and to the CRC-32 the trailer
+ * names. The inflation is metered as in `inflateRawBounded`.
+ */
+async function inflatedBeforeGzipTrailer(
+  raw: Uint8Array,
+  part: ScannedPart,
+): Promise<number | null> {
+  if (raw.length <= GZIP_TRAILER_BYTES) return null
+  const deflated = raw.length - GZIP_TRAILER_BYTES
+  const trailer = new DataView(raw.buffer, raw.byteOffset + deflated, GZIP_TRAILER_BYTES)
+  if (trailer.getUint32(0, true) !== part.crc32 || trailer.getUint32(4, true) !== part.usize)
+    return null
+  const sum = new Crc32()
+  let seen = 0
+  try {
+    const reader = streamBytes(raw.subarray(0, deflated))
+      .pipeThrough(decompressionStream('deflate-raw'))
+      .getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      seen += value.byteLength
+      if (seen > part.usize) {
+        await reader.cancel()
+        return null
+      }
+      sum.update(value)
+    }
+  } catch {
+    return null
+  }
+  return seen === part.usize && sum.value === part.crc32 ? seen : null
+}
+
 /** Claims less than the bytes deliver: that gap is exactly where bombs live. */
 function underDeclared(part: ScannedPart, cause?: unknown): Error {
   const error = new Error(
@@ -263,6 +335,55 @@ function underDeclared(part: ScannedPart, cause?: unknown): Error {
       'but inflates past that',
   )
   return cause === undefined ? error : Object.assign(error, { cause })
+}
+
+/**
+ * Inflates one deflate-raw stream while refusing to materialise more than
+ * `maxBytes` of output: the stream is cancelled at the first chunk past the
+ * cap and null comes back, so a forged size header costs at most `maxBytes`
+ * of memory no matter how far the payload really inflates. Corrupt input and
+ * unsupported streams also return null — on-demand serving callers map that
+ * to a 404 rather than an exception.
+ *
+ * Companion to `assertZipInflatesWithinLimits` for paths that inflate one
+ * already-located part on demand (the docs lazy-media server reads media
+ * straight out of the source archive, outside any bulk open): the gate above
+ * proves an archive honest in bulk, this one holds for a single part whose
+ * declared sizes were never gate-checked.
+ */
+export async function inflateRawWithinCap(
+  raw: Uint8Array,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  // `seen > maxBytes` is false when the cap is NaN, which used to let the whole
+  // stream through; treat any invalid cap as a failed gate.
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) return null
+  let seen = 0
+  const chunks: Uint8Array[] = []
+  try {
+    const reader = streamBytes(raw).pipeThrough(decompressionStream('deflate-raw')).getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      seen += value.byteLength
+      if (seen > maxBytes) {
+        await reader.cancel()
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    // DecompressionStream rejects with an empty-message TypeError on bad data;
+    // a serving caller only needs the boolean answer.
+    return null
+  }
+  const out = new Uint8Array(seen)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
 }
 
 /** UTF-8 with the high bytes preserved, matching what JSZip does with names. */

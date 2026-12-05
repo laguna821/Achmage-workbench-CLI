@@ -7,7 +7,7 @@ type Emitter = { emit(name: string, ...args: unknown[]): void };
 /**
  * The editor's File menu and the tab's commands, past Save: 인쇄 and Ctrl+P open the print preview (and print
  * from it when it is open), 인쇄 미리 보기 only opens it, PDF exports at once. 열기 and PDF 가져오기 are not in
- * Workbench's File menu (scripts/hwp-studio-090.mjs `workbench-file-menu`); anything else is ignored.
+ * Workbench's File menu (scripts/hwp-studio-patches.mjs `workbench-file-menu`); anything else is ignored.
  */
 export function hangulFileCommand(events: Emitter, command: string) {
   if (command === "print") events.emit("previewRequest", "print");

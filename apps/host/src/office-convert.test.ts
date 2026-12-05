@@ -133,6 +133,16 @@ describe("변환해서 열기 (.doc, .ppt, .ods; old .xls)", () => {
     expect(await zip.file("xl/worksheets/sheet1.xml")!.async("string")).toContain("<mergeCell");
   }, 60_000);
 
+  it.skipIf(!xlsxWasmPath())("retains shared XLS formulas and quoted cross-sheet references through the host WASM", async () => {
+    const source = readFileSync(join(VENDOR, "apps/sheets/native/xlsx-engine/tests/fixtures/xls-formulas.xls"));
+    const { bytes } = await convertLegacy("xls", source, inProcess);
+    const zip = await JSZip.loadAsync(bytes);
+    const sheets = await Promise.all(zip.file(/^xl\/worksheets\/sheet\d+\.xml$/).map((file) => file.async("string")));
+    const formulas = sheets.join("").replaceAll("&apos;", "'");
+    expect(formulas).toContain("<f>A25+$C$1</f>");
+    expect(formulas).toContain("<f>'Ref table'!E128</f>");
+  });
+
   it("refuses a file that is not what its name says, in words", async () => {
     await expect(convertLegacy("ppt", Buffer.from("plain text"), inProcess)).rejects.toMatchObject({ code: "legacy_unreadable" });
     await expect(convertLegacy("doc", Buffer.from("plain text"), inProcess)).rejects.toMatchObject({ code: "legacy_unreadable" });

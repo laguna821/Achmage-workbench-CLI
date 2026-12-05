@@ -7,6 +7,18 @@ import { patchPdfJobExecutions } from "./execution-patch-pdf-jobs.ts";
 /** Pinned adapters call the original panel's send path, retaining its preparation,
  * document writer and tool set. A changed upstream boundary fails explicitly. */
 export function patchOfficeExecution(code: string, id: string, root: string, module: string) {
+  if (["html", "slides"].some(app => id === `${root}/apps/${app}/src/renderer/App.tsx`)) {
+    const toggle = 'onClick={() => setTimelineOpen((v) => !v)}';
+    if (code.split(toggle).length !== 2) throw new Error("Original editor timeline control changed");
+    code = code.replace(toggle, `hidden={!Reflect.get(window, VERSION_TIMELINE_BRIDGE_KEY)} ${toggle}`);
+  }
+  if (id === `${root}/packages/ui/src/useAiInlineQuestions.ts`) {
+    const marker = "        ask: (view, signal) =>\n          new Promise<QuestionCardAnswer>";
+    if (code.split(marker).length !== 2) throw new Error("Original editor question bridge changed");
+    const questions = module.replace(/execution-adapter\.ts$/, "execution-questions.ts");
+    return `import { isOfficeExecutor as wbExecutor, askOfficeExecutionInteraction } from ${JSON.stringify(module)};\nimport { answerOfficeCard } from ${JSON.stringify(questions)};\n` +
+      code.replace(marker, "        ask: (view, signal) => wbExecutor() ? answerOfficeCard(view, askOfficeExecutionInteraction) :\n          new Promise<QuestionCardAnswer>");
+  }
   code = patchExecutionTransport(code, id, root, module);
   code = patchDocumentExecutions(code, id, root, module);
   code = patchPresentationExecutions(code, id, root, module);

@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/warnings.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/warnings.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Lines of a skill the import preview points at: asking the AI to drop

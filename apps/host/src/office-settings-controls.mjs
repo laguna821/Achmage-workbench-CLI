@@ -1,5 +1,6 @@
 // Original Electron-free settings operations, only behind the full host's settings RPC.
 import { AI_MEDIA_PROVIDERS, AI_SEARCH_PROVIDERS, sanitizeAiSettings, sanitizeCliPath, testMediaProvider, chatForProvider } from "../../../vendor/ieumoffice/packages/ai-provider/src/index.ts";
+import { AI_SUBSCRIPTION_CLIS, isSubscriptionCli } from "../../../vendor/ieumoffice/packages/ai-provider/src/providers.ts";
 import { createSubscriptionIpcDeps, registerSubscriptionIpc } from "../../../vendor/ieumoffice/packages/ai-provider/src/subscription/ipc.ts";
 import { createSubscriptionStatusService } from "../../../vendor/ieumoffice/packages/ai-provider/src/subscription/service.ts";
 import { SUBSCRIPTION_INSTALL_URLS } from "../../../vendor/ieumoffice/packages/ai-provider/src/subscription/contract.ts";
@@ -24,17 +25,19 @@ const texts = { noApiKey: () => "AI 제공자의 키를 설정해 주세요.", n
 
 export function createOfficeSettingsControls(dataDir, store, injected = {}, hostActions = {}) {
   const deps = createSubscriptionIpcDeps({ getSettings: () => store.publicSettings(), setMeteredAccepted: (p, a) => store.setMeteredAccepted(p, a), dataDir: join(dataDir, "office"), detect: injected.detect, listModels: injected.listModels });
+  Object.assign(deps, injected.subscriptionActions ?? {});
   if (hostActions.install) {
-    const install = async (provider) => {
+    const managedInstall = (original) => async (provider) => {
+      if (provider !== "codex" && provider !== "claude-code") return original(provider);
       if (sanitizeCliPath(store.publicSettings().providers[provider]?.cliPath)) return {
         ok: false, reason: "unsupported", error: "직접 지정한 CLI는 해당 설치 경로에서 업데이트해 주세요. Workbench 설치를 사용하려면 CLI 경로를 자동 검색으로 저장해 주세요.",
       };
       try { return await hostActions.install(provider); }
       finally { await deps.service.check([provider], { fresh: true }); }
     };
-    deps.launchInstall = install; deps.launchUpdate = install;
+    deps.launchInstall = managedInstall(deps.launchInstall);
+    deps.launchUpdate = managedInstall(deps.launchUpdate);
   }
-  Object.assign(deps, injected.subscriptionActions ?? {});
   const handlers = new Map(), free = new Map();
   const unregister = registerSubscriptionIpc({ handle: (name, handler) => handlers.set(name, handler), removeHandler: (name) => handlers.delete(name) }, deps);
   const keyed = async (input) => !object(input) ? input : { ...input, ...(input.apiKey !== undefined ? { apiKey: await store.openSecret(input.apiKey) } : {}) };
@@ -45,8 +48,7 @@ export function createOfficeSettingsControls(dataDir, store, injected = {}, host
     return { ok: true, provider, model: result.model };
   };
   const prepareRun = async (settings) => {
-    const providers = settings.provider === "auto" ? ["codex", "claude-code"]
-      : ["codex", "claude-code"].filter((provider) => provider === settings.provider);
+    const providers = settings.provider === "auto" ? AI_SUBSCRIPTION_CLIS : AI_SUBSCRIPTION_CLIS.filter((provider) => provider === settings.provider);
     if (!providers.length) return deps.service.getStatuses();
     const stored = store.publicSettings();
     const changed = providers.filter((p) => sanitizeCliPath(settings.providers[p]?.cliPath) !== sanitizeCliPath(stored.providers[p]?.cliPath));
@@ -76,13 +78,13 @@ export function createOfficeSettingsControls(dataDir, store, injected = {}, host
     setMeteredAccepted,
     close() {
       unregister(); for (const controller of free.values()) controller.abort(); free.clear();
-      for (const provider of ["codex", "claude-code"]) void deps.cancelLogin(provider).catch(() => {});
+      for (const provider of AI_SUBSCRIPTION_CLIS) void deps.cancelLogin(provider).catch(() => {});
     },
     async invoke(channel, args, owner, signal) {
       if (!OFFICE_SETTINGS_CHANNELS.has(channel) || !Array.isArray(args) || args.length > 4) return invalid();
       if (handlers.has(channel)) {
         if (signal.aborted) return { ok: false, reason: "cancelled" };
-        if (channel === "ai:subscription-metered" && typeof args[0]?.accepted === "boolean" && ["codex", "claude-code"].includes(args[0]?.provider)) return setMeteredAccepted(args[0].provider, args[0].accepted);
+        if (channel === "ai:subscription-metered" && typeof args[0]?.accepted === "boolean" && isSubscriptionCli(args[0]?.provider)) return setMeteredAccepted(args[0].provider, args[0].accepted);
         return handlers.get(channel)(undefined, ...args);
       }
       const input = args[0];

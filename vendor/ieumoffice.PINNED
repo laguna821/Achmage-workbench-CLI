@@ -3,5 +3,5 @@
 # Apache-2.0: LICENSE and NOTICE travel with every build (third_party/ieumoffice).
 # The Hangul page builds from it too since unit hwp13; only Google Drive still uses vendor/ieumoffice-0127 (scripts/ieum-earlier-source.mjs).
 repository: https://github.com/pblsketch/ieumoffice
-release: v0.13.0
-commit: 8602a39410adb86037f3008588b64efc75b08c60
+release: v0.13.6
+commit: 053efd211824dc5c9b90f2dbe81608964411a701

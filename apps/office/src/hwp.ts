@@ -4,7 +4,7 @@ import { createOfficePreferences, legacyOfficePanel } from "./preferences.ts";
 import { Events, Gateway, GatewayError, handshake, headlessExport, listen, pageRest, post } from "./bridge.ts";
 import { recovery } from "./recovery.ts";
 import { installMcp } from "./mcp.ts";
-import type { HwpFormat, HwpStructure, MeasuredTab, MemoSnapshot, SavePreview } from "../../../packages/contracts/src/hwp.ts";
+import type { BeginSaveMode, HwpFormat, HwpStructure, MeasuredTab, MemoSnapshot, SavePreview } from "../../../packages/contracts/src/hwp.ts";
 import { encodeHwpSave, hwpPreviewWire } from "../../../packages/contracts/src/hwp.ts";
 import { HANGUL_NOT_OFFERED, hangulFileCommand, hangulPrintLayout } from "./hwp-api-extras.ts";
 import type { OfficeOutputPlan, SvgJob } from "../../../packages/contracts/src/office-output.ts";
@@ -151,13 +151,17 @@ const hwpApi = {
     return opening ??= open();
   },
   trackingDropped: async () => state.trackingDropped,
-  beginSave: async (mode: "save" | "saveAs") => {
+  beginSave: async (mode: BeginSaveMode) => {
     if (init.readOnly) return { ok: false, error: "읽기 전용 문서입니다." };
     if (state.memoOpen) { events.emit("memoBlocked"); return { ok: false, reason: "memo", error: "메모 작성을 마친 뒤 저장하세요." }; }
     if (state.saveBlocked) return { ok: false, reason: "tracked", error: "변경 추적을 보존할 수 없어 저장하지 않았습니다." };
     try {
-      const output = mode === "saveAs" ? await prepareOutput(state.revision, format) : null;
-      if (mode === "saveAs" && !output) return { ok: true, canceled: true };
+      const output = mode === "save" ? null : await prepareOutput(state.revision, mode === "saveAsHwpx" ? "hwpx" : format);
+      if (mode === "saveAsHwpx" && output && output.format !== "hwpx") {
+        await cancelOutput(output.id);
+        return { ok: false, error: "HWPX 사본의 확장자를 .hwpx로 선택하세요." };
+      }
+      if (mode !== "save" && !output) return { ok: true, canceled: true };
       // Save As that picked PDF (v0.13.0): nothing is saved; the editor writes a PDF copy through printPages.
       if (output?.format === "pdf") { await cancelOutput(output.id).catch(() => {}); return { ok: true, path: output.path, export: "pdf" as const }; }
       saveTurn = { revision: state.revision, epoch: ++state.epoch, ...(output ? { output } : {}) };
@@ -194,6 +198,7 @@ const hwpApi = {
   abortSave: () => { if (saveTurn?.output) void cancelOutput(saveTurn.output.id).catch(() => {}); saveTurn = null; },
   setDirty: (dirty: boolean) => { state.dirty = dirty; post({ type: "office:dirty", dirty }); },
   onSaveRequest: events.on("saveRequest"),
+  onSubmissionSaveRequest: events.on("submissionSaveRequest"),
   requestFileCommand: (command: string) => {
     if (command === "save" || command === "saveAs") events.emit("saveRequest", command);
     else hangulFileCommand(events, command);

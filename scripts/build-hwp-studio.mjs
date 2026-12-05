@@ -34,22 +34,13 @@ replace("from 'vite'", `from ${JSON.stringify(pathToFileURL(join(ieum, 'node_mod
 replace('const SCRIPTS = dirname(fileURLToPath(import.meta.url))', `const SCRIPTS = ${JSON.stringify(upstreamScripts)}`);
 replace("const CORE_DIR = dirname(require.resolve('@rhwp/core'))", `const CORE_DIR = ${JSON.stringify(core)}`);
 replace("  const wasmPkg = dirname(require.resolve('@rhwp/core'))", '  const wasmPkg = CORE_DIR');
-// rhwp-studio v0.9.0. Since IeumOffice v0.13.0 upstream's builder builds v0.9.0 itself (its pinned commit,
-// the rhwp-shared/ sparse entries and engine alias, `__RHWP_AI__` false: no studio AI assistant, its
-// provider SDKs never imported); what stays Workbench's own:
-//  - the studio is cloned from a local rhwp checkout when HWP_STUDIO_FROM names one (no network);
-//  - upstream's committed root glue of another engine build (public/rhwp.js and its two .d.ts) is
-//    never loaded (the studio reaches the engine through '@wasm'): not checked out, not shipped (M6);
-//  - `__RHWP_COMPARE_DEBUG__` (a debug overlay) is off;
-//  - the studio patches come from scripts/hwp-studio-090.mjs (Ieum's, then Workbench's own), and they
-//    take part in the build stamp;
-//  - the Hanja dictionary (한자 변환) is never fetched by the build: it is taken from upstream's cache, or
-//    seeded into it from HWP_HANJA_FROM (checked against upstream's pinned sha256), else the build stops.
-const studio090 = join(root, 'scripts/hwp-studio-090.mjs');
-const { STUDIO_COMMIT_090, unwantedStudioFiles090, CANVASKIT_TRACES, STATUS_TIMING_TRACES } = await import(pathToFileURL(studio090).href);
-if (engine.rhwp.tag !== 'v0.9.0') throw new Error(`The Hangul studio is built for rhwp v0.9.0 only (engine ${engine.rhwp.tag})`);
-if (engine.rhwp.commit !== STUDIO_COMMIT_090) throw new Error('The 0.9.0 engine and studio name different commits');
-need(`  'v0.9.0': '${STUDIO_COMMIT_090}',\n`);
+// Build the studio from the engine's tag. Use local sources when supplied, omit duplicate engine glue,
+// and retain Workbench's Canvas2D and Korean status-line adaptations.
+const studioPatchFile = join(root, 'scripts/hwp-studio-patches.mjs');
+const { STUDIO_COMMIT, unwantedStudioFiles, CANVASKIT_TRACES, STATUS_TIMING_TRACES } = await import(pathToFileURL(studioPatchFile).href);
+if (engine.rhwp.tag !== 'v0.9.1') throw new Error(`The Hangul studio is built for rhwp v0.9.1 only (engine ${engine.rhwp.tag})`);
+if (engine.rhwp.commit !== STUDIO_COMMIT) throw new Error('The 0.9.1 engine and studio name different commits');
+need(`  'v0.9.1': '${STUDIO_COMMIT}',\n`);
 const from = process.env.HWP_STUDIO_FROM;
 if (from) {
   if (!existsSync(join(from, '.git'))) throw new Error(`HWP_STUDIO_FROM is not a git checkout: ${from}`);
@@ -60,8 +51,8 @@ if (from) {
 replace("  '!/rhwp-studio/public/samples',\n", "  '!/rhwp-studio/public/samples',\n  '!/rhwp-studio/public/rhwp.js',\n  '!/rhwp-studio/public/rhwp.d.ts',\n  '!/rhwp-studio/public/rhwp_bg.wasm.d.ts',\n");
 need("      __RHWP_AI__: 'false',\n");
 replace("      __RHWP_AI__: 'false',\n", "      __RHWP_AI__: 'false',\n      __RHWP_COMPARE_DEBUG__: 'false',\n");
-replace('    plugins: [rhwpPatches(...STUDIO_PATCHES), sharedEngine],', `    plugins: [(await import(${JSON.stringify(pathToFileURL(studio090).href)})).studioPatches090(), sharedEngine],`);
-replace('  hash.update(TAG)\n', `  hash.update(TAG)\n  hash.update(${JSON.stringify(createHash('sha256').update(readFileSync(studio090)).update(builder).digest('hex'))})\n`);
+replace('    plugins: [rhwpPatches(...STUDIO_PATCHES), sharedEngine],', `    plugins: [(await import(${JSON.stringify(pathToFileURL(studioPatchFile).href)})).studioPatches(), sharedEngine],`);
+replace('  hash.update(TAG)\n', `  hash.update(TAG)\n  hash.update(${JSON.stringify(createHash('sha256').update(readFileSync(studioPatchFile)).update(builder).digest('hex'))})\n`);
 const { HANJA_COMMIT, HANJA_SHA256 } = await import(pathToFileURL(join(upstreamScripts, 'hanja-dict.mjs')).href);
 need("const HANJA_CACHE = join(APP, 'node_modules', '.cache', 'libhangul-hanja')");
 const hanja = join(ieum, 'apps/hwp/node_modules/.cache/libhangul-hanja', HANJA_COMMIT, 'hanja.txt');
@@ -91,11 +82,11 @@ for (const file of files(built).filter((file) => /\.(js|mjs|html)$/.test(file)))
   const found = providerTraces.filter((trace) => text.includes(trace));
   if (found.length) throw new Error(`The studio build carries an AI provider (${found.join(', ')}): ${relative(built, file)}`);
 }
-// The 0.9.0 studio draws with Canvas2D only and carries no second engine glue (review M6): neither
+// The 0.9.1 studio draws with Canvas2D only and carries no second engine glue (review M6): neither
 // the CanvasKit renderer chunk nor its WASM nor upstream's root rhwp.js may be in the output, and no
 // built JS may still name the CanvasKit chunk or WASM.
 {
-  const unwanted = unwantedStudioFiles090(files(built).map((file) => relative(built, file).split(sep).join('/')));
+  const unwanted = unwantedStudioFiles(files(built).map((file) => relative(built, file).split(sep).join('/')));
   if (unwanted.length) throw new Error(`The studio build carries files it never loads: ${unwanted.join(', ')}`);
   for (const file of files(built).filter((file) => /\.(js|mjs|html)$/.test(file))) {
     const text = readFileSync(file, 'utf8');

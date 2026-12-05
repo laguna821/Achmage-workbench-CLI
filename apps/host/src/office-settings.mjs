@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mapAiSecrets, normalizeAiSettings, sanitizeAiSettings } from "../../../vendor/ieumoffice/packages/ai-provider/src/index.ts";
+import { AI_SUBSCRIPTION_CLIS } from "../../../vendor/ieumoffice/packages/ai-provider/src/providers.ts";
 import { HttpError } from "./errors.ts";
 import { OfficeVault, OFFICE_SEALED_PREFIX } from "./office-vault.ts";
 
@@ -111,7 +112,7 @@ export class OfficeSettings {
     let next = normalizeAiSettings(sanitized);
     // Only the original subscription service may record consent and its login fingerprint.
     if (!metered) next.meteredAccepted = copy(current.settings.meteredAccepted ?? {});
-    for (const provider of ["codex", "claude-code"]) {
+    for (const provider of AI_SUBSCRIPTION_CLIS) {
       if ((next.providers[provider]?.cliPath?.trim() ?? "") !== (current.settings.providers[provider]?.cliPath?.trim() ?? "")) {
         next.meteredAccepted[provider] = false;
       }

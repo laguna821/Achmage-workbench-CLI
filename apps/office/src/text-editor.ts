@@ -16,6 +16,7 @@ import { exportTextWord, markdownWordBytes } from "./text-word-output.ts";
 import { installMcp } from "./mcp.ts";
 import { createMarkdownSettings } from "./markdown-settings.ts";
 import { noteRequests } from "./pdf-notes.ts";
+import { authoredHtmlSource } from "./html-source.ts";
 
 /** The original Markdown/HTML renderers serialize their own source; never normalize it here. */
 const PRINT_LAYOUT_NOT_YET = "고급 인쇄는 Workbench에 아직 연결하지 않았습니다.";
@@ -32,6 +33,11 @@ export async function createTextEditor(kind: "markdown" | "html") {
   const encode = (text: string) => new TextEncoder().encode(text).buffer;
   const savedSource = decode(await gateway.raw(id, init.artifact.revision));
   let revision = init.artifact.revision, theme = init.theme, dirty = false, savedText = savedSource;
+  let sourceAsWritten = kind === "html" ? authoredHtmlSource(savedText) : (text: string) => text;
+  function rememberSaved(text: string) {
+    savedText = text;
+    if (kind === "html") sourceAsWritten = authoredHtmlSource(text);
+  }
   connectOfficeUi(init, kind, command => {
     if (command === "save" || command === "save-as") events.emit("save", command === "save-as" ? "saveAs" : "save");
     else if (command === "print") events.emit("print");
@@ -75,7 +81,7 @@ export async function createTextEditor(kind: "markdown" | "html") {
         viewPlace?.again(place);
         // HTML: its preview frame's scroll, put back once the frame is laid out and has loaded again.
         if (back) whenShown(back);
-        revision = next; savedText = text;
+        revision = next; rememberSaved(text);
         if (kept) { kept = undefined; await queueRecovery(() => recovery.drop(id)); }
         setDirty(false);
       },
@@ -103,7 +109,7 @@ export async function createTextEditor(kind: "markdown" | "html") {
   }
   async function keep(text?: string) {
     if (init.readOnly) return;
-    const source = text ?? await liveText(), baseRevision = revision;
+    const source = text === undefined ? await liveText() : sourceAsWritten(text), baseRevision = revision;
     await queueRecovery(() => recovery.put(id, { baseRevision, bytes: encode(source), at: Date.now() }));
   }
 
@@ -187,19 +193,20 @@ export async function createTextEditor(kind: "markdown" | "html") {
     save: async (request: { text: string; mode: "save" | "saveAs" }) => {
       if (request.mode === "save" && officeCopyBusy()) return { ok: false, error: "사본 저장을 마친 뒤 저장해 주세요." };
       if (init.readOnly) return { ok: false, error: "이 판은 읽기 전용입니다." };
+      const text = sourceAsWritten(request.text);
       try {
         if (request.mode === "saveAs") {
           const format = path.split(".").at(-1)!.toLowerCase() as OfficeOutputFormat;
-          const saved = await copyOfficeBytes(init, revision, format, async () => encode(request.text));
-          return saved ? { ok: true, path: saved.path, writtenText: request.text } : { ok: false };
+          const saved = await copyOfficeBytes(init, revision, format, async () => encode(text));
+          return saved ? { ok: true, path: saved.path, writtenText: text } : { ok: false };
         }
-        const saved = await gateway.saveText(id, revision, request.text);
-        revision = saved.revision; savedText = request.text;
+        const saved = await gateway.saveText(id, revision, text);
+        revision = saved.revision; rememberSaved(text);
         await queueRecovery(() => recovery.drop(id));
         post({ type: "office:saved", revision });
-        return { ok: true, path, writtenText: request.text };
+        return { ok: true, path, writtenText: text };
       } catch (error) {
-        await keep(request.text).catch(report);
+        await keep(text).catch(report);
         if (error instanceof GatewayError && error.status === 409) { post({ type: "office:conflict", code: error.code, message: error.message }); return { ok: false, error: "external-modified" }; }
         report(error); return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -208,7 +215,7 @@ export async function createTextEditor(kind: "markdown" | "html") {
     onSaveRequest: events.on("save"),
     sendSaveRequestAck: () => {},
     onReadTextRequest: events.on("readText"),
-    sendReadTextResult: (value: { text: string } | { error: string }) => textAnswer?.(value),
+    sendReadTextResult: (value: { text: string } | { error: string }) => textAnswer?.("text" in value ? { text: sourceAsWritten(value.text) } : value),
     onCloseSaveRequest: events.on("closeSave"),
     sendCloseSaveResult: (ok: boolean) => closeAnswer?.(ok),
     onFileRenamed: events.on("renamed"),

@@ -70,13 +70,21 @@ export function hwpPreviewWire(preview: SavePreview | null): HwpSavePreviewWire 
   return { text: Array.from(preview.text).slice(0, HWP_PREVIEW_TEXT_MAX).join(""), image };
 }
 export type SaveMode = "save" | "saveAs";
+export type BeginSaveMode = SaveMode | "saveAsHwpx";
 /** The save-flow subset of Ieum's preload contract; excludes Electron and AI provider types. */
 export type HwpSaveApi = {
   /** `export: "pdf"`: Save As picked PDF; nothing is saved, the renderer writes the PDF copy to `path` (v0.13.0) */
-  beginSave(mode: SaveMode): Promise<{ ok: true; path: string; format: HwpFormat } | { ok: true; path: string; export: "pdf" } | { ok: true; canceled: true } | { ok: false; error: string; reason?: "tracked" | "memo" }>;
+  beginSave(mode: BeginSaveMode): Promise<{ ok: true; path: string; format: HwpFormat } | { ok: true; path: string; export: "pdf" } | { ok: true; canceled: true } | { ok: false; error: string; reason?: "tracked" | "memo" }>;
   newTabs(bytes: Uint8Array, format: HwpFormat): Promise<TabSpot[]>;
   commitSave(bytes: Uint8Array, tabs?: MeasuredTab[], options?: { auto?: boolean; memos?: MemoSnapshot[] | null; structure?: HwpStructure | null; preview?: SavePreview | null }): Promise<{ ok: true; path: string; backupPath?: string; tailsLost?: true; memosLost?: number } | { ok: false; error: string }>;
   abortSave(): void;
+};
+/** The submission-copy contract used by Ieum's separate clean-copy workflow. */
+export type HwpSubmissionApi = {
+  newTabs: HwpSaveApi["newTabs"];
+  beginSubmissionSave(): Promise<{ ok: true; path: string; format: HwpFormat } | { ok: true; canceled: true } | { ok: false; error: string; reason?: "tracked" | "memo" | "same_as_open" }>;
+  commitSubmissionSave(bytes: Uint8Array, tabs?: MeasuredTab[], options?: { preview?: SavePreview | null }): Promise<{ ok: true; path: string; backupPath?: string; tailsLost?: true } | { ok: false; error: string; reason?: "same_as_open" }>;
+  abortSubmissionSave(): void;
 };
 
 /** A bounded JSON prefix plus raw bytes, avoiding a second base64 document in memory. */

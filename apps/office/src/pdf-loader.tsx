@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import type { Gateway, Init } from "./bridge.ts";
 import type { PdfExtractResult, PdfLoaderStatus } from "../../../packages/contracts/src/pdf-loader.ts";
 import { cancelOutput, commitOutput, openExport, prepareOutput } from "./output.ts";
 
 let service: { init: Init; gateway: Gateway; revision(): number; flush(): Promise<boolean> };
 export function configurePdfLoader(init: Init, gateway: Gateway, revision: () => number, flush: () => Promise<boolean>) { service = { init, gateway, revision, flush }; }
-function Dialog({ close }: { close(): void }) {
+function Dialog({ close, onRecognize }: { close(): void; onRecognize?: () => void }) {
   const [state, setState] = useState<PdfLoaderStatus | null>(null), [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false), [pages, setPages] = useState(""), [password, setPassword] = useState("");
   const [ocr, setOcr] = useState(false), [images, setImages] = useState(true);
@@ -58,7 +58,7 @@ function Dialog({ close }: { close(): void }) {
         {!state?.coreReady && <button className="pdf-modal-btn" disabled={!state?.supported || installing} onClick={() => void install(false)}>본문 추출 설치</button>}
         {!state?.ocrReady && <button className="pdf-modal-btn" disabled={!state?.supported || installing} onClick={() => void install(true)}>한국어·영어 OCR 설치</button>}
         {installing && <button className="pdf-modal-btn" onClick={() => { void call("loader-cancel").then(refresh); }}>설치 중단</button>}
-        {state?.ocrReady && <button className="pdf-modal-btn" disabled={busy} onClick={() => { window.dispatchEvent(new Event("workbench:pdf-ocr-ready")); close(); }}>스캔 페이지 글자 읽기</button>}
+        {state?.ocrReady && <button className="pdf-modal-btn" disabled={busy || !onRecognize} onClick={() => { onRecognize?.(); close(); }}>스캔 페이지 글자 읽기</button>}
       </div>
       {state?.coreReady && <>
         <label style={{ display: "block", marginTop: 16 }}>쪽 범위 <input aria-label="추출할 쪽 범위" placeholder="전체 · 예: 1,3-5" value={pages} disabled={busy} onChange={e => setPages(e.target.value)} /></label>
@@ -76,11 +76,10 @@ function Dialog({ close }: { close(): void }) {
     </div>
   </div>;
 }
-export function PdfLoaderButton() {
-  return <button className="ribbon-tab" title="PDF 본문·표·그림 추출과 한국어·영어 OCR" onClick={() => {
-    if (document.querySelector("[data-pdf-loader-dialog]")) return;
-    const node = document.createElement("div"); node.dataset.pdfLoaderDialog = "true"; document.body.append(node);
-    const root = createRoot(node); const close = () => { root.unmount(); node.remove(); };
-    root.render(<Dialog close={close} />);
-  }}>글자 추출</button>;
+export function PdfLoaderButton({ onRecognize }: { onRecognize?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button className="ribbon-tab" title="PDF 본문·표·그림 추출과 한국어·영어 OCR" onClick={() => setOpen(true)}>글자 추출</button>
+    {open && createPortal(<div data-pdf-loader-dialog="true"><Dialog close={() => setOpen(false)} onRecognize={onRecognize} /></div>, document.body)}
+  </>;
 }

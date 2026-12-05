@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { writeImageIntoOwnedAssets } from "../../../third_party/ieumoffice/text-assets/asset-lifecycle.ts";
@@ -19,7 +20,7 @@ const hidden = (root: string, file: string) => relative(root, file).split(sep).s
 const denied = () => new HttpError(403, "asset_outside", "이 문서 폴더 안의 공개 자산만 읽을 수 있습니다.");
 
 /** The URL path is decoded once by the caller. Never decode twice or follow an escaping link. */
-export async function readOfficeAsset(documentPath: string, source: string, imageOnly: boolean, accept: string | null) {
+export async function readOfficeAsset(documentPath: string, source: string, imageOnly: boolean, accept: string | null, metadataOnly = false) {
   if (!source || source.includes("\0") || source.startsWith("//") || source.startsWith("\\\\") || (/^[a-z][a-z\d+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source))) throw denied();
   const root = resolve(dirname(documentPath)), file = resolve(root, source.replace(/[\\/]/g, sep));
   if (!within(root, file) || hidden(root, file)) throw denied();
@@ -35,11 +36,14 @@ export async function readOfficeAsset(documentPath: string, source: string, imag
     const bytes = head.subarray(0, bytesRead), ext = extname(realFile).toLowerCase();
     const type = imageOnly ? (sniffBinaryAssetMime(bytes)?.startsWith("image/") ? sniffBinaryAssetMime(bytes) : imageType(bytes)?.mime) : PREVIEW_ASSET_EXTS.has(ext) ? TYPES[ext] : extensionlessAssetMime(realFile, bytes, accept);
     if (!type) throw new HttpError(415, "asset_type", "표시할 수 있는 문서 자산이 아닙니다.");
+    const stamp = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join("-");
+    const etag = `W/"${createHash("sha256").update(stamp).update(bytes).digest("base64url")}"`;
+    if (metadataOnly) return { data: Buffer.alloc(0), size: info.size, type, etag };
     // Fixed, bounded read from this descriptor; later growth cannot turn this into an unbounded read.
     const data = Buffer.alloc(info.size);
     let offset = 0;
     while (offset < data.length) { const read = await handle.read(data, offset, data.length - offset, offset); if (!read.bytesRead) break; offset += read.bytesRead; }
-    return { data: data.subarray(0, offset), type };
+    return { data: data.subarray(0, offset), size: offset, type, etag };
   } finally { await handle.close(); }
 }
 

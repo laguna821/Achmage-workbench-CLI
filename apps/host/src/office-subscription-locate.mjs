@@ -6,7 +6,7 @@ import { launchEnv, resolveClaude, resolveCodex, sdkBundledBinary } from "./bina
 export * from "../../../vendor/ieumoffice/packages/ai-provider/src/subscription/locate.ts";
 
 export async function locateSubscriptionProgram(provider, options = {}) {
-  if (options.configuredPath?.trim()) return originalLocate(provider, options);
+  if (options.configuredPath?.trim() || (provider !== "codex" && provider !== "claude-code")) return originalLocate(provider, options);
   const binary = provider === "codex" ? await resolveCodex() : await resolveClaude(sdkBundledBinary());
   if (!binary) return null;
   // Carry launch arguments and tool search paths, without copying the host's secrets

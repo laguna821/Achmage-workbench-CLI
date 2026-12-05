@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ENGINE_DIR, enginePackage } from "../../../third_party/hop/engine.ts";
+import { ENGINE_DIR, HwpDocument, enginePackage } from "../../../third_party/hop/engine.ts";
 import { hwpWasmPath } from "./hwp-resource.ts";
 // @ts-expect-error -- plain ES module without types
 import { hwpEngineResolve } from "../../../scripts/hwp-engine-platform.mjs";
@@ -21,7 +21,7 @@ const engineFolder = /third_party\/hop\/rhwp-core(?:-[\d.]+)?\b|['"]\.\/rhwp-cor
 const allowed = new Set([
   "third_party/hop/engine.ts",
   "scripts/rebuild-hwp-engine.mjs",
-  "scripts/rebuild-hwp-engine-090.mjs",
+  "scripts/rebuild-patched-hwp-engine.mjs",
   "scripts/check-hop-sources.mjs",
   "scripts/hwp-engine-first-look.ts",
   "scripts/hwp-corpus/compare.test.ts",
@@ -38,6 +38,15 @@ function sources(dir: string): string[] {
 }
 
 describe("one Hangul engine for the gateway and the studio", () => {
+  it("combines the pinned studio API with Workbench pagination", () => {
+    const upstream = JSON.parse(readFileSync(join(root, "vendor/ieumoffice/vendor/rhwp-core/package.json"), "utf8"));
+    expect(enginePackage.rhwp.commit).toBe(upstream.rhwp.commit);
+    expect(enginePackage.rhwp.tag).toBe(upstream.rhwp.tag);
+    for (const method of ["setHopPaginationRules", "listObjectCaptions", "getParagraphHeadText", "moveStyle"]) {
+      expect(Reflect.get(HwpDocument.prototype, method), method).toBeTypeOf("function");
+    }
+  });
+
   it("is chosen in one file that names one folder", () => {
     const text = readFileSync(join(root, "third_party/hop/engine.ts"), "utf8");
     // the comment names the way back ("rhwp-core"); the code lines all name the engine's folder

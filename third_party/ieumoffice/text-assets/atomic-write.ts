@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/electron-utils/src/atomic-write.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/electron-utils/src/atomic-write.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in text-assets.manifest.json.
 import { randomBytes } from 'node:crypto'
 import {
@@ -10,8 +10,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, open, rename, unlink, writeFile } from 'node:fs/promises'
+import { open, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { copyFileExclusive, copyFileFresh, copyFileInPlace } from './copy-file.ts'
 
 /** Transient Windows codes: antivirus/indexer briefly locks the rename target. */
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -72,10 +73,10 @@ const rescuePathFor = (filePath: string) =>
 
 /**
  * Park the new bytes beside the target, replacing the copy an earlier failed
- * attempt left. copyFile (not rename) because the destination may already
+ * attempt left. A copy (not rename) because the destination may already
  * exist — the previous attempt's copy — and a rename onto an existing file is
- * refused on Windows. It stays in the kernel, so a multi-hundred-MB file is
- * never read into RAM.
+ * refused on Windows. It stays in the kernel or goes through one small
+ * buffer, so a multi-hundred-MB file is never read into RAM.
  *
  * If the copy does not land, the staging temp still holds the bytes: they
  * are on disk either way.
@@ -83,7 +84,7 @@ const rescuePathFor = (filePath: string) =>
 async function keepRescueCopy(filePath: string, tmp: string): Promise<void> {
   const rescue = rescuePathFor(filePath)
   try {
-    await copyFile(tmp, rescue)
+    await copyFileFresh(tmp, rescue)
     // The staging temp is already on disk; the copy must be too before it
     // becomes the only holder of the new bytes.
     await syncFileBestEffort(rescue)
@@ -182,11 +183,11 @@ async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
   }
 }
 
-/** copyFile stays in the kernel, so a multi-hundred-MB file is never read into RAM */
+/** a kernel copy or one small buffer carries it, so a multi-hundred-MB file is never read into RAM */
 export async function atomicCopyFile(source: string, filePath: string): Promise<void> {
   const tmp = tempPathBeside(filePath)
   try {
-    await copyFile(source, tmp)
+    await copyFileExclusive(source, tmp)
     await syncFileBestEffort(tmp)
   } catch (error) {
     await unlink(tmp).catch(() => {})
@@ -200,14 +201,39 @@ export async function atomicCopyFile(source: string, filePath: string): Promise<
     // fall through to the in-place write
   }
   // Keep the completed temp until the fallback lands, as atomicWriteFile does.
+  // The temp is what gets copied in place: unlike `source`, it cannot be the
+  // target under another name.
   try {
-    await copyFile(source, filePath)
+    await copyFileInPlace(tmp, filePath)
   } catch (error) {
     await keepRescueCopy(filePath, tmp)
     throw error
   }
   await unlink(tmp).catch(() => {})
   await clearRescueCopy(filePath)
+}
+
+/**
+ * Copy `source` to `filePath`, which may already exist. A new file is written
+ * directly. An existing one is replaced through atomicCopyFile, because a
+ * direct copy that fails takes the file that was there with it: libuv unlinks
+ * its destination on the way out.
+ *
+ * Windows keeps the single copy over the target: CopyFileW does not remove
+ * its target when it fails.
+ */
+export async function copyFileReplacing(source: string, filePath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    await copyFileInPlace(source, filePath)
+    return
+  }
+  try {
+    await copyFileExclusive(source, filePath)
+    return
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error
+  }
+  await atomicCopyFile(source, filePath)
 }
 
 /**
@@ -230,7 +256,7 @@ export async function atomicMoveFile(tempPath: string, filePath: string): Promis
   } catch {
     // fall through to the in-place write
   }
-  await copyFile(tempPath, filePath)
+  await copyFileInPlace(tempPath, filePath)
   await unlink(tempPath).catch(() => {})
 }
 
@@ -264,7 +290,7 @@ export async function atomicWriteVia(
   }
   // Keep the completed temp until the fallback lands, as atomicWriteFile does.
   try {
-    await copyFile(tmp, filePath)
+    await copyFileInPlace(tmp, filePath)
   } catch (error) {
     await keepRescueCopy(filePath, tmp)
     throw error

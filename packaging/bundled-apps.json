@@ -3,34 +3,34 @@
   "ieumoffice": {
     "name": "IeumOffice",
     "repository": "pblsketch/ieumoffice",
-    "tag": "v0.13.0",
+    "tag": "v0.13.6",
     "license": "Apache-2.0",
     "layout": "cli-resources",
     "use": "Word, PowerPoint and Excel: text view, page pictures, file checks, the tool engines make and edit Office files with",
     "assets": {
       "linux-x64": {
-        "file": "IeumOffice-0.13.0.AppImage",
-        "sha512": "GHSOGvMgc91qpKMurd6v9cJl40oSVzWHHZXVsEaCDwBIxGRG3gQEnRuz8Nf2kBa3usHTtZvoWRc6x+EIOiwnEg==",
+        "file": "IeumOffice-0.13.6.AppImage",
         "unpack": "appimage",
-        "check": "resources/cli/genoffice.cjs"
+        "check": "resources/cli/genoffice.cjs",
+        "sha256": "786c371a0bc242231a72018fc3cb54a56969a2762257393667ac707ebad0447d"
       },
       "win32-x64": {
-        "file": "IeumOffice-Setup-0.13.0.exe",
-        "sha512": "cdp48Ul6iMriopAI6kKrUq0EzhMlv6tYT3qmlYSNvbwSb6je0A/8oVzsN6yVopA1QnpH0ZHUFiido2+aGlAviQ==",
+        "file": "IeumOffice-Setup-0.13.6.exe",
         "unpack": "nsis-app-7z",
-        "check": "resources/cli/genoffice.cjs"
+        "check": "resources/cli/genoffice.cjs",
+        "sha256": "fdc78ca08f874a3b4aebff8a591a73562dc0fa0c990964ec7303207ca6d6ce83"
       },
       "darwin-arm64": {
-        "file": "IeumOffice-0.13.0-arm64-mac.zip",
-        "sha512": "Q/FDbJSxcTxSGIESWS5SGFwcxsrcNOCejZ6EGGN3aHn5+qGD/pTgsAs4HyfiudzDNYuWLTqkhl6D5T5RgEOjSQ==",
+        "file": "IeumOffice-0.13.6-arm64-mac.zip",
         "unpack": "app-zip",
-        "check": "IeumOffice.app/Contents/Resources/cli/genoffice.cjs"
+        "check": "IeumOffice.app/Contents/Resources/cli/genoffice.cjs",
+        "sha256": "5abe66089ac360437f5d4a890d32bf2a599d0b291079d7b5f07c931cb8107fb8"
       },
       "darwin-x64": {
-        "file": "IeumOffice-0.13.0-mac.zip",
-        "sha512": "hms52BmXwe9BhNMySUpgW1EwfmBVxwNxRz3dNoggo6d9JdOV/2Rm/MrYoV+d3IqZLtuGezCjYP+KW0aegT3WIg==",
+        "file": "IeumOffice-0.13.6-mac.zip",
         "unpack": "app-zip",
-        "check": "IeumOffice.app/Contents/Resources/cli/genoffice.cjs"
+        "check": "IeumOffice.app/Contents/Resources/cli/genoffice.cjs",
+        "sha256": "d490d29418694875a4eef47cfabb2d707e445eb299de51e477d8c1ffc53d0586"
       }
     }
   }

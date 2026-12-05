@@ -90,7 +90,7 @@ export function patchOfficeSkillConversation(code: string, id: string, root: str
     }
     if (app === "docs") replace("loop.run(instruction + skillUse.text, images)", `loop.run(instruction + skillUse.text, images, ${context("displayInstruction")})`);
     else if (app === "slides") replace("loop.run(modelInstruction, images)", `loop.run(modelInstruction, images, ${context("shown")})`);
-    else if (app === "hwp") replace("          images.length > 0 ? images : undefined,\n        )", `          images.length > 0 ? images : undefined,\n          ${context("text")},\n        )`);
+    else if (app === "hwp") replace("loop.run(outgoingPrompt, images.length > 0 ? images : undefined)", `loop.run(outgoingPrompt, images.length > 0 ? images : undefined, ${context("text")})`);
     else if (app === "markdown" || app === "pdf") replace("loop.run(instruction + skillUse.text)", `loop.run(instruction + skillUse.text, undefined, ${context(app === "markdown" ? "displayText ?? instruction" : "instruction")})`);
     else replace("loop.run(instruction + skillUse.text, images.length > 0 ? images : undefined)", `loop.run(instruction + skillUse.text, images.length > 0 ? images : undefined, ${context("instruction")})`);
   }

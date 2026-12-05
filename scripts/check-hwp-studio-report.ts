@@ -63,10 +63,10 @@ try {
   }
   if (!process.exitCode) console.log(`check-hwp-studio-report: the studio's memo dates survive its HWP and HWPX exports and the gateway's save step (${listed.length} memo)`);
   // The engine imports no PDF (built without it): the studio's options offer no PDF import setting.
-  if (enginePackage.rhwp.tag === "v0.9.0") {
+  if (!enginePackage.rhwp.features.includes("pdf-import")) {
     await studio.request("automation.execute", { id: "tool:options", allowDialog: true });
     if (!await studio.count("#opt-pdf-print-guidance")) fail("the studio's options dialog did not open (no PDF save section) — the PDF import check did not run");
-    else if (await studio.count("[name='opt-pdf-import-layout']")) fail("the studio's options dialog offers the PDF import setting though the engine imports no PDF (scripts/hwp-studio-090.mjs workbench-pdf-import-setting)");
+    else if (await studio.count("[name='opt-pdf-import-layout']")) fail("the studio's options dialog offers the PDF import setting though the engine imports no PDF (scripts/hwp-studio-patches.mjs workbench-pdf-import-setting)");
     else console.log("check-hwp-studio-report: the studio offers no PDF import (options dialog without the PDF import setting)");
   }
 } catch (error) {

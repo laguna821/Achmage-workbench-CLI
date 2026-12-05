@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/names.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/names.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Skill names and identifiers: reading names, the strict rule for names the

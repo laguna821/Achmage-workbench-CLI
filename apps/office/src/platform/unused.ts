@@ -16,6 +16,7 @@ export const registerSlidesOnlyAiIpc = noop;
 export const registerAttachmentIpc = noop;
 export const registerGenerateHandoffIpc = noop;
 export const shutdownSubscriptionChildren = noop;
+export const closeAllAntigravityPanelSessions = async () => undefined;
 export const ensureSubscriptionIpc = noop;
 export const sharedSubscriptionStatuses = async () => ({});
 export const shutdownCodexAppServers = async () => undefined;
@@ -26,6 +27,7 @@ export const maxOutputTokensOf = () => 0;
 export const sealAiSecrets = <T>(settings: T) => settings;
 export const setAiUserAgent = noop;
 export const setRescueFetch = noop;
+export const isLocalMediaPathAllowed = () => false;
 export const abortMediaCalls = noop;
 export const aiToolCapabilities = async () => ({});
 export const generateImageTool = notHere;
@@ -85,6 +87,7 @@ export const createServer = () => ({ listen: noop, close: noop, on: noop });
 // pdfium worker thread. Not connected in Workbench yet: the channels are never registered, so the
 // editors' advanced-print requests fail like any unconnected channel. Workbench's own print stays.
 export const ensurePrintLayoutIpc = noop;
+export const imageSaveDialogSpec = notHere;
 export const registerPrintLayoutIpc = noop;
 export const registerSheetsPrintLayoutIpc = noop;
 export const LABEL_SPEC_FILE_NAME = "print-label-spec.json";

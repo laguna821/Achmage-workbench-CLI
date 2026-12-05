@@ -1,7 +1,7 @@
-// Adapted from IeumOffice apps/hwp/src/main/preview-parts.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice apps/hwp/src/main/preview-parts.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
 import { crc32, deflateSync } from 'node:zlib'
-import { openHwp, rewriteStreams } from './hwp5-file.ts'
+import { hasStream, openHwp, rewriteStreams } from './hwp5-file.ts'
 import { rewriteZip, zipEntries } from './tab-widths.ts'
 import type { HwpFormat, SavePreview } from '../../../packages/contracts/src/hwp.ts'
 
@@ -79,12 +79,8 @@ export function writePreview(
   const opened = openHwp(file)
   if (!opened) return null
   const changed = new Map<string, Buffer>()
-  const has = (path: string) =>
-    opened.cfb.FullPaths.some(
-      (full, index) => full.endsWith(path) && opened.cfb.FileIndex[index]?.type === 2,
-    )
-  if (has(HWP_TEXT)) changed.set(HWP_TEXT, Buffer.from(text, 'utf16le'))
-  if (has(HWP_IMAGE)) changed.set(HWP_IMAGE, image)
+  if (hasStream(opened, HWP_TEXT)) changed.set(HWP_TEXT, Buffer.from(text, 'utf16le'))
+  if (hasStream(opened, HWP_IMAGE)) changed.set(HWP_IMAGE, image)
   if (changed.size === 0) return null
   return rewriteStreams(opened, changed, new Set(changed.keys()))
 }

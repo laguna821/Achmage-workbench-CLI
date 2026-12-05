@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, cpSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,10 +47,23 @@ await copyExtensionRuntimeAssets(process.env.WORKBENCH_HOST_BUILD_DIR ?? "apps/h
 const hostOut = resolve(root, process.env.WORKBENCH_HOST_BUILD_DIR ?? "apps/host/dist");
 cpSync(`${root}node_modules/@resvg/resvg-wasm/index_bg.wasm`, resolve(hostOut, "resvg_bg.wasm"));
 cpSync(`${root}third_party/resvg-wasm`, resolve(hostOut, "licenses/resvg-wasm"), { recursive: true });
+const hwp5 = resolve(root, "vendor/ieumoffice/packages/hwp5-wasm/pkg");
+const hwp5Binary = resolve(hwp5, "hwp5_wasm_bg.wasm");
+const hwp5Info = JSON.parse(readFileSync(resolve(hwp5, "manifest.json"), "utf8"));
+if (createHash("sha256").update(readFileSync(hwp5Binary)).digest("hex") !== hwp5Info.wasmSha256) throw new Error("HWP5 stream codec differs from Ieum's release manifest");
+cpSync(hwp5Binary, resolve(hostOut, "hwp5_wasm_bg.wasm"));
 // The xlsx engine's WebAssembly (the Excel editor's build, made by the office build before this one) beside
 // the conversion job (office-convert.ts: .ods → .xlsx copies, old .xls for the office command line).
 const xlsxWasm = `${root}apps/office/src/sheets/xlsx-engine.wasm`;
-if (existsSync(xlsxWasm)) cpSync(xlsxWasm, resolve(hostOut, "xlsx-engine.wasm"));
+if (existsSync(xlsxWasm)) {
+  const manifestPath = xlsxWasm.replace(/\.wasm$/, ".build.json");
+  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null;
+  if (manifest?.ieumCommit !== pin || manifest.wasmSha256 !== createHash("sha256").update(readFileSync(xlsxWasm)).digest("hex")) {
+    throw new Error("The XLSX engine differs from its release inputs. Run bash apps/office/native/build-xlsx-wasm.sh.");
+  }
+  cpSync(xlsxWasm, resolve(hostOut, "xlsx-engine.wasm"));
+  cpSync(manifestPath, resolve(hostOut, "xlsx-engine.build.json"));
+}
 else console.warn("build-host: apps/office/src/sheets/xlsx-engine.wasm is missing (build the office editors first): .ods and .xls conversions will be refused");
 
 // Official import-only installer; preserves its Apache notice and package-relative helpers.

@@ -1,4 +1,4 @@
-// Adapted from IeumOffice apps/hwp/src/main/section-tails.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice apps/hwp/src/main/section-tails.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
 import { createHash } from 'node:crypto'
 import {
@@ -9,6 +9,7 @@ import {
   PARA_TEXT,
   SECTION,
   openHwp,
+  pathsOf,
   recordsOf,
   rewriteStreams,
   sectionCount,
@@ -325,9 +326,9 @@ function idsOf(opened: OpenedHwp): Map<string, string[]> | null {
 }
 
 const binDataOf = (opened: OpenedHwp): string[] =>
-  opened.cfb.FullPaths.filter((path) => /\/BinData\/[^/]+$/.test(path)).map((path) =>
-    path.slice(path.lastIndexOf('/') + 1).toLowerCase(),
-  )
+  pathsOf(opened)
+    .filter((path) => /\/BinData\/[^/]+$/.test(path))
+    .map((path) => path.slice(path.lastIndexOf('/') + 1).toLowerCase())
 
 /**
  * The section tails of a file as it was opened; null when it has none to keep (the common

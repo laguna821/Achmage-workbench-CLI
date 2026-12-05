@@ -141,7 +141,7 @@ export function createEditorsServer(documents: Documents, grants: EditorGrants, 
       // Document scripts receive only this read-only preview URL, never the editor grant.
       // Enforce an opaque origin at the response as well as the renderer's iframe sandbox.
       const preview = /^\/preview\/([A-Za-z0-9_-]{32})\/(.+)$/.exec(path);
-      if (preview && method === "GET") {
+      if (preview && (method === "GET" || (method === "HEAD" && preview[2] !== "document.html"))) {
         const grant = grants.preview(preview[1]!);
         if (!grant) throw new HttpError(404, "preview_missing", "미리보기가 아직 준비되지 않았습니다.");
         const artifact = documents.get(grant.artifactId);
@@ -154,9 +154,9 @@ export function createEditorsServer(documents: Documents, grants: EditorGrants, 
         let source: string;
         try { source = decodeURIComponent(preview[2] === "__image" ? url.searchParams.get("src") ?? "" : preview[2]!); }
         catch { if (preview[2] === "__image") source = url.searchParams.get("src") ?? ""; else throw new HttpError(400, "asset_path", "문서 자산 경로를 읽지 못했습니다."); }
-        const asset = await readOfficeAsset(artifact.path, source, artifact.format === "markdown" || preview[2] === "__image", req.headers.accept ?? null);
+        const asset = await readOfficeAsset(artifact.path, source, artifact.format === "markdown" || preview[2] === "__image", req.headers.accept ?? null, method === "HEAD");
         // Fonts need CORS in the opaque preview. Text assets stay unreadable to page fetch().
-        res.writeHead(200, { ...headers, "content-type": asset.type, "content-length": asset.data.length, ...(asset.type.startsWith("font/") ? { "access-control-allow-origin": "*" } : {}) });
+        res.writeHead(200, { ...headers, "content-type": asset.type, "content-length": asset.size, etag: asset.etag, ...(asset.type.startsWith("font/") ? { "access-control-allow-origin": "*" } : {}) });
         res.end(asset.data); return;
       }
       const textEditor = /^\/api\/artifacts\/([^/]+)\/(text|html-preview|html-export|assets|image)$/.exec(path);

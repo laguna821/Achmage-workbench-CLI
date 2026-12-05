@@ -26,7 +26,7 @@ describe("the Hangul AI's offer", () => {
     const { id, code } = read("apps/hwp/src/renderer/ai/hwp-skill.ts");
     const patched = patchHangulOffer(code, id, root);
     expect(patched).not.toContain("'## Web search',");
-    expect(patched).toContain("offered = offered.filter((tool) => tool.name !== 'web_search')");
+    expect(patched).toContain("return offered.filter((tool) => tool.name !== 'web_search')");
     // only the two places changed: every other line is upstream's
     const removed = code.split("\n").filter((line) => !patched.includes(line));
     expect(removed).toHaveLength(3);

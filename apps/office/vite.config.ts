@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import react from "@vitejs/plugin-react";
+import { htmlEditor } from "./html-editor-patch.ts";
 import { defineConfig, type Alias, type Plugin } from "vite";
 import { collectModules, thirdPartyNotices } from "./notices.ts";
 import { patchPdfHistory } from "./pdf-history-patch.ts";
@@ -113,7 +114,7 @@ function workbenchPlatform(): Plugin {
     "@genoffice/file-parse": platform("unused.ts"),
     "@genoffice/ui/ai-subscription-login-window": platform("unused.ts"),
     "@genoffice/project-store": platform("unused.ts"),
-    "@genoffice/pipelines/slides": `${packages}/pipelines/src/slides/page-spec.ts`,
+    "@genoffice/pipelines/slides": here("./src/slides/pipelines.ts"),
     "@genoffice/font-metrics": platform("unused.ts"),
     "@genoffice/electron-utils": platform("electron-utils.ts"),
     "@genoffice/electron-utils/atomic-write": platform("electron-utils.ts"),
@@ -195,6 +196,7 @@ function pagePlatform(): Plugin {
     enforce: "pre",
     resolveId(source, importer) {
       if (source === "./save-flow" && importer === `${ieumHwp}/apps/hwp/src/renderer/App.tsx`) return here("./src/hwp-save.ts");
+      if (source === "node:zlib" && importer?.startsWith(`${packages}/html2docx/`)) return here("./src/platform/node.ts");
       if (source === "@genoffice/pdf-structure" && (importer?.includes("/apps/epub/") || importer?.includes("/packages/epub-engine/"))) return `${ieum}/apps/epub/src/renderer/translate/pdf-structure-browser.ts`;
       return source === "electron" ? here("./src/platform/electron-renderer.ts") : null;
     },
@@ -300,9 +302,9 @@ function originalOfficeConversation(): Plugin {
         // The original HWP history mapper (v0.13.0: the module-level chatEntryOf, used for a stored
         // document chat and a project chat alike) omits attachment cards. Restore the authoritative
         // metadata just as the other original panels do.
-        const marker = "function chatEntryOf(message: StoredEntry): ChatEntry {\n  return {\n    role: message.role,\n    text: message.text,\n    ...(message.tools";
+        const marker = "function chatEntryOf(message: StoredEntry): ChatEntry {\n  return {\n    role: message.role,\n    text: message.text,\n    restored: true,\n    ...(message.tools";
         if (code.split(marker).length !== 2) this.error("Original HWP attachment history changed: review the Workbench history adapter");
-        code = code.replace(marker, "function chatEntryOf(message: StoredEntry & { attachments?: { path?: string; name: string; ext?: string; sizeBytes?: number }[] }): ChatEntry {\n  return {\n    role: message.role,\n    text: message.text,\n    attachments: message.attachments?.filter((a) => a.path).map((a) => ({ path: a.path, name: a.name, ext: a.ext ?? '', sizeBytes: a.sizeBytes ?? 0 })),\n    ...(message.tools");
+        code = code.replace(marker, "function chatEntryOf(message: StoredEntry & { attachments?: { path?: string; name: string; ext?: string; sizeBytes?: number }[] }): ChatEntry {\n  return {\n    role: message.role,\n    text: message.text,\n    restored: true,\n    attachments: message.attachments?.filter((a) => a.path).map((a) => ({ path: a.path, name: a.name, ext: a.ext ?? '', sizeBytes: a.sizeBytes ?? 0 })),\n    ...(message.tools");
       }
       // "New chat" (every caller: the button, the project panel, keys) is one function in each panel:
       // `newChat` in Word and PowerPoint, `startNewChat` in PDF, Markdown and Hangul, `newChat` with a return type
@@ -312,7 +314,8 @@ function originalOfficeConversation(): Plugin {
       const boundary = app === "docs" || app === "slides" ? "  const newChat = () => {"
         : app === "pdf" || app === "markdown" || app === "hwp" ? "  const startNewChat = (): void => {"
         : "  const newChat = (): void => {";
-      for (const marker of ["export function AiPanel(", "new AgentLoop", boundary]) {
+      const panelExport = app === "docs" ? "export const AiPanel = memo(AiPanelInner)" : "export function AiPanel(";
+      for (const marker of [panelExport, "new AgentLoop", boundary]) {
         if (code.split(marker).length !== 2) this.error(`Original ${app} AI panel changed: review the Workbench conversation adapter`);
       }
       // Intercept before the original handler clears UI/queues. The authoritative
@@ -321,7 +324,7 @@ function originalOfficeConversation(): Plugin {
       if (handler < 0) this.error(`Original ${app} new-chat handler changed`);
       const start = handler + boundary.length;
       code = code.slice(0, start) + "\n    void window.workbenchOfficeAi.newSession().catch((error) => window.alert(error.message));\n    return;" + code.slice(start);
-      code = code.replace("export function AiPanel(", "function OriginalAiPanel(").replace("new AgentLoop", "new WorkbenchAgentLoop");
+      code = code.replace(panelExport, app === "docs" ? "const OriginalAiPanel = memo(AiPanelInner)" : "function OriginalAiPanel(").replace("new AgentLoop", "new WorkbenchAgentLoop");
       // A panel of an earlier checkout would run over its own checkout's agent core (WorkbenchAgentLoop.over);
       // since the Hangul page moved to the main pin (unit hwp13) no panel does.
       const loop = legacy
@@ -458,9 +461,17 @@ function tiptapMountGrace(): Plugin {
 export default defineConfig({
   base: "/office/",
   plugins: [
-    { name: "workbench-office-ui-font", generateBundle() {
-      for (const file of ["PretendardVariable.ttf", "LICENSE.txt"]) this.emitFile({ type: "asset", fileName: `fonts/pretendard/${file}`, source: readFileSync(here(`../web/public/fonts/pretendard/${file}`)) });
-    } },
+    {
+      name: "workbench-office-ui-font", enforce: "pre",
+      transform(code, id) {
+        if (id !== `${packages}/ui/src/tokens.css`) return null;
+        return code.replaceAll("genoffice-app://ui-fonts/", "../ui-fonts/");
+      },
+      generateBundle() {
+        for (const file of ["PretendardVariable.ttf", "LICENSE.txt"]) this.emitFile({ type: "asset", fileName: `fonts/pretendard/${file}`, source: readFileSync(here(`../web/public/fonts/pretendard/${file}`)) });
+        this.emitFile({ type: "asset", fileName: "fonts/pretendard/Pretendard-OFL.txt", source: readFileSync(`${packages}/ui/ui-fonts/Pretendard-OFL.txt`) });
+      },
+    },
     { name: "workbench-sheets-generated-images", enforce: "pre", transform(code, id) {
       if (id !== `${ieum}/apps/sheets/src/preload/index.ts`) return;
       // The original renderer accepts generated file URLs. Its older preload still rejects
@@ -485,6 +496,7 @@ export default defineConfig({
       return id === `${ieum}/apps/pdf/src/renderer/App.tsx` ? patchPdfTools(patchPdfLoader(patchPdfImageExport(patchPdfCopy(patchPdfHistory(code, here("./src/pdf-history.ts"))), here("./src/pdf-history.ts")), here("./src/pdf-loader.tsx"))) : null;
     } },
     textEditorPlatform(),
+    htmlEditor(ieum),
     // The editors' words in plain Korean (design review copy list; the vendored source is not edited).
     koreanCopy(),
     react(),

@@ -293,6 +293,29 @@ describe("office editor pages", () => {
     expect((await get("files/pic.png")).status).toBe(404);
   });
 
+  it("revalidates a slide's scoped assets without transferring them or saving a document revision", async () => {
+    const { manager, web, note } = setup(), folder = dirname(note.path);
+    writeFileSync(join(folder, "slides.html"), '<img src="slide.png">');
+    writeFileSync(join(folder, "slide.png"), png);
+    const page = manager.openFile(note.workId, "slides.html");
+    const grants = new EditorGrants(2), origin = await listen(createEditorsServer(manager.documents, grants, web));
+    const token = grants.issue(page.id);
+    const { baseUrl } = await (await fetch(`${origin}/api/artifacts/${page.id}/assets`, { headers: { authorization: `Bearer ${token}` } })).json();
+    const head = (asset: string) => fetch(origin + baseUrl + asset, { method: "HEAD" });
+    const first = await head("slide.png"), tag = first.headers.get("etag");
+    expect(first.status).toBe(200);
+    expect(tag).toBeTruthy();
+    expect(tag).toBe((await fetch(origin + baseUrl + "slide.png")).headers.get("etag"));
+    expect(first.headers.get("content-length")).toBe(String(png.length));
+    expect((await first.arrayBuffer()).byteLength).toBe(0);
+    writeFileSync(join(folder, "slide.png"), Buffer.concat([png, Buffer.from([0])]));
+    expect((await head("slide.png")).headers.get("etag")).not.toBe(tag);
+    expect((await head("%2E%2E%2Foutside.png")).status).toBe(403);
+    expect(manager.documents.get(page.id).revision).toBe(page.revision);
+    grants.issue("other1"); grants.issue("other2");
+    expect((await head("slide.png")).status).toBe(404);
+  });
+
   it("writes exclusive owned images with writer/CAS checks and keeps prior and unowned assets", async () => {
     const { manager, web, note } = setup(), root = dirname(note.path);
     mkdirSync(join(root, "assets")); writeFileSync(join(root, "assets/image.png"), png);

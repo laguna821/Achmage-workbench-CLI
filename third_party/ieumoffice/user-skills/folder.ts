@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/folder.ts @ 8602a39410adb86037f3008588b64efc75b08c60.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/folder.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * One skill folder: what is in it (size, scripts, template), its front matter,
@@ -12,6 +12,8 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { mcpServersOfSkill } from '../agent-core/skill-mcp-refs.ts'
 import { skillEditorsOf } from '../agent-core/skill-editors.ts'
 import {
+  IEUM_CRAFT_KEY,
+  IEUM_EXAMPLE_KEY,
   IEUM_SOURCE_FILE,
   IEUM_EDITORS_KEY,
   IEUM_TEMPLATE_KEY,
@@ -22,6 +24,7 @@ import {
   SKILL_SCRIPT_EXTENSIONS,
   SKILL_TEMPLATE_FOLDER,
   SKILL_TEXT_EXTENSIONS,
+  parseCraftSlugs,
 } from './constants.ts'
 import { parseSkillMd, type ParsedSkillMd } from './frontmatter.ts'
 import { isReservedUserSkillName, isValidUserSkillName, userSkillId } from './names.ts'
@@ -176,6 +179,8 @@ export async function readUserSkillFolder(
   const name = frontName && isValidUserSkillName(frontName) ? frontName : folderName
   const template = normalizeSkillTemplatePath(parsed?.metadata[IEUM_TEMPLATE_KEY])
   const title = parsed?.metadata[IEUM_TITLE_KEY]?.trim() || name
+  const craft = parseCraftSlugs(parsed?.metadata[IEUM_CRAFT_KEY])
+  const example = parsed?.metadata[IEUM_EXAMPLE_KEY]?.trim() || undefined
   const files = listed?.files ?? []
   return {
     id: userSkillId(options.source, name, options.plugin),
@@ -196,6 +201,8 @@ export async function readUserSkillFolder(
       (options.agentOnlyNames?.has(name) === true ||
         options.agentOnlyNames?.has(folderName) === true),
     fileEditors: skillEditorsOf(parsed?.metadata[IEUM_EDITORS_KEY]),
+    ...(craft ? { craft } : {}),
+    ...(example ? { example } : {}),
     files: files.length,
     bytes: listed?.bytes ?? 0,
     unreadable,

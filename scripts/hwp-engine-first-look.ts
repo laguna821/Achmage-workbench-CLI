@@ -9,7 +9,7 @@
 //                                         [--timeout MS] [--only SUBSTRING]
 //
 // DIR holds an engine build (rhwp.js + rhwp_bg.wasm); --old defaults to third_party/hop/rhwp-core,
-// --new to third_party/hop/rhwp-core-0.9.0. Documents run in a worker thread with a time limit per
+// --new to third_party/hop/rhwp-core-0.9.1. Documents run in a worker thread with a time limit per
 // document (default 60 s); a worker per engine is reused across documents and replaced after a time-out, a
 // crash or an engine error, so one document that hangs or breaks the engine does not stop the run.
 // Nothing that is written holds document text: file names, sizes, sha256, counts and error KINDS
@@ -137,7 +137,7 @@ async function main(args: string[]) {
     return 64;
   }
   const oldDir = resolve(option(args, "--old") ?? join(repoRoot, "third_party/hop/rhwp-core"));
-  const newDir = resolve(option(args, "--new") ?? join(repoRoot, "third_party/hop/rhwp-core-0.9.0"));
+  const newDir = resolve(option(args, "--new") ?? join(repoRoot, "third_party/hop/rhwp-core-0.9.1"));
   const samples = option(args, "--samples");
   const timeout = Number(option(args, "--timeout") ?? 60000);
   const only = option(args, "--only");

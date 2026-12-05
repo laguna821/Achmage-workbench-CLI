@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import type { ProviderStatus, Session, Snapshot, TranscriptItem, Work } from "@workbench/contracts";
 
 import { appLayout, client, startGateway, type Gateway } from "./setup-gateway.ts";
+import bundle from "../packaging/bundled-apps.json" with { type: "json" };
 import { checkFastFindInstalled } from "./fast-find-installed.ts";
 export { appLayout, client, startGateway, type Gateway } from "./setup-gateway.ts";
 
@@ -196,7 +197,7 @@ export async function apiChecks(gateway: Gateway, app: string, expect: ReturnTyp
       ? spawnSync("cmd.exe", ["/d", "/s", "/c", `""${launcher}" --version"`], { ...options, windowsVerbatimArguments: true }) : null;
     if (windows && windows.status !== 0) throw windows.error ?? new Error(windows.stderr || `CLI exited ${windows.status}`);
     const version = (windows ? windows.stdout : execFileSync("/bin/sh", [launcher, "--version"], options)).trim();
-    return [/^ieumoffice \d+\.\d+\.\d+$/.test(version), version];
+    return [version === `ieumoffice ${bundle.ieumoffice.tag.slice(1)}`, version];
   });
 
   await step("AI 엔진·필수 문서 도구 상태와 컴파일된 웹 파일이 준비됨", async () => {

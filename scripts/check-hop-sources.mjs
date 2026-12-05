@@ -35,31 +35,41 @@ console.log(`HOP: ${manifest.files.length} pinned source adaptations checked`);
   console.log(`HOP: ${roles.length} theme roles bound by the studio's role map; ${sheets}/${(manifest.studioAssets ?? []).length} shipped icon sheets equal HOP's${sheets ? '' : ' (studio not built here)'}`);
 }
 
-// The rhwp 0.9.0 patch set (H4) and the engine built from it, beside the shipped 0.8.7 engine.
-const set = JSON.parse(readFileSync(resolve(folder, 'patches-0.9.0/manifest.json'), 'utf8'));
+// Verify the active studio's engine against the full patch list at the pinned IeumOffice release.
+const set = JSON.parse(readFileSync(resolve(folder, 'patches-0.9.1/manifest.json'), 'utf8'));
+const ieumDir = resolve(root, 'vendor/ieumoffice/vendor/rhwp-core');
+const upstream = JSON.parse(readFileSync(resolve(ieumDir, 'package.json'), 'utf8'));
+const ieumPin = readFileSync(resolve(root, 'vendor/ieumoffice.PINNED'), 'utf8').match(/^commit: (.+)$/m)?.[1];
+if (set.ieum.commit !== ieumPin || set.ieum.engine !== upstream.version || upstream.rhwp.commit !== set.base.commit) throw new Error('The Hangul patch set differs from the pinned IeumOffice engine');
+const upstreamCopies = set.patches.filter((entry) => entry.source === 'ieum');
+if (JSON.stringify(upstream.rhwp.patches) !== JSON.stringify(upstreamCopies.map((entry) => entry.file.slice(5)))) throw new Error('The combined engine is missing or has reordered IeumOffice patches');
+for (const entry of upstreamCopies) {
+  const upstreamPatch = readFileSync(resolve(ieumDir, 'patches', entry.file.slice(5)));
+  if (createHash('sha256').update(upstreamPatch).digest('hex') !== entry.upstreamSha256) throw new Error(`IeumOffice patch contents changed: ${entry.file}`);
+}
 for (const patch of set.patches) {
-  if (patch.file.includes('/') || patch.file.includes('\\')) throw new Error(`0.9.0 patch outside its folder: ${patch.file}`);
-  const actual = createHash('sha256').update(readFileSync(resolve(folder, 'patches-0.9.0', patch.file))).digest('hex');
-  if (actual !== patch.sha256) throw new Error(`0.9.0 patch differs from its manifest: ${patch.file}`);
-  // schema 2 (0.9.0-workbench.4): source ieum = IeumOffice's engine patch byte for byte; hop = HOP's
-  // patch in its 0.9.0 form (its 0.8.7 original still in this repository); workbench = Workbench's own
-  if (typeof patch.reason !== 'string' || !patch.reason || typeof patch.upstreamId !== 'string') throw new Error(`0.9.0 patch without reason/upstream id: ${patch.file}`);
+  if (patch.file.includes('/') || patch.file.includes('\\')) throw new Error(`0.9.1 patch outside its folder: ${patch.file}`);
+  const actual = createHash('sha256').update(readFileSync(resolve(folder, 'patches-0.9.1', patch.file))).digest('hex');
+  if (actual !== patch.sha256) throw new Error(`0.9.1 patch differs from its manifest: ${patch.file}`);
+  // schema 2 (0.9.1-workbench.1): source ieum = IeumOffice's engine patch byte for byte; hop = HOP's
+  // patch in its 0.9.1 form (its 0.8.7 original still in this repository); workbench = Workbench's own
+  if (typeof patch.reason !== 'string' || !patch.reason || typeof patch.upstreamId !== 'string') throw new Error(`0.9.1 patch without reason/upstream id: ${patch.file}`);
   const ieum = patch.source === 'ieum' && patch.status === 'verbatim' && patch.file === `ieum-${patch.upstreamId.split('/').pop()}` && patch.sha256 === patch.upstreamSha256;
   const hop = patch.source === 'hop' && ['ported', 'unchanged', 'upstream-test', 're-based'].includes(patch.status) && /^HOP \d{4}$/.test(patch.upstreamId);
   const own = patch.source === 'workbench' && ['new', 'ported'].includes(patch.status) && /^Workbench \d{4}\b/.test(patch.upstreamId);
-  if (!ieum && !hop && !own) throw new Error(`0.9.0 patch without source/status: ${patch.file}`);
+  if (!ieum && !hop && !own) throw new Error(`0.9.1 patch without source/status: ${patch.file}`);
   // the 0.8.7 original a HOP patch was made from is still the one in this repository
   if (patch.upstreamPath !== undefined) {
     const source = resolve(root, patch.upstreamPath);
     const rel = relative(root, source);
-    if (!rel || isAbsolute(rel) || rel.startsWith('..')) throw new Error(`0.9.0 patch source outside the repository: ${patch.file}`);
-    if (createHash('sha256').update(readFileSync(source)).digest('hex') !== patch.upstreamSha256) throw new Error(`0.9.0 patch source changed: ${patch.file} (${patch.upstreamPath})`);
+    if (!rel || isAbsolute(rel) || rel.startsWith('..')) throw new Error(`0.9.1 patch source outside the repository: ${patch.file}`);
+    if (createHash('sha256').update(readFileSync(source)).digest('hex') !== patch.upstreamSha256) throw new Error(`0.9.1 patch source changed: ${patch.file} (${patch.upstreamPath})`);
   }
 }
-const engine = JSON.parse(readFileSync(resolve(folder, 'rhwp-core-0.9.0/package.json'), 'utf8')).rhwp;
-if (engine.tag !== set.base.tag || engine.commit !== set.base.commit) throw new Error('0.9.0 engine and patch set name different commits');
-if (JSON.stringify(engine.patches) !== JSON.stringify(set.patches.map((patch) => patch.file))) throw new Error('0.9.0 engine was not built from this patch set');
-if (set.schema !== 2 || JSON.parse(readFileSync(resolve(folder, 'rhwp-core-0.9.0/package.json'), 'utf8')).version !== set.version) throw new Error('0.9.0 engine version differs from its patch set');
-const wasm = createHash('sha256').update(readFileSync(resolve(folder, 'rhwp-core-0.9.0/rhwp_bg.wasm'))).digest('hex');
-if (wasm !== engine.wasmSha256) throw new Error('0.9.0 engine WASM differs from its recorded hash');
+const engine = JSON.parse(readFileSync(resolve(folder, 'rhwp-core-0.9.1/package.json'), 'utf8')).rhwp;
+if (engine.tag !== set.base.tag || engine.commit !== set.base.commit) throw new Error('0.9.1 engine and patch set name different commits');
+if (JSON.stringify(engine.patches) !== JSON.stringify(set.patches.map((patch) => patch.file))) throw new Error('0.9.1 engine was not built from this patch set');
+if (set.schema !== 2 || JSON.parse(readFileSync(resolve(folder, 'rhwp-core-0.9.1/package.json'), 'utf8')).version !== set.version) throw new Error('0.9.1 engine version differs from its patch set');
+const wasm = createHash('sha256').update(readFileSync(resolve(folder, 'rhwp-core-0.9.1/rhwp_bg.wasm'))).digest('hex');
+if (wasm !== engine.wasmSha256) throw new Error('0.9.1 engine WASM differs from its recorded hash');
 console.log(`HOP: rhwp ${set.base.tag} patch set ${set.version} (${set.patches.length} patches: ${['ieum', 'hop', 'workbench'].map((kind) => `${set.patches.filter((patch) => patch.source === kind).length} ${kind}`).join(', ')}) and its engine checked`);

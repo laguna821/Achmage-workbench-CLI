@@ -22,7 +22,9 @@ function engine() {
       const line = text.trimEnd();
       if (line) (stream === "stderr" ? console.warn : console.debug)(`[xlsx engine] ${line}`);
     });
-    const bytes = await (await fetch(engineUrl)).arrayBuffer();
+    const response = await fetch(engineUrl);
+    if (!response.ok) throw new Error(`XLSX engine load failed (HTTP ${response.status})`);
+    const bytes = await response.arrayBuffer();
     const { instance } = await WebAssembly.instantiate(bytes, wasi.imports as unknown as WebAssembly.Imports);
     const exports = instance.exports as unknown as Exports;
     wasi.attach(exports.memory);
@@ -38,7 +40,10 @@ function engine() {
       wasi.flush();
       return JSON.parse(text) as Reply;
     };
-  })();
+  })().catch((error) => {
+    loading = null;
+    throw error;
+  });
   return loading;
 }
 
@@ -55,11 +60,14 @@ export class XlsxSidecarClient {
   open(path: string, locale = "ko", shortDateFormat?: string) {
     return this.request({ command: "open", path, locale, ...(shortDateFormat === undefined ? {} : { shortDateFormat }) });
   }
-  readRange(input: { readonly sessionId: string; readonly sheetId: string; readonly range: Range }) {
+  readRange(input: { readonly sessionId: string; readonly sheetId: string; readonly range: Range; readonly rows?: readonly number[]; readonly mode?: "viewport" | "status" | "wait" }) {
     return this.request({ command: "read_range", ...input });
   }
   readFormulaCells(input: { readonly sessionId: string; readonly sheetId: string }) {
     return this.request({ command: "read_formula_cells", ...input });
+  }
+  filterRows(input: Readonly<Record<string, unknown>> & { readonly sessionId: string }) {
+    return this.request({ command: "filter_rows", ...input });
   }
   findCells(input: Readonly<Record<string, unknown>> & { readonly sessionId: string }) {
     return this.request({ command: "find_cells", ...input });
@@ -75,6 +83,15 @@ export class XlsxSidecarClient {
   }
   convertWorkbook(input: { path: string; targetPath: string }) {
     return this.request({ command: "convert_workbook", ...input });
+  }
+  convertToOds(input: { path: string; targetPath: string }) {
+    return this.request({ command: "convert_to_ods", ...input });
+  }
+  updateExternalLinks(input: { readonly path: string }) {
+    return this.request({ command: "update_external_links", ...input });
+  }
+  readExternalLinks(input: { readonly path: string }) {
+    return this.request({ command: "read_external_links", ...input });
   }
   archiveManifest(path: string) {
     return this.request({ command: "archive_manifest", path });
@@ -100,7 +117,7 @@ export class XlsxSidecarClient {
 
   /** Load the engine ahead of the first request. */
   start() {
-    void engine();
+    void engine().catch((error) => console.warn("[xlsx engine] prewarm failed", error));
   }
   getProcessId() {
     return null;

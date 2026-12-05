@@ -4,7 +4,7 @@
 //! the same request and gets the same response, one request at a time. Files are the worker's
 //! own (WASI, served from its memory), so no process and no disk are involved.
 //!
-//! Adapted from apps/sheets/native/xlsx-engine/src/main.rs @ 8602a39 (IeumOffice v0.13.0, Apache-2.0):
+//! Adapted from apps/sheets/native/xlsx-engine/src/main.rs @ 053efd2 (IeumOffice v0.13.6, Apache-2.0):
 //! its request types and dispatch, made one synchronous call per request instead of a stdin/stdout
 //! loop with worker threads (recalculation and cancellation run inline).
 
@@ -18,9 +18,10 @@ use serde_json::Value;
 use xlsx_sidecar::archive::{
     EntryContent, StreamPatchEntry, archive_manifest, read_entries_to_dir, save_archive, scan_entries_for_text,
 };
+use xlsx_sidecar::filter::FilterRequest;
 use xlsx_sidecar::find::FindCellsRequest;
 use xlsx_sidecar::recalc::{RecalcCache, RecalcEdit, RecalcRead, recalc_cells_reporting};
-use xlsx_sidecar::{CellRange, SidecarError, WorkbookSessions};
+use xlsx_sidecar::{CellRange, RangeReadMode, SidecarError, WorkbookSessions};
 
 const PROTOCOL_VERSION: u8 = 1;
 
@@ -45,6 +46,9 @@ enum Command {
         #[serde(rename = "sheetId")]
         sheet_id: String,
         range: CellRange,
+        rows: Option<Vec<usize>>,
+        #[serde(default)]
+        mode: RangeReadMode,
     },
     Close {
         #[serde(rename = "sessionId")]
@@ -63,6 +67,7 @@ enum Command {
         sheet_id: String,
     },
     FindCells(FindCellsRequest),
+    FilterRows(FilterRequest),
     ReadRowOutline {
         #[serde(rename = "sessionId")]
         session_id: String,
@@ -90,6 +95,12 @@ enum Command {
     },
     #[serde(rename_all = "camelCase")]
     ConvertWorkbook { path: PathBuf, target_path: PathBuf },
+    #[serde(rename_all = "camelCase")]
+    ConvertToOds { path: PathBuf, target_path: PathBuf },
+    UpdateExternalLinks { path: PathBuf },
+    ReadExternalLinks { path: PathBuf },
+    ListExternalLinks { path: PathBuf },
+    ReadExternalLinkUsage { path: PathBuf },
     #[serde(rename_all = "camelCase")]
     SaveArchive {
         source_path: PathBuf,
@@ -187,7 +198,9 @@ fn handle(engine: &mut Engine, request: Request) -> Response {
         Command::Open { path, locale, short_date_format } => sessions
             .open_with_locale(&path, &locale, short_date_format.as_deref(), &engine.never_cancelled)
             .and_then(to_json_value),
-        Command::ReadRange { session_id, sheet_id, range } => sessions.read_range(&session_id, &sheet_id, &range).and_then(to_json_value),
+        Command::ReadRange { session_id, sheet_id, range, rows, mode } => sessions
+            .read_range_with_mode(&session_id, &sheet_id, &range, mode, rows.as_deref())
+            .and_then(to_json_value),
         Command::Close { session_id } => {
             if let Some(path) = sessions.session_path(&session_id) {
                 engine.recalc.purge(&path);
@@ -196,11 +209,18 @@ fn handle(engine: &mut Engine, request: Request) -> Response {
         }
         Command::ReadMedia { session_id, visual_id } => sessions.read_media(&session_id, &visual_id).and_then(to_json_value),
         Command::ReadFormulaCells { session_id, sheet_id } => sessions.read_formula_cells(&session_id, &sheet_id).and_then(to_json_value),
+        Command::FilterRows(filter) => sessions.filter_rows(filter, &engine.never_cancelled).and_then(to_json_value),
         Command::FindCells(find) => sessions.find_cells(&find, &engine.never_cancelled).and_then(to_json_value),
         Command::ReadRowOutline { session_id, sheet_id } => sessions.read_row_outline(&session_id, &sheet_id).and_then(to_json_value),
         Command::Cancel { .. } => to_json_value(serde_json::json!({ "cancelled": true })),
         Command::ConvertWorkbook { path, target_path } => xlsx_sidecar::convert::convert_to_xlsx(&path, &target_path)
             .and_then(|result| to_json_value(serde_json::json!({ "sheets": result.sheets, "cells": result.cells, "formulasDropped": result.formulas_dropped }))),
+        Command::ConvertToOds { path, target_path } => xlsx_sidecar::ods_export::convert_to_ods(&path, &target_path).and_then(to_json_value),
+        Command::UpdateExternalLinks { path } => xlsx_sidecar::external_links::update_external_link_values(&path).and_then(to_json_value),
+        Command::ReadExternalLinks { path } => xlsx_sidecar::external_links::read_external_link_statuses(&path).and_then(to_json_value),
+        Command::ListExternalLinks { path } => xlsx_sidecar::external_links::list_external_link_statuses(&path).and_then(to_json_value),
+        Command::ReadExternalLinkUsage { path } => xlsx_sidecar::external_links::read_external_link_usage(&path)
+            .and_then(|links| to_json_value(serde_json::json!({ "links": links }))),
         Command::ArchiveManifest { path } => archive_manifest(&path).and_then(|entries| to_json_value(serde_json::json!({ "entries": entries }))),
         Command::ReadEntries { path, entries, output_dir } => {
             read_entries_to_dir(&path, &entries, &output_dir).and_then(|extracted| to_json_value(serde_json::json!({ "entries": extracted })))

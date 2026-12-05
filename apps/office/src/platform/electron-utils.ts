@@ -12,6 +12,8 @@ const noop = () => {};
 export const MAX_REMOTE_IMAGE_BYTES = 50 * 1024 * 1024;
 export const isHeadlessMode = () => false;
 export { configuredAuthorName } from "@ieum/packages/electron-utils/src/author-name.ts";
+export { isBesideDocument, sharedPathGrants } from "@ieum/packages/electron-utils/src/path-grants.ts";
+export { RENDERER_SCHEME } from "@ieum/packages/electron-utils/src/renderer-scheme.ts";
 export const configuredDefaultSaveDir = () => "/documents";
 export const appMenuLabels = () => ({});
 export const contextMenuLabels = () => ({});

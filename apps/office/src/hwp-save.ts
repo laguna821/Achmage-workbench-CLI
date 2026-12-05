@@ -2,6 +2,7 @@ import type { HwpStructure } from "../../../packages/contracts/src/hwp.ts";
 import { runSave as save, type SaveEditorPort } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 import { studioReport, type StudioReport } from "./hwp-structure-report.ts";
 
+export { checkStalenessBeforeAction, runSubmissionSave } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 export type { SaveEditorPort } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 
 /** Ieum lists live memos for HWPX. Workbench also needs them when Save As targets HWP,
@@ -26,7 +27,7 @@ function textUnchecked(why: string) {
 }
 
 export function runSaveWith(report: () => StudioReport) {
-  return async function runSave(...[editor, api, mode, automatic]: Parameters<typeof save>) {
+  return async function runSave(...[editor, api, mode, automatic, options]: Parameters<typeof save>) {
     let snapshot: Awaited<ReturnType<SaveEditorPort["listMemos"]>> | undefined;
     let structure: HwpStructure | null = null, locked = false;
     const counted = () => {
@@ -60,7 +61,7 @@ export function runSaveWith(report: () => StudioReport) {
         ...(snapshot === undefined ? options : { ...options, memos: snapshot }),
         ...(structure ? { structure } : {}),
       }),
-    }, mode, automatic);
+    }, mode, automatic, options);
   };
 }
 

@@ -1,6 +1,6 @@
 // Thin host for the unchanged, pinned Ieum headless editor. The original renderer skill and
 // plugin define these operations; Workbench does not maintain a second operation language.
-import { hwpWasmPath } from './hwp-resource.ts';
+import { hwp5WasmPath, hwpWasmPath } from './hwp-resource.ts';
 import { openHwpBytes, hwpFormat, prepareHwpSave, HwpLossError } from './hwp-codec.ts';
 import { hwpStructureOf } from './hwp-structure.ts';
 
@@ -35,6 +35,7 @@ export function editHwp(bytes, format, ops, options = {}) {
     const opened = await openHwpBytes(bytes, hwpFormat(format));
     if (opened.saveBlocked) throw new Error('Tracked changes cannot be preserved; the file was not changed.');
     process.env.GENOFFICE_RHWP_WASM = hwpWasmPath();
+    process.env.GENOFFICE_HWP5_WASM_PATH = hwp5WasmPath();
     const mod = await upstream(), session = await mod.openHwpForEdit(opened.bytes);
     try {
       const outcome = await mod.applyHwpOps(session, ops, options.mode ?? 'atomic');
@@ -71,6 +72,7 @@ export function hwpxToHwp(bytes) {
   const run = tail.then(async () => {
     const opened = await openHwpBytes(bytes, 'hwpx');
     process.env.GENOFFICE_RHWP_WASM = hwpWasmPath();
+    process.env.GENOFFICE_HWP5_WASM_PATH = hwp5WasmPath();
     const mod = await upstream(), session = await mod.openHwpForEdit(opened.bytes);
     try {
       const saved = await mod.saveHwpSession(session, 'hwp');

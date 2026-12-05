@@ -7,7 +7,7 @@ export function patchPresentationExecutions(code: string, id: string, root: stri
     code = code.replace(before, after);
   };
   const helper = `${module.slice(0, module.lastIndexOf("/"))}/execution-presentations.ts`;
-  const imports = `import { registerOriginalExecutor, isOfficeExecutor, askOfficeExecutionQuestion, withOfficeExecution, officeExecutionSignal, optionalOfficeExecution } from ${JSON.stringify(module)};\nimport { captureHtmlIdentity as wbCaptureHtmlIdentity, restoreHtmlIdentity as wbRestoreHtmlIdentity, capturePresentationSelection as wbCapturePresentationSelection, restorePresentationSelection as wbRestorePresentationSelection, askPresentationClarification as wbAskPresentationClarification, askHtmlExecutionBrief as wbAskHtmlExecutionBrief, lockPresentationSurface as wbLockPresentationSurface } from ${JSON.stringify(helper)};\n`;
+  const imports = `import { registerOriginalExecutor, isOfficeExecutor, askOfficeExecutionQuestion, withOfficeExecution, officeExecutionSignal, optionalOfficeExecution } from ${JSON.stringify(module)};\nimport { captureHtmlIdentity as wbCaptureHtmlIdentity, restoreHtmlIdentity as wbRestoreHtmlIdentity, capturePresentationSelection as wbCapturePresentationSelection, restorePresentationSelection as wbRestorePresentationSelection, askHtmlExecutionBrief as wbAskHtmlExecutionBrief, lockPresentationSurface as wbLockPresentationSurface } from ${JSON.stringify(helper)};\n`;
 
   if (id === `${root}/apps/html/src/renderer/App.tsx`) {
     replace("    getSnapshot: () => ({ text: textRef.current }),", `    getExecutionSelection: () => ({ primary: selectedSidRef.current, extras: [...extraSidsRef.current], brief: briefRef.current }),
@@ -32,21 +32,6 @@ export function patchPresentationExecutions(code: string, id: string, root: stri
   const loopRef = useRef<AgentLoop<DocSnapshot> | null>(null)`);
     replace("    const sentAtts = attachmentsOverride ?? attachmentsRef.current", "    const sentAtts = attachmentsOverride ?? attachmentsRef.current\n    wbExecutionAttachmentsRef.current = sentAtts");
     replace("      loopRef.current?.cancel()\n      depsRef.current.clearHighlights()", "      wbExecutionStartRef.current?.reject(new Error('문서 실행 준비 중 편집기가 닫혔습니다.'))\n      wbExecutionStartRef.current = null\n      loopRef.current?.detach()\n      depsRef.current.clearHighlights()");
-    // v0.13.0 wraps each card in awaitPerson(…) (the waiting step in the run's tool list).
-    replace(`                new Promise((resolve) => {
-                  clarifyResolverRef.current = resolve
-                  setActiveClarify(questions)
-                }),`, `                new Promise((resolve, reject) => {
-                  clarifyResolverRef.current = resolve
-                  setActiveClarify(questions)
-                  if (isOfficeExecutor()) void wbAskPresentationClarification(questions, tGlobal('aiClarifyDecideAnswer')).then(answer => {
-                    if (clarifyResolverRef.current !== resolve) return;
-                    clarifyResolverRef.current = null; setActiveClarify(null); resolve(answer);
-                  }, error => {
-                    if (clarifyResolverRef.current !== resolve) return;
-                    clarifyResolverRef.current = null; setActiveClarify(null); reject(error);
-                  });
-                }),`);
     replace(`                new Promise((resolve) => {
                   briefResolverRef.current = resolve
                   setActiveBrief(brief)
@@ -194,24 +179,6 @@ ${marker}`);
       return new Promise((resolve) => {
         const requestId = crypto.randomUUID()`);
     replace("      })\n    const runLlmOnce = async (", "      })\n    }\n    const runLlmOnce = async (");
-    replace(`      askClarification: (questions: ClarifyQuestion[]) => {
-        return new Promise<{ answers: string; cancelled?: boolean }>((resolve) => {
-          clarifyResolverRef.current = resolve
-          setActiveClarify(questions)
-        })
-      },`, `      askClarification: (questions: ClarifyQuestion[]) => {
-        return new Promise<{ answers: string; cancelled?: boolean }>((resolve, reject) => {
-          clarifyResolverRef.current = resolve
-          setActiveClarify(questions)
-          if (isOfficeExecutor()) void wbAskPresentationClarification(questions, tGlobal('aiClarifyDecideAnswer')).then(answer => {
-            if (clarifyResolverRef.current !== resolve) return;
-            clarifyResolverRef.current = null; setActiveClarify(null); resolve(answer);
-          }, error => {
-            if (clarifyResolverRef.current !== resolve) return;
-            clarifyResolverRef.current = null; setActiveClarify(null); reject(error);
-          });
-        })
-      },`);
     replace("  settingsRef.current = liveSettings", "  settingsRef.current = isOfficeExecutor() && wbExecutionSettingsRef.current ? wbExecutionSettingsRef.current : liveSettings");
     replace("    const items = editQueue ?? []", "    const items = wbExecutionQueueRef.current ?? editQueue ?? []\n    wbSubmittedQueueRef.current = structuredClone(items)");
     // v0.13.0 has a second gate (the project chat's consolidation, `return null`): only the queue's.
@@ -240,6 +207,14 @@ ${marker}`);
       if (!ok || officeExecutionSignal()?.aborted) break // untouched pages stay queued`);
     replace(`          void finishHistoryBatch().finally(() => {
             setBusy(false)
+            if (!cancelled && ranTools) {
+              setQualityFindings(
+                runSlidesStaticQualityAudit(slidesRef.current, {
+                  userPrompt: lastInstructionRef.current,
+                }).findings,
+              )
+              onAiDoneRecord?.(lastInstructionRef.current)
+            }
             // Post-generation layout QC: only after a completed run that landed generated pages
             if (cancelled) qcPagesRef.current = []
             const qc =
@@ -256,6 +231,14 @@ ${marker}`);
             try {
               await finishHistoryBatch();
               setBusy(false);
+              if (!cancelled && ranTools) {
+                setQualityFindings(
+                  runSlidesStaticQualityAudit(slidesRef.current, {
+                    userPrompt: lastInstructionRef.current,
+                  }).findings,
+                )
+                onAiDoneRecord?.(lastInstructionRef.current)
+              }
               if (cancelled || officeExecutionSignal()?.aborted) qcPagesRef.current = [];
               const qc = !cancelled && !officeExecutionSignal()?.aborted && qcPagesRef.current.length > 0
                 ? Promise.resolve(optionalOfficeExecution(() => runQcPassRef.current()))

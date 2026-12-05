@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import bundle from "../packaging/bundled-apps.json" with { type: "json" };
 import { IeumOffice } from "../apps/host/src/ieumoffice.ts";
 
 const root = resolve(process.argv[2] ?? "");
@@ -27,7 +28,7 @@ const check = (name: string, ok: unknown) => { assert(ok, name); checks.push({ n
 const run = (args: string[]) => office.run(args, [allowed]);
 const md = join(allowed, "source.md"), docx = join(allowed, "document.docx");
 writeFileSync(md, "# NODE DOCUMENT\n\nOriginal paragraph.\n");
-check("CLI version on shared Node", await office.version() === "0.13.0");
+check("CLI version on shared Node", await office.version() === bundle.ieumoffice.tag.slice(1));
 await run(["create", "--type", "docx", "--from", md, "--out", docx]);
 check("DOCX creation and text extraction", (await office.textView(docx, "docx")).includes("NODE DOCUMENT"));
 const ops = join(allowed, "ops.json");

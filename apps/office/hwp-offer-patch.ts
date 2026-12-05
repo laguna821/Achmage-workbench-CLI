@@ -18,6 +18,10 @@ export function patchHangulOffer(code: string, id: string, root: string): string
   if (id === `${root}/apps/hwp/src/renderer/ai/AiPanel.tsx`) {
     replace("      pictureAnalysisAvailable: () => imageAnalysisAvailableRef.current !== false,\n",
       "      // Workbench: no picture reading is offered to the Hangul AI (apps/office/hwp-offer-patch.ts)\n      pictureAnalysisAvailable: () => false,\n");
+    const privacyButton = code.match(/            <button\n              type="button"\n              className=\{\x60hwp-topbar-button\$\{privacyMode[^\n]+\n[\s\S]*?            <\/button>\n/)?.[0];
+    if (!privacyButton?.includes("onClick={cyclePrivacyMode}")) throw new Error("Original Hangul privacy control changed");
+    // The separate Hangul executor has no access to the visible panel's privacy vault.
+    replace(privacyButton, "");
     replace(`      // a Markdown attachment as a new Hangul tab; the request of this run may go along
       importAttachment: async (name, handOver) => {
         const attachment = availableAttachmentsRef
@@ -37,8 +41,7 @@ export function patchHangulOffer(code: string, id: string, root: string): string
   '- When writing search results into the document, attribute the data source (a link or a source name).',
   '',
 `, "");
-    replace("        if (!pictureAnalysisOn())\n          offered = offered.filter((tool) => tool.name !== 'analyze_picture')\n        return offered\n",
-      "        if (!pictureAnalysisOn())\n          offered = offered.filter((tool) => tool.name !== 'analyze_picture')\n        // Workbench: web_search is not offered (apps/office/hwp-offer-patch.ts)\n        offered = offered.filter((tool) => tool.name !== 'web_search')\n        return offered\n");
+    replace("        return offered\n", "        return offered.filter((tool) => tool.name !== 'web_search')\n");
   }
   return code;
 }
