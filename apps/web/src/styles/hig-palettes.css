@@ -87,31 +87,9 @@
   background: var(--hig-current);
   color: var(--hig-ink);
 }
-:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
-  --c-ink: var(--hig-ink);
-  color: var(--hig-ink);
-  box-shadow: inset 2px 0 var(--hig-accent);
-}
-:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):hover:not(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
-  background: var(--hig-hover);
-}
-
 :root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs,
 :root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs {
   background: color-mix(in srgb, var(--hig-paper, var(--bg)) 76%, var(--hig-tint, var(--bg)));
-}
-:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active,
-:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active {
-  background: color-mix(in srgb, var(--hig-paper, var(--bg)) 80%, var(--hig-accent, var(--fin-tray)));
-  color: var(--hig-ink, var(--text));
-  box-shadow: inset 0 -2px var(--hig-accent, var(--line));
-}
-:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs [role="tab"]:focus-visible,
-:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs [role="tab"]:focus-visible {
-  outline: 2px solid var(--hig-accent, var(--focus));
-  outline-offset: -2px;
 }
 
 :root[data-finish="hig"][data-finish-glass="off"] .app::before { display: none; }
