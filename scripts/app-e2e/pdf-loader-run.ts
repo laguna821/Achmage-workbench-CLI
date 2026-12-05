@@ -4,14 +4,14 @@ import { join, resolve } from "node:path";
 import type { Artifact, Session, Snapshot, Work } from "@workbench/contracts";
 import { openStage } from "./launch.ts";
 import { Report } from "./report.ts";
-import { startScenario, installProbe, pageErrors, seedLayout, shot, until, type Ctx } from "./scenarios.ts";
+import { installProbe, pageErrors, seedLayout, shot, until, type Ctx } from "./scenarios.ts";
 import { KEY } from "./webdriver.ts";
 
 const binary = resolve(process.argv[2]!), output = resolve(process.argv[3]!), runtime = resolve(process.argv[4]!);
-mkdirSync(output, { recursive: true }); const report = new Report(output), stage = await openStage(output, { nativeX11: true }), S = "OpenDataLoader PDF 연결";
+mkdirSync(output, { recursive: true }); const report = new Report(output), stage = await openStage(output, { nativeX11: true, privateKeyring: true }), S = "OpenDataLoader PDF 연결";
 let ctx: Ctx | null = null, phase = "start";
 try {
-  ctx = { stage, app: await stage.launch({ binary, engines: "stand-in", name: "pdf-loader" }), report }; await startScenario(ctx);
+  ctx = { stage, app: await stage.launch({ binary, engines: "stand-in", name: "pdf-loader" }), report };
   const { wd, api } = ctx.app, snapshot = () => api<Snapshot>("GET", "/api/snapshot"), pane = '.pane[data-tab-active="true"]:not([hidden])';
   const runtimeDir = join(ctx.app.dataDir, "pdf-loader/2.5.17");
   mkdirSync(runtimeDir, { recursive: true });
@@ -30,7 +30,7 @@ try {
   const source = join(work.cwd, "본문.pdf"), scanned = join(work.cwd, "스캔.pdf"); writeFileSync(source, original); writeFileSync(scanned, scan);
   const textArtifact = await api<Artifact>("POST", `/api/works/${work.id}/artifacts`, { path: source }), scanArtifact = await api<Artifact>("POST", `/api/works/${work.id}/artifacts`, { path: scanned });
   const tabs = [textArtifact, scanArtifact].map((artifact, index) => ({ id: `loader-${index}`, workId: work.id, sessionId: main.id, view: { kind: "document", artifactId: artifact.id, proposalId: null }, ui: { mode: "edit" } }));
-  await seedLayout(ctx, { ...(await snapshot()).prefs, paneLayout: { version: 2, focus: "loader-pane", panes: [{ ...tabs[0]!, id: "loader-pane", tabs, activeTabId: tabs[0]!.id, recentTabIds: [tabs[0]!.id] }] } });
+  await seedLayout(ctx, { ...(await snapshot()).prefs, onboarding: "done", paneLayout: { version: 2, focus: "loader-pane", panes: [{ ...tabs[0]!, id: "loader-pane", tabs, activeTabId: tabs[0]!.id, recentTabIds: [tabs[0]!.id] }] } });
   await wd.refresh(); await installProbe(wd); await office(); await installProbe(wd);
   phase = "setup and extraction"; await click("글자 추출", ".ribbon-tab"); await wd.waitFor('[aria-label="PDF 글자 추출"]');
   if (!await until(() => wd.execute<boolean>('return document.querySelector("[data-pdf-loader-dialog]")?.textContent.includes("본문 추출 준비됨 · 한국어/영어 OCR 미설치")'), 10000)) throw new Error("Installed core and absent OCR states missing");
@@ -41,6 +41,7 @@ try {
   await click("Markdown으로 저장·열기", "[data-pdf-loader-dialog] button"); await wd.frame(null);
   const target = join(work.cwd, "추출.md"); await fill('input[aria-label="저장할 파일 경로"]', target); await activate('.office-output-dialog button[type="submit"]');
   if (!await until(async () => existsSync(target), 20000)) throw new Error("Markdown output missing");
+  if (!(await wd.find(`${pane} iframe.office-frame[src*="/markdown.html"]`))) await click("편집", `${pane} button`);
   await wd.frame(await wd.waitFor(`${pane} iframe.office-frame[src*="/markdown.html"]`, 20000));
   if (!await until(() => wd.execute<boolean>('return document.body.textContent.includes("Line 8:")'), 15000)) throw new Error("Markdown result editor missing");
   report.check(S, "추출 Markdown 저장·편집기 열기", readFileSync(target, "utf8").includes("Line 8:"));
