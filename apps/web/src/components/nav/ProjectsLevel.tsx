@@ -461,8 +461,9 @@ export function ProjectsLevel({ shared, local, docCount, onChoose, onFolderNew, 
       // Escape in level 1 clears a tag filter (a field or menu that used the key first keeps it).
       onKeyDown={(event) => { if (event.key === "Escape" && filter && !event.defaultPrevented && !(event.target as HTMLElement).closest("input, textarea")) { event.preventDefault(); shared.select({ kind: "root" }); } }}>
       <div className="nav-head">
-        <h2 className="nav-title">프로젝트</h2>
+        <div className="nav-head-name">{shared.menuBack}<h2 className="nav-title">프로젝트</h2></div>
         <span className="nav-head-tools">
+          {shared.pin}
           <button type="button" className={`icon-button small nav-find${local.fieldOpen || local.query ? " pressed" : ""}`} aria-label="찾기" aria-expanded={local.fieldOpen || Boolean(local.query)} title="프로젝트·폴더 찾기 (Ctrl+F)" onClick={() => {
             if (local.fieldOpen && !local.query) local.setFieldOpen(false);
             else { local.setFieldOpen(true); window.requestAnimationFrame(() => field.current?.focus()); }

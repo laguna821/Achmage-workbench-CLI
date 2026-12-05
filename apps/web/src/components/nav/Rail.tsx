@@ -35,6 +35,8 @@ export function Rail({
   greet = false,
   onGreeted,
   omit,
+  hidden = false,
+  pin,
 }: {
   /** The place lit (one at most). */
   lit: RailPlace | null;
@@ -56,6 +58,8 @@ export function Rail({
   onGreeted?: (event: { animationName: string }) => void;
   /** Places not offered here (a phone joined to the PC: 볼트). */
   omit?: readonly RailPlace[];
+  hidden?: boolean;
+  pin?: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
   const place = useRef(onPlace);
@@ -86,10 +90,11 @@ export function Rail({
   };
   const tabStop = lit && RAIL_ITEMS.some((item) => item.id === lit) ? lit : "projects";
   return (
-    <nav ref={ref} className={`nav-rail${compact ? " compact" : ""}`} aria-label="전역 탐색" onKeyDown={onKeyDown}>
+    <nav ref={ref} className={`nav-rail${compact ? " compact" : ""}`} hidden={hidden} inert={hidden || undefined} aria-label="전역 탐색" onKeyDown={onKeyDown}>
       <button type="button" tabIndex={-1} className={`rail-brand${greet ? " greet" : ""}`} onAnimationEnd={onGreeted} onClick={() => onPlace("now")} title="지금" aria-label="Achmage, 지금">
         <BrandSymbol size={26} />
       </button>
+      {pin}
       <ul className="rail-places">
         {RAIL_ITEMS.map((item, index) => {
           if (omit?.includes(item.id)) return null;

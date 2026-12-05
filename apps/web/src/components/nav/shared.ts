@@ -1,4 +1,4 @@
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import type { Artifact, DocumentRemovalPlan, Folder, NavigatorPrefs, NavLayout, NavSelection, NavShortcut, ProjectStage, ProjectSummary, Provider, Session, Work } from "@workbench/contracts";
 import type { Api } from "../../api.ts";
 import type { Look } from "../../appearance.ts";
@@ -82,6 +82,8 @@ export type NavDialog =
   | { kind: "tags"; works: Work[]; x: number; y: number };
 
 export type NavShared = {
+  menuBack?: ReactNode;
+  pin?: ReactNode;
   state: State;
   api: Api;
   actions: SidebarActions;

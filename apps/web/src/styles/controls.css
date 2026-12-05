@@ -804,22 +804,15 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
 }
 
 @media (width >= 60rem) {
-  /* The window: the luminous backdrop. */
-  :root[data-finish="hig"][data-finish="hig"] .app { background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed; }
   :root[data-finish="hig"][data-finish="hig"] .app.with-rail { padding-left: calc(var(--rail-width) + 16px); }
-  /* The navigation: glass sheets — the same backdrop, fixed, under the tint; a lit rim; a soft shadow. */
   :root[data-finish="hig"][data-finish="hig"] .nav-rail {
     inset: 8px auto 8px 8px; border-radius: var(--fin-r-sheet);
-    background: linear-gradient(var(--fin-rail-tint), var(--fin-rail-tint)), var(--fin-wallpaper), var(--fin-wall);
-    background-attachment: fixed;
     box-shadow: var(--fin-rim), var(--fin-glass-edge), var(--fin-glass-drop);
   }
   :root[data-finish="hig"][data-finish="hig"] .nav-rail .rail-foot { border-top-color: transparent; }
-  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar {
+  :root[data-finish="hig"][data-finish="hig"] .body > .nav-dock > .sidebar {
     margin: 0 8px 8px 0; border-right: 0; border-radius: var(--fin-r-sheet); overflow: clip;
     --chrome-bg: transparent;
-    background: linear-gradient(var(--fin-glass-tint), var(--fin-glass-tint)), var(--fin-wallpaper), var(--fin-wall);
-    background-attachment: fixed;
     box-shadow: var(--fin-rim), var(--fin-glass-edge), var(--fin-glass-drop);
   }
   /* The work: one calm opaque sheet, lifted. */

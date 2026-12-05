@@ -1343,7 +1343,7 @@
   --fin-wall: #0b1524; --fin-b1: #1d4fa8; --fin-b2: #0f6f73; --fin-b3: #27356b; --fin-b4: #4a2f52;
 }
 /* The navigation's quiet words lifted a third toward its ink in dark glass, so they keep 4.5:1 over the colour. */
-:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .body > .sidebar { --muted: color-mix(in oklab, var(--color-muted) 62%, var(--color-ink)); --chrome-muted: var(--muted); }
+:root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .body > .nav-dock > .sidebar { --muted: color-mix(in oklab, var(--color-muted) 62%, var(--color-ink)); --chrome-muted: var(--muted); }
 :root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .nav-rail { --fin-rail-label: color-mix(in oklab, var(--color-rail-muted) 62%, var(--color-rail-ink)); }
 
 /* ONE filled pill in the skin's accent per bar or card (the liked picture's 이번만 허용 and send key). */
@@ -1401,7 +1401,6 @@
 
 /* (round 6) The backdrop as ONE bitmap (finish-backdrop.ts paints it from the same colours once per skin/theme): a scaled
    blit instead of four gradients per repaint. Until it is ready (the first frames) the gradients stand in. */
-:root[data-finish="hig"][data-finish="hig"][style*="--fin-wallpaper-img"]:not([data-finish-glass="off"]) { --fin-wallpaper: var(--fin-wallpaper-img) center / 100% 100% no-repeat; }
 :root[data-finish="hig"][data-finish="hig"] { --fin-drop: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 2px 6px -1px color-mix(in oklab, var(--color-ink) 16%, transparent); }
 :root[data-finish="hig"][data-finish="hig"][data-theme="dark"] { --fin-drop: 0 0 0 1px oklch(100% 0 0 / 0.07), 0 2px 8px -1px oklch(0% 0 0 / 0.55); }
 /* Lite (a software-painted webview, detected once): flat backdrop, no soft shadows — tints, rims and the lattice stay. */

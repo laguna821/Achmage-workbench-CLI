@@ -1,5 +1,5 @@
 import { withParticle } from "@workbench/contracts";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { failure } from "../top-notice.ts";
 import type { Artifact, DocumentRemovalPlan, Folder, NavigatorPrefs, NavSelection, NavShortcut, ProjectStage, ProjectSummary, UiPrefs, Work } from "@workbench/contracts";
 import type { Api } from "../api.ts";
@@ -51,13 +51,15 @@ function useWindowWidth() {
 }
 
 /** The projects' summaries (what their notes say) and the person's stages, read again when they change. */
-function useProjectData(api: Api, state: State) {
+function useProjectData(api: Api, state: State, visible: boolean) {
   const [summaries, setSummaries] = useState<Map<string, ProjectSummary>>(() => new Map());
   const [stages, setStages] = useState<ProjectStage[]>([]);
   const version = useMemo(() => Object.entries(state.pkm).filter(([key]) => key.startsWith("project:")).map(([key, value]) => `${key}=${value}`).join(","), [state.pkm]);
   const worksKey = useMemo(() => Object.values(state.works).map((work) => `${work.id}:${work.archivedAt ?? 0}`).join(","), [state.works]);
-  const loaded = useRef(false);
+  const loaded = useRef<{ api: Api; key: string } | null>(null);
   useEffect(() => {
+    const key = `${version}|${worksKey}`;
+    if (!visible || loaded.current?.api === api && loaded.current.key === key) return;
     let cancelled = false;
     // Several changes in a row (a turn writing the note, a rule) are read once.
     const timer = window.setTimeout(
@@ -65,7 +67,7 @@ function useProjectData(api: Api, state: State) {
         void Promise.all([api.projects(), api.projectStages()])
           .then(([list, nextStages]) => {
             if (cancelled) return;
-            loaded.current = true;
+            loaded.current = { api, key };
             if (list) setSummaries(new Map(list.map((entry) => [entry.workId, entry])));
             setStages(nextStages);
           })
@@ -77,7 +79,7 @@ function useProjectData(api: Api, state: State) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [api, version, worksKey]);
+  }, [api, version, worksKey, visible]);
   return { summaries, stages };
 }
 
@@ -120,6 +122,10 @@ export function Sidebar({
   onSortMode,
   width,
   onWidth,
+  onLiveWidth,
+  hidden = false,
+  menuBack,
+  pin,
   paneMinimum = MIN_PANE,
   actions,
   pending,
@@ -145,6 +151,10 @@ export function Sidebar({
   onSortMode: (mode: SortMode) => void;
   width: number;
   onWidth: (width: number) => void;
+  onLiveWidth?: (width: number | null) => void;
+  hidden?: boolean;
+  menuBack?: () => void;
+  pin?: ReactNode;
   /** The least width the work panes need side by side (panes.ts `minimumSize`): the column never takes it. */
   paneMinimum?: number;
   actions: SidebarActions;
@@ -202,7 +212,7 @@ export function Sidebar({
   }, [unseeded]);
 
   // ── what the column shows ───────────────────────────────────────────────────────────────
-  const { summaries, stages } = useProjectData(api, state);
+  const { summaries, stages } = useProjectData(api, state, !hidden);
   const docsByWork = useMemo(() => docsByWorkOf(state.artifacts), [state.artifacts]);
   const projects = useMemo(() => projectsOf(state, summaries, visibleSessionId), [state.works, state.sessions, state.folders, summaries, visibleSessionId]); // eslint-disable-line react-hooks/exhaustive-deps
   const counts = useMemo(() => folderCounts(projects, state.folders), [projects, state.folders]);
@@ -261,7 +271,8 @@ export function Sidebar({
     window.requestAnimationFrame(() => {
       if (document.activeElement !== from && document.activeElement !== document.body) return;
       const root = asideRef.current;
-      const target = (selector ? root?.querySelector<HTMLElement>(selector) : null) ?? root?.querySelector<HTMLElement>('[data-list-row][tabindex="0"]') ?? root?.querySelector<HTMLElement>("[data-list-row]");
+      if (root?.hidden) return;
+      const target = (selector ? root?.querySelector<HTMLElement>(selector) : null) ?? root?.querySelector<HTMLElement>('[data-list-row][tabindex="0"]') ?? root?.querySelector<HTMLElement>("[data-list-row]") ?? root?.querySelector<HTMLElement>(".nav-menu-back");
       target?.focus();
       target?.scrollIntoView({ block: "nearest" });
     });
@@ -269,11 +280,12 @@ export function Sidebar({
   const focusList = useCallback((id?: string | null) => focusIn(id ? `[data-row-id="${CSS.escape(id)}"]` : undefined), [focusIn]);
   // "내비게이터로" (Ctrl+Shift+E): asked before the column was there, or while it is.
   useEffect(() => {
+    if (hidden) return;
     if (takeNavigatorFocus()) focusList();
     return onNavigatorFocus(() => {
       if (takeNavigatorFocus()) focusList();
     });
-  }, [focusList]);
+  }, [focusList, hidden]);
   /** Folds open on the way to a folder (its ancestors and itself). */
   const unfoldTo = useCallback((folderId: string, itself = true) => {
     const above = new Set<string>();
@@ -601,6 +613,8 @@ export function Sidebar({
   };
 
   const shared: NavShared = {
+    menuBack: menuBack ? <button type="button" className="icon-button small nav-menu-back" onClick={menuBack} aria-label="전체 메뉴로" title="전체 메뉴로"><Icon name="chevronLeft" size={16} /></button> : undefined,
+    pin,
     state,
     api,
     actions,
@@ -651,17 +665,24 @@ export function Sidebar({
     event.preventDefault();
     const x0 = event.clientX;
     let latest = width;
-    const move = (pointer: PointerEvent) => { latest = Math.round(clamp(width + pointer.clientX - x0, SIDE_WIDTH.min, widest)); setLive(latest); };
-    const up = () => {
+    const move = (pointer: PointerEvent) => {
+      latest = Math.round(clamp(width + pointer.clientX - x0, SIDE_WIDTH.min, widest));
+      setLive(latest);
+      onLiveWidth?.(latest);
+    };
+    const up = (pointer: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       document.documentElement.classList.remove("nav-resizing");
       setLive(null);
-      if (latest !== width) onWidth(latest);
+      onLiveWidth?.(null);
+      if (pointer.type === "pointerup" && latest !== width) onWidth(latest);
     };
     document.documentElement.classList.add("nav-resizing");
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
   // ←/→ move it (Shift: further), Home/End to its bounds, Enter (or a double-click) back to the width it starts with —
   // the keys of the panes' dividers and of the column beside a document.
@@ -729,6 +750,8 @@ export function Sidebar({
   return (
     <aside
       ref={asideRef}
+      hidden={hidden}
+      inert={hidden || undefined}
       className="sidebar look-scope nav-column"
       data-screen="S06"
       aria-label="프로젝트 탐색"
@@ -741,7 +764,10 @@ export function Sidebar({
       }}
       onKeyDown={(event) => {
         // Alt+← while the column has the focus: back to every project (the list only).
-        if (event.altKey && event.key === "ArrowLeft" && level === "project" && nav.rail === "projects") { event.preventDefault(); back(); }
+        if (!event.defaultPrevented && event.altKey && event.key === "ArrowLeft") {
+          if (level === "project" && nav.rail === "projects") { event.preventDefault(); back(); }
+          else if (menuBack) { event.preventDefault(); menuBack(); }
+        }
         // Ctrl+F in the column: its filter field (this level's).
         else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && (event.key === "f" || event.code === "KeyF") && (nav.rail === "projects" || nav.rail === "docs")) {
           event.preventDefault();

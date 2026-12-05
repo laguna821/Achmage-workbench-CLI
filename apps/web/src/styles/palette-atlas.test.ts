@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_APPEARANCE, NEUTRAL_LOOK, lookStyle, readAppearance } from "../appearance.ts";
-import { PALETTE_SETS, applyFirstPaintTheme, paletteOf, readPalettes, setRootPalette } from "../theme.ts";
+import { PALETTE_SETS, applyFirstPaintTheme, finishPreference, paletteOf, readHigPalettes, readPalettes, setRootFinish, setRootPalette } from "../theme.ts";
 import { ATLAS_SETS, DEFAULT_SET, type AtlasSet } from "./atlas-sets.ts";
 import { FILES, PAIRS, badgeGround, region } from "../../../../scripts/atlas-sets.ts";
 
@@ -262,6 +262,25 @@ describe("the stored choice", () => {
     expect(first("atlas")).toEqual(["atlas", "graphite"]);
     expect(first("workbench")).toEqual([undefined, undefined]);
     expect(first("nonsense words here")).toEqual(["atlas", "graphite"]);
+  });
+
+  it("remembers each finish separately and paints a saved HIG palette before React", () => {
+    const classic = { light: "windows", dark: "nord" };
+    expect(readHigPalettes({}, classic)).toEqual(classic);
+    expect(finishPreference("classic", { finish: "hig", paletteLight: "windows", paletteDark: "nord" }))
+      .toEqual({ finish: "classic", higPaletteLight: "windows", higPaletteDark: "nord" });
+    const choice = { light: "forest-glow", dark: "ocean-depths" };
+    setRootPalette(classic, choice, "hig");
+    setRootFinish("hig", false);
+    applyFirstPaintTheme();
+    expect(document.documentElement.dataset.higLight).toBe("gradient");
+    expect(document.documentElement.style.getPropertyValue("--hig-light-accent")).toBe("#315E44");
+    expect(localStorage.getItem("workbench.firstPaintPalette")).toBe("windows nord");
+    setRootPalette(classic, choice, "classic");
+    setRootFinish("classic", false);
+    expect(paletteOf("light")).toBe("windows");
+    expect(document.documentElement.hasAttribute("data-hig-light")).toBe(false);
+    expect(localStorage.getItem("workbench.firstPaintHigPalette")).toBe("forest-glow ocean-depths");
   });
 
   it("an old appearance record (no 색 조합 in it) reads exactly as before", () => {

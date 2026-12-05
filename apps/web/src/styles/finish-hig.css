@@ -200,7 +200,7 @@
   :root[data-finish="hig"][data-finish="hig"] .app.with-rail { padding-left: calc(var(--rail-width) + 26px); }
   :root[data-finish="hig"][data-finish="hig"] .nav-rail { inset: 16px auto 16px 16px; }
   :root[data-finish="hig"][data-finish="hig"] .topbar { padding-right: 16px; }
-  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { margin: 0 10px 10px 0; }
+  :root[data-finish="hig"][data-finish="hig"] .body > .nav-dock > .sidebar { margin: 0 10px 10px 0; }
   :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { margin: 0 16px 10px 0; }
   :root[data-finish="hig"][data-finish="hig"] .usage-line { margin-bottom: 6px; }
 }
@@ -213,25 +213,10 @@
 :root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .hig-composer { background: color-mix(in oklab, color-mix(in oklab, var(--surface) 88%, var(--color-ink)) 88%, transparent); }
 :root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] .hig-composer { background: var(--surface); }
 
-/* ── Weight (measured in WebKitGTK, software painting): a gradient field UNDER the work sheet is repainted on every
-   scroll of the transcript (×4 frame time: 24 → 106 ms). So the field is painted only where nothing scrolls over it —
-   the top bar, the rail, the list column, the foot line and the window's right edge (each with the field fixed to the
-   window, so they line up as one picture); under the work sheet the window is the field's flat ground colour, which
-   is never seen. Measured: 31 ms. 투명 효과 끔 makes the whole frame flat (the cheapest state). ── */
-@media (width >= 60rem) {
-  :root[data-finish="hig"][data-finish="hig"] .app { background: var(--fin-wall); }
-  :root[data-finish="hig"][data-finish="hig"] :is(.topbar, .usage-line) { background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed; }
-  :root[data-finish="hig"][data-finish="hig"] .body { position: relative; }
-  :root[data-finish="hig"][data-finish="hig"] .body::after {
-    content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 16px; pointer-events: none;
-    background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed;
-  }
-}
 @media (width >= 60rem) {
   :root[data-finish="hig"][data-finish="hig"] .app,
   :root[data-finish="hig"][data-finish="hig"] .app.with-rail {
     padding: var(--fin-M) var(--fin-M) var(--fin-M) calc(var(--fin-M) + var(--rail-width) + var(--fin-G));
-    background: var(--fin-wallpaper), var(--fin-wall); background-attachment: fixed;
   }
   /* The top row: from the rail's left edge to the work's right edge; no ground, no line; one centre line. */
   :root[data-finish="hig"][data-finish="hig"] .topbar {
@@ -247,9 +232,8 @@
     inset: calc(var(--fin-M) + var(--fin-H) + var(--fin-G)) auto calc(var(--fin-M) + var(--fin-foot)) var(--fin-M);
     border-radius: var(--fin-R); padding-block: var(--fin-G);
   }
-  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { margin: 0 var(--fin-G) 0 0; border-radius: var(--fin-R); }
+  :root[data-finish="hig"][data-finish="hig"] .body > .nav-dock > .sidebar { margin: 0 var(--fin-G) 0 0; border-radius: var(--fin-R); }
   :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { margin: 0; border-radius: var(--fin-R); }
-  :root[data-finish="hig"][data-finish="hig"] .body::after { content: none; }
   /* The foot line: words on the backdrop, no band; its own height, under the sheets. */
   :root[data-finish="hig"][data-finish="hig"] .usage-line { flex-basis: var(--fin-foot); margin: 0; padding-inline: 4px; background: none; border-top: 0; box-shadow: none; }
   /* Inside the work sheet: one inset for the tab row. */
@@ -257,7 +241,7 @@
 }
 @media (width >= 60rem) {
   :root[data-finish="hig"][data-finish="hig"] .nav-rail { background: var(--fin-sheen), linear-gradient(var(--fin-rail-tint), var(--fin-rail-tint)); background-attachment: scroll; box-shadow: var(--fin-spec), var(--fin-drop); }
-  :root[data-finish="hig"][data-finish="hig"] .body > .sidebar { background: var(--fin-sheen), linear-gradient(var(--fin-glass-tint), var(--fin-glass-tint)); background-attachment: scroll; box-shadow: var(--fin-spec), var(--fin-drop); }
+  :root[data-finish="hig"][data-finish="hig"] .body > .nav-dock > .sidebar { background: var(--fin-sheen), linear-gradient(var(--fin-glass-tint), var(--fin-glass-tint)); background-attachment: scroll; box-shadow: var(--fin-spec), var(--fin-drop); }
   :root[data-finish="hig"][data-finish="hig"] .body > :is(.panes, main) { box-shadow: var(--fin-drop); }
 }
 :root[data-finish="hig"][data-finish="hig"] .check-row.switch-row input::before { box-shadow: inset 0 1px 0 var(--fin-lit-1), 0 0 0 0.5px var(--fin-lit-9), 0 2px 5px var(--fin-lit-10); }
@@ -285,23 +269,14 @@
 /* (round 6) Dark: the tab strip is the work sheet itself — no own ground, no band; its rule a hairline. */
 :root[data-finish="hig"][data-finish="hig"] .group-tabs { background: transparent; box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--line) 60%, transparent); }
 
-/* (round 6, measured in software-painted WebKitGTK) The bitmap is the window's own size and is not attached "fixed" (the
-   window does not scroll); the sheets' wide shadows (a 40 px blur re-rendered on every repaint of the sheet) become one
-   short soft shadow: tab switch 210 → 122 ms with no shadow at all; the hairline ring and the short shadow keep the lift. */
-@media (width >= 60rem) {
-  :root[data-finish="hig"][data-finish="hig"][style*="--fin-wallpaper-img"] .app { background-attachment: scroll; }
-}
-
 /* (round 6) The composer's lift short too (its 40 px blur repainted with the sheet). */
 :root[data-finish="hig"][data-finish="hig"] .hig-composer { box-shadow: inset 0 1px 0 var(--fin-lit-6), 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 10%, transparent), 0 3px 8px -3px color-mix(in oklab, var(--color-ink) 18%, transparent); }
 :root[data-finish="hig"][data-finish="hig"][data-theme="dark"] .hig-composer { box-shadow: inset 0 1px 0 var(--fin-lit-7), 0 0 0 1px var(--fin-lit-7), 0 3px 10px -3px var(--fin-lit-11); }
-/* The frame probe (finish-backdrop.ts) repaints the window background each frame by a 0/1 px nudge. */
-:root[data-finish="hig"][data-finish="hig"][style*="--fin-probe"] .app { background-position: var(--fin-probe) 0; }
 :root[data-finish="hig"][data-finish="hig"][data-finish-lite] .hig-composer { box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--color-ink) 12%, transparent); }
 /* Lite, measured: without any soft or inset shadow the software webview is within a few ms of 클래식 (scroll 29 vs 22,
    tab switch 73 vs 58), so lite drops them all; the sheets keep a 1 px hairline as an outline (cheap). */
 :root[data-finish="hig"][data-finish="hig"][data-finish-lite] *:not(:focus-visible) { box-shadow: none !important; }
-:root[data-finish="hig"][data-finish="hig"][data-finish-lite] :is(.nav-rail, .body > .sidebar, .body > .panes, .body > main, .hig-composer:not(:focus-within)) { outline: 1px solid color-mix(in oklab, var(--color-ink) 12%, transparent); outline-offset: -1px; }
+:root[data-finish="hig"][data-finish="hig"][data-finish-lite] :is(.nav-rail, .body > .nav-dock > .sidebar, .body > .panes, .body > main, .hig-composer:not(:focus-within)) { outline: 1px solid color-mix(in oklab, var(--color-ink) 12%, transparent); outline-offset: -1px; }
 :root[data-finish="hig"][data-finish="hig"][data-finish-lite] .hig-composer { background: var(--surface); }
 
 /* ── G4: the editors (unit G; the owner 2026-12-03: an editor's inside stays the 이음오피스 / 한글 편집기's own). HIG stops at

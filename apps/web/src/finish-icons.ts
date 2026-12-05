@@ -6,6 +6,7 @@
 // Under HIG every item mark (projects, folders, conversations, documents) is a line glyph in the text colour too; colour is
 // left to state. scripts/finish-icons-gen.mjs writes finish-icons.generated.ts with exactly the Rune ids named here.
 import { useSyncExternalStore } from "react";
+import { RUNE } from "./finish-icons.generated.ts";
 import type { IconName } from "./components/Icon.tsx";
 import type { ItemKind } from "./components/ItemIcon.tsx";
 
@@ -102,35 +103,24 @@ export const ITEM_GLYPH: Record<ItemKind, IconName> = {
 };
 
 // HIG on or off: one tiny store over <html data-finish>, so every icon re-renders when the setting changes. The Rune
-// glyphs are their own chunk, fetched the first time HIG is on (클래식 never loads them); until they arrive the slot
-// draws today's glyph, then every icon re-renders once.
+// The small Rune table is available for the first paint and the first switch to HIG.
 const listeners = new Set<() => void>();
 let observing = false;
-let RUNE: Record<string, string> | null = null;
-let loading = false;
 const notify = () => { for (const each of listeners) each(); };
 const hig = () => typeof document !== "undefined" && document.documentElement.dataset.finish === "hig";
-const read = () => hig() && RUNE !== null ? 2 : hig() ? 1 : 0;
-function load() {
-  if (loading || RUNE) return;
-  loading = true;
-  void import("./finish-icons.generated.ts").then((module) => { RUNE = module.RUNE; notify(); });
-}
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (!observing && typeof MutationObserver !== "undefined") {
     observing = true;
-    new MutationObserver(() => { if (hig()) load(); notify(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-finish"] });
+    new MutationObserver(notify).observe(document.documentElement, { attributes: true, attributeFilter: ["data-finish"] });
   }
-  if (hig()) load();
   return () => { listeners.delete(listener); };
 }
-/** 0 클래식, 1 HIG (Rune still loading), 2 HIG with Rune: truthy whenever HIG is on. */
-export const useHigFinish = () => useSyncExternalStore(subscribe, read, () => 0);
+export const useHigFinish = () => useSyncExternalStore(subscribe, hig, () => false);
 
 /** The Rune markup for a slot under HIG (null: draw today's glyph). */
-export function runeMarkup(name: IconName, hig: number): string | null {
-  if (!hig || !RUNE) return null;
+export function runeMarkup(name: IconName, hig: boolean): string | null {
+  if (!hig) return null;
   const id = ICON_ROWS[name]?.rune;
   return id && id !== "없음" ? RUNE[id] ?? null : null;
 }

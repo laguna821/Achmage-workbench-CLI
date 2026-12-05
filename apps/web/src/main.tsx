@@ -21,11 +21,13 @@ import "./styles/motion.css";
 import "./styles/controls.css";
 // HIG 마감 (unit G): inert unless <html data-finish="hig"> (설정 › 화면 › 마감).
 import "./styles/finish-hig.css";
-import { watchFinishBackdrop } from "./finish-backdrop.ts";
+import "./styles/hig-palettes.css";
+import "./styles/folding-sidebar.css";
+import { watchFinishPaint } from "./finish-backdrop.ts";
 
 readToken();
 applyFirstPaintTheme();
-watchFinishBackdrop();
+watchFinishPaint();
 
 // Report UI errors to the local gateway log so failures in the desktop webview are visible.
 function report(message: string) {

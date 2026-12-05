@@ -1056,7 +1056,7 @@ html.nav-dragging * {
   :root[data-mobile-layout] .app.with-rail { padding-left: env(safe-area-inset-left, 0px); }
   .nav-rail { visibility: hidden; transform: translateX(-100%); }
   :root:has(.sidebar-scrim) .nav-rail { visibility: visible; transform: none; }
-  .body > .sidebar { left: var(--rail-width); max-width: calc(100% - var(--rail-width) - 40px); }
+  .body > .nav-dock > .sidebar { left: var(--rail-width); max-width: calc(100% - var(--rail-width) - 40px); }
 }
 /* Touch: every row and head of the column takes the 44 px a finger needs (fine pointers keep 32 px). */
 @media (pointer: coarse) {
@@ -1067,7 +1067,7 @@ html.nav-dragging * {
   .nav-column .nav-back { min-height: 44px; }
 }
 @media (pointer: coarse) { .nav-column.sidebar { --nav-row: 44px; } }
-@media (width < 40rem) { .app .body > .sidebar.nav-column { left: var(--rail-width); } }
+@media (width < 40rem) { .app .body > .nav-dock > .sidebar.nav-column { left: var(--rail-width); } }
 
 /* ════════════════════════════════════════════════════════════════════════════════════════════
    Skin 2 · fix round 1 (the independent design review's findings)

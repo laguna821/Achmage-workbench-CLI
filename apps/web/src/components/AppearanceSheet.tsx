@@ -1,5 +1,5 @@
 import { WINDOW_KEYS_PREFS, type WindowKeysPref } from "./WindowKeys.tsx";
-import { useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useId, useMemo, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { paintLine, readPaint, subscribePaint } from "../finish-backdrop.ts";
 import { PROVIDER_LABEL, type Provider } from "@workbench/contracts";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../appearance.ts";
 import { CHAT_WIDTHS, PALETTE_SETS, type ChatWidth, type PaletteChoice, type PaletteSet, type Theme, type ThemePref, type UsagePlace } from "../theme.ts";
 import { DEFAULT_SET, WORKBENCH_SET } from "../styles/atlas-sets.ts";
+import { DEFAULT_HIG, HIG_PALETTES, higPalette } from "../styles/hig-palettes.ts";
 import { Icon } from "./Icon.tsx";
 import { Select } from "./ui/Select.tsx";
 import { EngineMark } from "./EngineMark.tsx";
@@ -61,8 +62,10 @@ const SET_GROUPS: { mode: Theme; label: string }[] = [{ mode: "light", label: "�
  * 색 조합: the sets of one mode as swatches (name; ground, rail, accent and ink as chips; the chosen one marked).
  * A radio group: Tab reaches the chosen swatch, the arrows (Home, End) move to another and choose it.
  */
-function SetSwatches({ mode, label, value, onPick }: { mode: Theme; label: string; value: string; onPick: (set: PaletteSet) => void }) {
-  const id = useId(), sets = PALETTE_SETS[mode];
+function SetSwatches({ mode, label, value, onPick, sets = PALETTE_SETS[mode], defaultId = DEFAULT_SET[mode] }: {
+  mode: Theme; label: string; value: string; onPick: (set: PaletteSet) => void; sets?: readonly PaletteSet[]; defaultId?: string;
+}) {
+  const id = useId();
   const chosen = sets.findIndex((set) => set.id === value);
   return <div className="palette-group">
     <p className="palette-group-head" id={`${id}-head`}>{label}</p>
@@ -75,14 +78,33 @@ function SetSwatches({ mode, label, value, onPick }: { mode: Theme; label: strin
       onPick(sets[next]!);
       document.getElementById(`${id}-${next}`)?.focus();
     }}>
-      {sets.map((set, at) => <button key={set.id} id={`${id}-${at}`} type="button" role="radio" aria-checked={set.id === value} tabIndex={at === Math.max(0, chosen) ? 0 : -1}
-        className={`palette-swatch${set.id === value ? " chosen" : ""}`} onClick={() => onPick(set)}>
-        <span className="palette-chips" data-set-chips={set.id === WORKBENCH_SET ? `${WORKBENCH_SET}-${mode}` : set.id} aria-hidden><i /><i /><i /><i /></span>
-        <span className="palette-swatch-name">{set.name}{set.id === DEFAULT_SET[mode] ? <span className="palette-swatch-note"> (기본)</span> : null}</span>
-        {set.id === value ? <Icon name="check" size={14} /> : null}
-      </button>)}
+      {sets.map((set, at) => {
+        const colors = higPalette(set.id)?.[mode];
+        return <button key={set.id} id={`${id}-${at}`} type="button" role="radio" aria-checked={set.id === value} tabIndex={at === Math.max(0, chosen) ? 0 : -1}
+          className={`palette-swatch${set.id === value ? " chosen" : ""}`} onClick={() => onPick(set)}>
+          {colors
+            ? <span className="palette-chips hig-chips" aria-hidden>{[colors[3], colors[4], colors[5], colors[2]].map((color, index) => <i key={index} style={{ "--chip": color } as CSSProperties} />)}</span>
+            : <span className="palette-chips" data-set-chips={set.id === WORKBENCH_SET ? `${WORKBENCH_SET}-${mode}` : set.id} aria-hidden><i /><i /><i /><i /></span>}
+          <span className="palette-swatch-name">{set.name}{set.id === defaultId ? <span className="palette-swatch-note"> (기본)</span> : null}</span>
+          {set.id === value ? <Icon name="check" size={14} /> : null}
+        </button>;
+      })}
     </div>
   </div>;
+}
+
+function HigSwatches({ choice, theme, onPick }: { choice: PaletteChoice; theme: Theme; onPick: (set: PaletteSet) => void }) {
+  const [mode, setMode] = useState(theme);
+  const choices = (family: "gradient" | "print") => HIG_PALETTES.filter((palette) => palette.family === family).map(({ id, name }) => ({ id, name, mode }));
+  return <>
+    <Segmented label="HIG 팔레트 밝기" value={mode} onChange={setMode} options={[{ value: "light", label: "밝은 색" }, { value: "dark", label: "어두운 색" }]} />
+    <SetSwatches mode={mode} label="그라디언트" value={choice[mode]} onPick={onPick} sets={choices("gradient")} defaultId={DEFAULT_HIG[mode]} />
+    <SetSwatches mode={mode} label="인쇄색" value={choice[mode]} onPick={onPick} sets={choices("print")} defaultId={DEFAULT_HIG[mode]} />
+    <details open={!higPalette(choice[mode]) || undefined}>
+      <summary>기존 색 조합</summary>
+      <SetSwatches mode={mode} label={mode === "light" ? "기존 밝은 색" : "기존 어두운 색"} value={choice[mode]} onPick={onPick} />
+    </details>
+  </>;
 }
 const MODE_WORD: Record<Theme, string> = { light: "밝을 때", dark: "어두울 때" };
 /** "빛 궤적 보조색" was a developer's name for the working mark's second colour. */
@@ -130,7 +152,7 @@ function UiFontRow({ value, onChange }: { value: string; onChange: (font: string
     </> : null} />;
 }
 
-export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, onPalette, uiFont = "pretendard", onUiFont, finish = "classic", onFinish, reduceTransparency = false, onReduceTransparency, finishPaint = "auto", onFinishPaint, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "normal", onChatWidth }: {
+export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, higPaletteChoice, onPalette, uiFont = "pretendard", onUiFont, finish = "classic", onFinish, reduceTransparency = false, onReduceTransparency, finishPaint = "auto", onFinishPaint, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "normal", onChatWidth, foldingSidebar }: {
   target: SheetTarget;
   onTarget: (target: SheetTarget) => void;
   themePref: ThemePref;
@@ -149,6 +171,8 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
   /** 그리기 (under HIG): 자동 (the start-up check decides; its result is said in a line), 전체 효과, 가볍게. */
   finishPaint?: "auto" | "full" | "light";
   onFinishPaint?: (paint: "auto" | "full" | "light") => void;
+  higPaletteChoice?: PaletteChoice;
+  foldingSidebar?: { enabled: boolean; hover: boolean; onEnabled: (value: boolean) => void; onHover: (value: boolean) => void };
   usagePlace?: UsagePlace;
   onUsagePlace?: (place: UsagePlace) => void;
   /** 메모리 표시: the app's memory at the right end of the window's bottom line. */
@@ -160,7 +184,7 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
   /** 창 단추 (desktop app only): 자동 / 항상 / 숨김, and what this computer is. */
   windowKeys?: { value: WindowKeysPref; note: string; onChange: (next: WindowKeysPref) => void };
 }) {
-  const { appearance, updateLook, setMode, resetLook } = useAppearance();
+  const { appearance, appTheme, updateLook, setMode, resetLook } = useAppearance();
   const { provider, theme } = target;
   const look = appearance[provider][theme];
   const other: Theme = theme === "light" ? "dark" : "light";
@@ -176,19 +200,25 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
 
   return <div className="appearance-panel">
     <SettingsGroup title="앱 화면">
-      {/* The owner's order (2026-11-15): 색 조합, 밝게 / 어둡게 / 시스템 따라, 글꼴, then the conversation's 글자 크기 and colours below. */}
-      {onPalette ? <SettingsRow className="palette-row" label="색 조합" hint="고르면 그 색으로 바로 바뀝니다. 밝을 때와 어두울 때의 색을 하나씩 정해 둡니다."
-        detail={<>
+      {onFinish ? <SettingsRow label="마감" hint="마감마다 밝은 색과 어두운 색을 따로 기억합니다."
+        control={<Segmented label="마감" value={finish} onChange={onFinish} options={[{ value: "classic", label: "클래식" }, { value: "hig", label: "HIG" }]} />} /> : null}
+      {onPalette ? <SettingsRow className="palette-row" label={finish === "hig" ? "HIG 색 조합" : "색 조합"}
+        hint="밝을 때와 어두울 때의 색을 하나씩 고릅니다."
+        detail={finish === "hig" && higPaletteChoice ? <HigSwatches theme={appTheme} choice={higPaletteChoice} onPick={onPalette} /> : <>
           {SET_GROUPS.map(({ mode, label }) => <SetSwatches key={mode} mode={mode} label={label} value={palette[mode]} onPick={onPalette} />)}
           <p className="palette-credit">{PALETTE_CREDIT}</p>
         </>} /> : null}
-      {onFinish ? <SettingsRow label="마감" hint="클래식은 지금까지의 모습입니다. HIG는 색 조합은 그대로 두고, 은은한 빛이 도는 바탕 위에 유리 같은 목록 칸과 둥근 판, 선 아이콘으로 보입니다. 메뉴와 칸의 자리는 같습니다."
-        control={<Segmented label="마감" value={finish} onChange={onFinish} options={[{ value: "classic", label: "클래식" }, { value: "hig", label: "HIG" }]} />} /> : null}
-      {onReduceTransparency && finish === "hig" ? <SettingsRow label="투명 효과 줄이기" hint="HIG의 유리처럼 비치는 칸과 메뉴를 불투명하게, 바탕을 한 가지 색으로 바꿉니다. 글이 더 또렷하고 느린 컴퓨터에서 가볍습니다. 클래식에는 처음부터 투명 효과가 없습니다."
+      {onReduceTransparency && finish === "hig" ? <SettingsRow label="투명 효과 줄이기" hint="탐색과 메뉴에 불투명한 면을 사용하고 바탕의 빛을 줄입니다."
         control={<Segmented label="투명 효과 줄이기" value={reduceTransparency ? "on" : "off"} onChange={(next) => onReduceTransparency(next === "on")} options={[{ value: "off", label: "끄기" }, { value: "on", label: "켜기" }]} />} /> : null}
       {onFinishPaint && finish === "hig" ? <FinishPaintRow value={finishPaint} onChange={onFinishPaint} /> : null}
       <SettingsRow label="화면 모양" hint="시스템 따라는 컴퓨터의 밝게, 어둡게 설정을 따릅니다."
         control={<Segmented label="화면" className="theme-choice" value={themePref} onChange={onThemePref} options={THEME_PREFS.map(({ id, label }) => ({ value: id, label }))} />} />
+      {foldingSidebar ? <>
+        <SettingsRow label="접이식 사이드바" hint="왼쪽에 아이콘만 두고 필요한 때 목록을 펼칩니다."
+          control={<SettingsSwitch label="접이식 사이드바" checked={foldingSidebar.enabled} onChange={foldingSidebar.onEnabled} />} />
+        {foldingSidebar.enabled ? <SettingsRow label="마우스를 올리면 펼치기" hint="아이콘 줄에 잠시 머물면 목록이 열립니다."
+          control={<SettingsSwitch label="마우스를 올리면 펼치기" checked={foldingSidebar.hover} onChange={foldingSidebar.onHover} />} /> : null}
+      </> : null}
       {onUiFont ? <UiFontRow value={uiFont} onChange={onUiFont} /> : null}
       {onUsagePlace ? <SettingsRow label="사용 한도 표시" hint="Claude와 Codex의 5시간, 주간 한도를 어디에 보일지 고릅니다. 창 아래 줄을 누르면 자세히 보입니다."
         control={<Segmented label="사용 한도 표시" value={usagePlace} onChange={onUsagePlace} options={USAGE_PLACES.map(({ id, label }) => ({ value: id, label }))} />} /> : null}

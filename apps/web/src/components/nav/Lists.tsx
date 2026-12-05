@@ -16,11 +16,11 @@ import { ActivityHistory } from "./ActivityHistory.tsx";
 // and opening there), 활동 (what is happening now, then what changed, by time, with the ways to the
 // notifications, 작업 현황 and 보관함) and 볼트 (the read-only Obsidian vault, as it was).
 
-function Head({ title, children }: { title: string; children?: ReactNode }) {
+function Head({ title, shared, children }: { title: string; shared: NavShared; children?: ReactNode }) {
   return (
     <div className="nav-head">
-      <h2 className="nav-title">{title}</h2>
-      {children ? <span className="nav-head-tools">{children}</span> : null}
+      <div className="nav-head-name">{shared.menuBack}<h2 className="nav-title">{title}</h2></div>
+      {shared.pin || children ? <span className="nav-head-tools">{shared.pin}{children}</span> : null}
     </div>
   );
 }
@@ -183,7 +183,7 @@ export function DocsList({ shared }: { shared: NavShared }) {
   };
   return (
     <div className="nav-level nav-docs" data-level="docs">
-      <Head title="문서">
+      <Head title="문서" shared={shared}>
         <button type="button" className={`icon-button small nav-find${showField ? " pressed" : ""}`} aria-label="문서 찾기" aria-expanded={showField} title="문서·프로젝트 이름 찾기 (Ctrl+F)" onClick={() => setFieldOpen(!showField)}>
           <Icon name="search" size={16} />
         </button>
@@ -247,7 +247,7 @@ export function ActivityList({ shared }: { shared: NavShared }) {
   };
   return (
     <div className="nav-level nav-activity" data-level="activity">
-      <Head title="활동">
+      <Head title="활동" shared={shared}>
         {actions.openHomeView ? (
           <button type="button" className="icon-button small nav-calendar" aria-label="달력으로 보기" title="달력으로 보기: 날짜별 대화와 문서 (흐름)" onClick={() => actions.openHomeView!("flow")}>
             <Icon name="calendar" size={16} />
@@ -336,7 +336,7 @@ export function NowList({ shared, onProjects }: { shared: NavShared; onProjects:
   return (
     <div className="nav-level nav-now" data-level="now">
       {/* The place's name 지금 is the rail's, the page's head's and the tab's (ruling 3): the column names what it lists. */}
-      <Head title="챙길 대화" />
+      <Head title="챙길 대화" shared={shared} />
       <div className="nav-scroll side-scroll">
         {!total ? <ListEmpty line="지금 확인하거나 기다릴 대화가 없습니다." action="프로젝트 보기" onAction={onProjects} /> : null}
         {groups.map((group) => (
@@ -376,7 +376,7 @@ export function NowList({ shared, onProjects }: { shared: NavShared; onProjects:
 export function VaultList({ shared }: { shared: NavShared }) {
   return (
     <div className="nav-level nav-vault" data-level="vault">
-      <Head title="볼트"><span className="nav-meta" title="옵시디언 볼트를 읽기만 합니다. 원본을 만들거나 고치지 않습니다.">읽기 전용 원본</span></Head>
+      <Head title="볼트" shared={shared}><span className="nav-meta" title="옵시디언 볼트를 읽기만 합니다. 원본을 만들거나 고치지 않습니다.">읽기 전용 원본</span></Head>
       <div className="nav-scroll side-scroll">
         <VaultSection theme={shared.theme} openMenu={shared.actions.openMenu} />
         <div className="nav-vault-note">볼트를 연결하거나 바꾸는 것은 설정 › 볼트에서 합니다.</div>

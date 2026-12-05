@@ -1,0 +1,114 @@
+/* The original layout still uses the same rail and project list. */
+.nav-dock { display: contents; }
+.nav-dock > [hidden] { display: none !important; }
+.nav-head-name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+
+.app.with-rail[data-folding-nav] { padding-inline-start: env(safe-area-inset-left, 0px); }
+.app[data-folding-nav] .body { position: relative; }
+.app[data-folding-nav] .nav-dock {
+  --nav-slim: 60px;
+  --nav-speed: 190ms;
+  --nav-ease: cubic-bezier(.22, .72, .23, 1);
+  --nav-visible: var(--nav-slim);
+  position: relative;
+  display: block;
+  flex: 0 0 var(--nav-visible);
+  min-width: 0;
+  z-index: 20;
+  transition: flex-basis var(--nav-speed) var(--nav-ease);
+}
+.app[data-folding-nav] .nav-dock[data-nav-open]:not([data-nav-overlay]) { --nav-visible: var(--nav-wide); }
+.app[data-folding-nav] .nav-dock > :is(.nav-rail, .sidebar.nav-column),
+:root[data-finish="hig"][data-finish="hig"] .app[data-folding-nav] .nav-dock > :is(.nav-rail, .sidebar.nav-column) {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100% !important;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  margin: 0;
+  overflow: clip;
+  border-radius: 14px;
+  visibility: visible;
+  transform: none;
+}
+.app[data-folding-nav] .nav-dock > .nav-rail {
+  align-items: flex-start;
+  padding: 6px 0 4px;
+}
+.app[data-folding-nav] .nav-dock > .sidebar.nav-column {
+  border: 1px solid var(--line);
+  border-inline-start-width: 0;
+}
+.app[data-folding-nav] .nav-dock[data-nav-overlay][data-nav-open] > :is(.nav-rail, .sidebar.nav-column) {
+  width: min(var(--nav-wide), calc(100vw - 32px)) !important;
+  animation: nav-reveal var(--nav-speed) var(--nav-ease) both;
+}
+.app[data-folding-nav] .rail-brand {
+  margin: 0 0 4px calc((var(--nav-slim) - 40px) / 2);
+}
+.app[data-folding-nav] .rail-places {
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.app[data-folding-nav] .rail-key {
+  flex-direction: row;
+  justify-content: flex-start;
+  min-height: 42px;
+  padding: 1px 0;
+  gap: 8px;
+  border-radius: 9px;
+}
+.app[data-folding-nav] .nav-rail .rail-icon {
+  width: calc(var(--nav-slim) - 2 * var(--space-xs));
+  flex: 0 0 calc(var(--nav-slim) - 2 * var(--space-xs));
+  z-index: 1;
+}
+.app[data-folding-nav] .rail-label {
+  opacity: 0;
+  transform: translateX(-6px);
+  transition: opacity 140ms var(--nav-ease), transform var(--nav-speed) var(--nav-ease);
+}
+.app[data-folding-nav] .nav-dock[data-nav-open] .rail-label { opacity: 1; transform: translateX(0); }
+.app[data-folding-nav] .rail-key:hover { background-color: var(--color-rail-hover); }
+.app[data-folding-nav] .nav-rail > .nav-pin { position: absolute; top: 8px; right: 9px; color: var(--color-rail-ink); }
+.app[data-folding-nav] .nav-pin[aria-pressed="true"] { background: var(--fin-row-glass, var(--surface-muted)); }
+.app[data-folding-nav] .nav-dock .nav-level { animation: nav-list-in 150ms var(--nav-ease) both; }
+@keyframes nav-list-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+
+/* A native webview or a document engine sees one width change. Clipping the rail gives it the same opening motion. */
+.app[data-folding-nav] .nav-dock:is([data-nav-heavy], [data-nav-dragging]) { transition: none; }
+.app[data-folding-nav] .nav-dock[data-nav-heavy][data-nav-open]:not([data-nav-overlay]) > .nav-rail {
+  animation: nav-reveal var(--nav-speed) var(--nav-ease) both;
+}
+@keyframes nav-reveal {
+  from { clip-path: inset(0 calc(100% - var(--nav-slim)) 0 0 round 14px); }
+  to { clip-path: inset(0 0 0 0 round 14px); }
+}
+.app[data-folding-nav] .body > .panes,
+.app[data-folding-nav] .body > main { margin-inline-start: 0; }
+
+@media (width >= 60rem) {
+  :root[data-finish="hig"][data-finish="hig"] .app.with-rail[data-folding-nav] { padding-inline-start: var(--fin-M); }
+  :root[data-finish="hig"][data-finish="hig"] .app[data-folding-nav] .topbar { margin-inline-start: 0; }
+  :root[data-finish="hig"] .app[data-folding-nav] .nav-dock { margin-inline-end: var(--fin-G); }
+}
+@media (width < 60rem) {
+  :root[data-finish="hig"] .app[data-folding-nav] .nav-dock > .nav-rail {
+    background: var(--color-rail);
+  }
+  :root[data-finish="hig"] .app[data-folding-nav] .nav-dock > .sidebar.nav-column {
+    background: var(--hig-glass, var(--bg));
+  }
+}
+@media (width < 40rem) {
+  .app[data-folding-nav] .nav-dock { --nav-slim: 48px; }
+  .app[data-folding-nav] .nav-dock .rail-count { right: -3px; }
+  .app[data-folding-nav] .nav-dock .rail-key { min-height: 39px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app[data-folding-nav] .nav-dock,
+  .app[data-folding-nav] .nav-dock > :is(.nav-rail, .sidebar.nav-column),
+  .app[data-folding-nav] :is(.rail-label, .nav-level) { animation: none !important; transition: none !important; transform: none; }
+}

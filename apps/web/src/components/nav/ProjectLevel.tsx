@@ -110,6 +110,7 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
           <span>{BACK_LABEL}</span>
         </button>
         <span className="nav-head-tools">
+          {shared.pin}
           <button type="button" className={`icon-button small nav-find${showField ? " pressed" : ""}`} aria-label="현재 프로젝트에서 찾기" aria-expanded={showField} title="현재 프로젝트에서 찾기 (Ctrl+F)" onClick={() => {
             if (fieldOpen && !query) setFieldOpen(false);
             else { setFieldOpen(true); window.requestAnimationFrame(() => field.current?.focus()); }

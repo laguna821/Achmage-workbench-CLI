@@ -140,7 +140,7 @@
   .topbar { gap: var(--space-xs); padding-inline: var(--space-xs) var(--space-2xs); }
   .topbar :is(.shell-search, .shell-create, .shell-focus) .shell-label { display: none; }
   .body { position: relative; }
-  .body > .sidebar { position: absolute; inset: 0 auto 0 0; z-index: 20; max-width: calc(100% - 48px); box-shadow: var(--shadow-lift); }
+  .body > .nav-dock > .sidebar { position: absolute; inset: 0 auto 0 0; z-index: 20; max-width: calc(100% - 48px); box-shadow: var(--shadow-lift); }
 }
 /* The pane that is not being worked in keeps its tools out of sight until it is pointed at or reached
    by Tab; the focused pane shows them (Hallmark U4: two panes no longer double the controls). */

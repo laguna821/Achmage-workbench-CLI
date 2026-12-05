@@ -13,7 +13,7 @@ import { WeeklySetting } from "./sheets/Sheets.tsx";
 import { expertsApi } from "./experts/experts-api.ts";
 import { forgetUnread, keepUnread } from "./kept-unread.ts";
 import { MobilePushSettings } from "./components/MobilePushSettings.tsx";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { GLOBAL_LAYOUT, PROVIDER_LABEL, isLegacyFormat, isUnseen, type AccessMode, type Artifact, type Attachment, type CreateTarget, type DocRef, type DocumentRemovalPlan, type ProjectPick, type Proposal, type Provider, type Session, type SessionStatus, type UiPrefs, type Work, type Workspace } from "@workbench/contracts";
 import { Api, ApiRequestError, readToken } from "./api.ts";
 import { saveBlobAs } from "./mobile-platform.ts";
@@ -54,6 +54,7 @@ import { Sidebar, type SidebarActions, type SidebarPending } from "./components/
 import { usePrefsSaver } from "./prefs-save.ts";
 import type { WebRowActions } from "./components/nav/WebRows.tsx";
 import { Rail, type RailPlace } from "./components/nav/Rail.tsx";
+import { useFoldingSidebar, useNavBodyWidth } from "./components/nav/folding.ts";
 import { TopSearch } from "./components/nav/TopSearch.tsx";
 import { REMOTE_RAIL_OMIT, FILE_OUTSIDE_PROJECTS, OUTSIDE_PHONE_PROJECTS, folderOf, localPathOf, phoneUploads } from "./remote-links.ts";
 import { compactInput, usePhoneWidth } from "./mobile-layout.ts";
@@ -163,7 +164,7 @@ const DocumentView = lazy(() => import("./components/docs/DocumentView.tsx"));
 const Reader = lazy(() => import("./components/Reader.tsx"));
 const TerminalView = lazy(() => import("./components/TerminalView.tsx"));
 import { AppearanceContext, DEFAULT_APPEARANCE, engineTheme, lookStyle, readAppearance, type AppearanceApi } from "./appearance.ts";
-import { isThemePref, readFinish, readFinishPaint, readPalettes, readUiFont, readUsagePlace, resolveTheme, setRootFinish, setRootPalette, setRootTheme, setRootUiFont, useSystemTheme, type PaletteSet, type ThemePref } from "./theme.ts";
+import { finishPreference, isThemePref, readFinish, readFinishPaint, readHigPalettes, readPalettes, readUiFont, readUsagePlace, resolveTheme, setRootFinish, setRootPalette, setRootTheme, setRootUiFont, useSystemTheme, type PaletteSet, type ThemePref } from "./theme.ts";
 
 const PREFS_CACHE_KEY = "workbench.prefsCache";
 /** The shell's two widths (Hallmark U4): the sidebar lies over the work below 60rem, and narrows below 75rem. */
@@ -828,17 +829,24 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   // preferences; a record of before the sets reads as it looked (theme.ts readPalettes).
   const { light: paletteLight, dark: paletteDark } = readPalettes(prefs);
   const palette = useMemo(() => ({ light: paletteLight, dark: paletteDark }), [paletteLight, paletteDark]);
-  useEffect(() => setRootPalette(palette), [palette]);
+  const { light: higLight, dark: higDark } = readHigPalettes(prefs, palette);
+  const higPaletteChoice = useMemo(() => ({ light: higLight, dark: higDark }), [higLight, higDark]);
+  const finish = readFinish(prefs.finish);
   // Picking a set chooses it for its mode and shows that mode, so the person sees what they picked.
-  const pickPalette = (set: PaletteSet) => savePrefs(set.mode === "light" ? { paletteLight: set.id, theme: "light" } : { paletteDark: set.id, theme: "dark" });
+  const pickPalette = (set: PaletteSet) => {
+    const key = finish === "hig" ? (set.mode === "light" ? "higPaletteLight" : "higPaletteDark") : (set.mode === "light" ? "paletteLight" : "paletteDark");
+    savePrefs({ [key]: set.id, theme: set.mode });
+  };
   // 글꼴 (설정 › 화면): the app's UI face through the one font token; old records = Pretendard.
   const uiFont = readUiFont(prefs.uiFont);
   useEffect(() => setRootUiFont(uiFont), [uiFont]);
   // 마감 (unit G): 클래식 or HIG, and 투명 효과 줄이기; old records = 클래식.
-  const finish = readFinish(prefs.finish);
   const reduceTransparency = prefs.reduceTransparency === true;
   const finishPaint = readFinishPaint(prefs.finishPaint);
-  useEffect(() => setRootFinish(finish, reduceTransparency, finishPaint), [finish, reduceTransparency, finishPaint]);
+  useLayoutEffect(() => {
+    setRootPalette(palette, higPaletteChoice, finish);
+    setRootFinish(finish, reduceTransparency, finishPaint);
+  }, [palette, higPaletteChoice, finish, reduceTransparency, finishPaint]);
   const chatWidth = readChatWidth(prefs.chatWidth);
   useEffect(() => setRootChatWidth(chatWidth), [chatWidth]);
   // 사용 한도 표시 (설정 › 화면): 목록 칸 아래 (old records), 창 아래 줄, 숨기기.
@@ -879,12 +887,6 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  // A project chosen in the laid-over column keeps the column open (its inside is what the person asked for)
-  // until the next choice in it — an event, not a 400 ms window (tech review N2; overlay-keep.ts).
-  const overlay = useOverlayKeep(`${focusedTabId}|${view.kind}|${workId}|${focusedPane(layout).sessionId}`, () => setCompactSidebar(false));
-  const sidebarOpen = !single && !editorFocus && (compactShell ? compactSidebar : prefs.sidebar !== false);
-  const showSidebar = () => { setCompactSidebar(true); savePrefs({ sidebar: true }); };
-  const toggleSidebar = () => compactShell ? setCompactSidebar(!compactSidebar) : savePrefs({ sidebar: !sidebarOpen });
   // 264 by default; under 75rem (a 1000px window) at most 240, so the work keeps two thirds of the window.
   // N1: under 50rem (about 800px) the rail shows its icons only; "지금" stays lit while chosen on home.
   const [narrowRail, setNarrowRail] = useState(() => window.matchMedia(NARROW_RAIL).matches);
@@ -913,6 +915,33 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const needOf = !drawn.grid && drawn.panes.length > 1 ? (id: string) => { const pane = drawn.panes.find((entry) => entry.id === id); return pane ? paneNeed(pane) : 0; } : undefined;
   const paneMinimum = (editorFocus || paneFocus ? MIN_PANE : minimumSize(treeOf(drawn), !!drawn.grid, needOf).width) + besideExtra;
   const right = useRightSidebar({ prefs, savePrefs, scope: single ? "window" : "main", compact: compactShell, minimum: paneMinimum, ready: layoutReady && state.ready });
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const folding = !single && prefs.foldingSidebar === true;
+  const foldHover = prefs.foldingSidebarHover !== false;
+  const width = useNavBodyWidth(bodyRef, folding);
+  const [draggedNavWidth, setDraggedNavWidth] = useState<number | null>(null);
+  const foldedPanelWidth = typeof prefs.sidebarWidth !== "number" && !mediumShell ? 276 : sidebarWidth;
+  const foldWidth = draggedNavWidth ?? foldedPanelWidth;
+  const reserveRight = right.shown && !right.sidebarProps.overlay ? right.sidebarProps.width + 12 : 0;
+  const foldOverlay = compactShell || width < paneMinimum + foldWidth + reserveRight + 16;
+  const fold = useFoldingSidebar(folding && !editorFocus && state.ready, foldHover, foldOverlay);
+  const foldList = fold.visible && fold.panel === "list";
+  const sidebarOpen = !single && !editorFocus && (folding ? foldList : compactShell ? compactSidebar : prefs.sidebar !== false);
+  const overlay = useOverlayKeep(`${focusedTabId}|${view.kind}|${workId}|${focusedPane(layout).sessionId}`, () => {
+    if (folding && foldOverlay) fold.close();
+    setCompactSidebar(false);
+  });
+  const showSidebar = () => {
+    if (folding) fold.list(true);
+    else { setCompactSidebar(true); savePrefs({ sidebar: true }); }
+  };
+  const showSidebarRef = useRef(showSidebar);
+  showSidebarRef.current = showSidebar;
+  const toggleSidebar = () => folding ? fold.toggle(false) : compactShell ? setCompactSidebar(!compactSidebar) : savePrefs({ sidebar: !sidebarOpen });
+  const heavyPane = folding && (drawn.grid || drawn.panes.some((pane) => {
+    const kind = activeTab(pane).view.kind;
+    return kind === "browser" || kind === "document" || kind === "presentation";
+  }));
   const toggleRight = useRef(right.toggle);
   toggleRight.current = right.toggle;
   const readArtifactText = useCallback((artifactId: string) => api ? api.artifactText(artifactId).then((result) => result.text) : Promise.reject(new Error("no api")), [api]);
@@ -1763,7 +1792,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         } else if (combo === shortcuts.navigator && !single) {
           // "내비게이터로": the navigator's list takes the focus; a hidden sidebar opens first.
           event.preventDefault();
-          showSidebar();
+          showSidebarRef.current();
           requestNavigatorFocus();
         } else if (combo === shortcuts.rightSidebar) {
           event.preventDefault();
@@ -1798,7 +1827,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const focusedProvider: Provider = sheet?.provider ?? (!startScreen && activeSession ? activeSession.provider : engine);
   const focusedTheme = sheet?.theme ?? engineTheme(appearance[focusedProvider], appTheme);
   const focusedLook = appearance[focusedProvider][focusedTheme];
-  useEffect(() => setRootTheme(focusedTheme), [focusedTheme]);
+  const shellTheme = finish === "hig" ? appTheme : focusedTheme;
+  useLayoutEffect(() => setRootTheme(shellTheme), [shellTheme]);
   useEffect(() => {
     if (single) document.title = singleSession ? `${singleSession.purpose} — Achmage Workbench` : "Achmage Workbench";
   }, [single, singleSession?.purpose]);
@@ -2439,12 +2469,17 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     currentId: focusedTab.view.kind === "browser" ? contentKey(focusedTab) : null,
     open: (item) => {
       const page = item.pageId ? browserState.pages.find((entry) => entry.pageId === item.pageId && entry.status !== "closed") : undefined;
-      if (!page || !item.id.startsWith("browser:")) { if (item.agent) openSession(item.agent); return; }
+      if (!page || !item.id.startsWith("browser:")) {
+        if (item.agent) { openSession(item.agent); chosen(); }
+        return;
+      }
+      chosen();
       void sharedBrowser.releaseHeld(page.pageId, true);
       navigateTo(pageContent(page), () => sharedBrowser.focusPage(page.pageId));
     },
     reopen: (item) => {
       if (!item.pageId) return;
+      chosen();
       void sharedBrowser.reopen(item.pageId).then((page) => navigateTo(pageContent(page), () => sharedBrowser.focusPage(page.pageId))).catch(fail);
     },
     close: (item) => {
@@ -2454,12 +2489,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       else void sharedBrowser.close(item.pageId).catch(fail);
     },
     forget: (item) => { if (item.pageId) void sharedBrowser.forget(item.pageId).catch(fail); },
-    openAgent: (item) => { if (item.agent) openSession(item.agent); },
-    create: (owner) => { void openBrowserRef.current(layoutRef.current.focus, { workId: owner.id }); },
+    openAgent: (item) => { if (item.agent) { openSession(item.agent); chosen(); } },
+    create: (owner) => { chosen(); void openBrowserRef.current(layoutRef.current.focus, { workId: owner.id }); },
   };
   // Laid over the work (a narrow window, the phone), the column leaves once an item is chosen — also
   // when it is the one already on screen (nothing else changes then, so the view's effect cannot close it).
-  const chosen = () => { if (compactShell) overlay.chosen(); };
+  const chosen = () => {
+    if (folding && fold.mode === "peek") fold.close();
+    if (folding ? foldOverlay : compactShell) overlay.chosen();
+  };
   /**
    * "문서 불러오기…" (the native chooser, many files) or files dropped from the computer onto the
    * project's 문서: each copied into the project folder by the gateway (never moved), then 변환.
@@ -2536,7 +2574,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         .catch(fail),
     archive,
     openSearch: () => setPaletteOpen("palette"),
-    openArchive: () => setView({ kind: "archive" }),
+    openArchive: () => { setView({ kind: "archive" }); chosen(); },
     linkSessions: (pair) => linkApi.openDialog(pair.map((session) => session.id)),
     importConversations: () => setImportOpen(true),
     importDocuments: (target, files) => void importDocuments(target, files),
@@ -2552,7 +2590,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     openNotifications: () => setAttentionOpen(true),
     openTasks: () => setTaskPanelOpen(true),
     // 활동 › 기록: a line opens its conversation at that point (as a search hit or a notice does).
-    openSessionAt: (session, itemId) => { openSession(session); setFocusItem({ sessionId: session.id, itemId, nonce: Date.now() }); },
+    openSessionAt: (session, itemId) => { openSession(session); setFocusItem({ sessionId: session.id, itemId, nonce: Date.now() }); chosen(); },
     // The existing home views (HomeModes "프로젝트" board/table, "흐름" calendar), opened in the centre.
     openHomeView: (mode) => { savePrefs({ homeMode: mode }); startNew(null); },
   };
@@ -3315,7 +3353,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           savePrefs({ shortcuts: saved });
         }} />}
         onOnboarding={fromSettings(() => setOnboardingAgain(true))} />;
-      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs({ finish: next })} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
+      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} higPaletteChoice={higPaletteChoice} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs((current) => finishPreference(next, current))} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
+        foldingSidebar={{ enabled: folding, hover: foldHover, onEnabled: (next) => savePrefs({ foldingSidebar: next }), onHover: (next) => savePrefs({ foldingSidebarHover: next }) }}
         windowKeys={windowShell.shell ? { value: windowKeysPref, note: windowKeysNote(windowShell.shell), onChange: (next) => savePrefs({ windowKeys: next }) } : undefined} />;
       case "engines": return <EnginesSection providers={state.providers} connected={state.connected} engineActions={engineActions}
         onRefresh={() => void api.refreshProviders().catch(fail)} browser={state.browser} browserActions={browserActions}
@@ -3344,14 +3383,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const navPrefs = { ...readNavigator(prefs.navigator), rail: navPlace.rail, level: navPlace.level };
   const saveNavigator = (patch: Record<string, unknown>) => savePrefs((current) => ({ navigator: { ...((current.navigator && typeof current.navigator === "object" ? current.navigator : {}) as Record<string, unknown>), ...patch } }));
   const homeShown = view.kind === "new" && view.folderId === null && !view.project;
-  const railLit: RailPlace | null = litPlace({ homeShown, atNow: railAtNow, sidebarOpen, rail: navPrefs.rail });
+  const railLit: RailPlace | null = litPlace({ homeShown, atNow: railAtNow, sidebarOpen: folding || sidebarOpen, rail: navPrefs.rail });
   const runningCount = Object.values(state.sessions).filter((session) => (session.status === "starting" || session.status === "running" || session.status === "interrupting") && !sessionHidden(state, session)).length;
   const showList = (dest: RailDest) => {
     setRailAtNow(false);
     // 프로젝트 again, inside a project: back to every project (the list only, as "← 프로젝트 목록").
-    if (dest === "projects" && navPrefs.rail === "projects" && sidebarOpen && navPrefs.level === "project") setNavPlace({ level: "projects" });
+    if (dest === "projects" && (folding || navPrefs.rail === "projects" && sidebarOpen) && navPrefs.level === "project") setNavPlace({ rail: dest, level: "projects" });
     else if (dest !== navPrefs.rail) setNavPlace({ rail: dest });
-    if (!sidebarOpen) showSidebar();
+    if (folding) { fold.list(false); requestNavigatorFocus(); }
+    else if (!sidebarOpen) showSidebar();
     else if (dest === navPrefs.rail) requestNavigatorFocus();
   };
   // Skin 2 (unit D): the project page's figures (대화 N, 문서 N, 웹 N) put the list on that project's
@@ -3370,8 +3410,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   };
   const onRailPlace = (place: RailPlace) => {
     // 지금 is home's 지금 (not a view home was last switched to: 보드·표, 달력, 문서 are reached from the list).
-    if (place === "now") { setRailAtNow(true); if (readHomeMode(prefs.homeMode) !== "now") savePrefs({ homeMode: "now" }); startNew(null); }
-    else if (place === "search") setPaletteOpen("palette");
+    if (place === "now") { setRailAtNow(true); if (readHomeMode(prefs.homeMode) !== "now") savePrefs({ homeMode: "now" }); startNew(null); if (folding && fold.mode === "peek") fold.close(); }
+    else if (place === "search") { setPaletteOpen("palette"); if (folding && fold.mode === "peek") fold.close(); }
     else showList(place);
   };
   // 0.5.8 54c 「화면에서 열기」: a messenger card's link (`#card=`) opens 지금, where that card is scrolled to (phone/card-link.ts).
@@ -3394,6 +3434,11 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       </button>
     </div>
   );
+  const navOpened = folding ? fold.visible : sidebarOpen;
+  const navLayer = folding && fold.visible && foldOverlay;
+  const navPin = folding && fold.visible && !foldOverlay
+    ? <button type="button" className="icon-button small nav-pin" aria-label="사이드바 고정" aria-pressed={fold.mode === "pinned"} title={fold.mode === "pinned" ? "고정 풀기" : "열어 두기"} onClick={fold.pin}><Icon name="pin" size={16} /></button>
+    : null;
 
   return (
     <VoiceEnvironment.Provider value={api}>
@@ -3422,13 +3467,13 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     <div
       className={`app look-scope${single ? "" : " with-rail"}`}
       data-usage-place={usagePlace}
-      data-theme={focusedTheme}
+      data-theme={shellTheme}
+      data-folding-nav={folding ? "" : undefined}
       data-bubble={focusedLook.bubble}
       data-frame={focusedLook.frame ? "on" : "off"}
       data-glow={focusedLook.glow}
       style={lookStyle(focusedLook)}
     >
-      {!single ? <Rail omit={api?.isRemote ? REMOTE_RAIL_OMIT : undefined} modeKeys={workMode !== null} lit={railLit} attention={needsCount(state)} running={runningCount} compact={narrowRail} searchHint={`찾기 (${shortcuts.palette ?? "Ctrl+K"})`} onPlace={onRailPlace} onRunning={() => showList("activity")} settings={railSettings} greet={brandGreet} onGreeted={brandGreeted} /> : null}
       <header className={`topbar${shownNotice ? " has-notice" : ""}${standingNotice || standingVault !== null ? " has-standing-notice" : ""}`}>
         <div className="topbar-left">
           {single ? (
@@ -3440,11 +3485,18 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
             <>
               <button
                 type="button"
-                className={`icon-button${sidebarOpen ? " pressed" : ""}`}
+                ref={fold.opener}
+                className={`icon-button${navOpened ? " pressed" : ""}`}
                 // Laid over (narrow, the phone): one press leaves the editor's focus AND brings the list.
-                onClick={() => { if (editorFocus) { setExpandedEditorTab(focusedTabId); if (compactShell) setCompactSidebar(true); } else toggleSidebar(); }}
-                aria-label={sidebarOpen ? "사이드바 닫기" : "사이드바 열기"}
-                title={sidebarOpen ? "사이드바 닫기" : "사이드바 열기"}
+                onClick={(event) => {
+                  if (editorFocus) { setExpandedEditorTab(focusedTabId); if (folding) fold.list(true); else if (compactShell) setCompactSidebar(true); }
+                  else if (folding) fold.toggle(event.detail === 0);
+                  else toggleSidebar();
+                }}
+                aria-expanded={navOpened}
+                aria-controls={fold.id}
+                aria-label={navOpened ? "사이드바 닫기" : "사이드바 열기"}
+                title={navOpened ? "사이드바 닫기" : "사이드바 열기"}
               >
                 <Icon name="sidebar" size={18} />
               </button>
@@ -3524,9 +3576,24 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       </header>
 
 
-      <div className={`body${sidebarOpen && state.ready ? " with-sidebar" : ""}`}>
-      {compactShell && sidebarOpen ? <button className="sidebar-scrim" type="button" aria-label="사이드바 닫고 작업으로 돌아가기" onClick={() => setCompactSidebar(false)} /> : null}
-      {sidebarOpen && state.ready ? (
+      <div ref={bodyRef} className={`body${navOpened && state.ready ? " with-sidebar" : ""}`}>
+      {navLayer || !folding && compactShell && sidebarOpen ? <button className="sidebar-scrim" data-covers-web type="button" aria-label="사이드바 닫고 작업으로 돌아가기" onClick={folding ? fold.close : () => setCompactSidebar(false)} /> : null}
+      {!single ? <div
+        ref={fold.dock}
+        id={fold.id}
+        className="nav-dock"
+        data-nav-open={fold.visible ? "" : undefined}
+        data-nav-overlay={folding && foldOverlay ? "" : undefined}
+        data-nav-heavy={heavyPane ? "" : undefined}
+        data-nav-dragging={draggedNavWidth !== null ? "" : undefined}
+        style={folding ? { "--nav-wide": `${foldWidth}px` } as CSSProperties : undefined}
+        onPointerEnter={folding ? fold.pointerEnter : undefined}
+        onPointerLeave={folding ? fold.pointerLeave : undefined}
+        onFocus={folding ? fold.focusIn : undefined}
+        onBlur={folding ? fold.focusOut : undefined}
+      >
+      <Rail omit={api?.isRemote ? REMOTE_RAIL_OMIT : undefined} modeKeys={workMode !== null} lit={railLit} attention={needsCount(state)} running={runningCount} compact={narrowRail} searchHint={`찾기 (${shortcuts.palette ?? "Ctrl+K"})`} onPlace={onRailPlace} onRunning={() => showList("activity")} settings={railSettings} greet={brandGreet} onGreeted={brandGreeted} hidden={foldList} pin={navPin} />
+      {(sidebarOpen || folding && fold.listVisited) && state.ready ? (
         <Sidebar
           state={state}
           currentWorkId={listWorkId}
@@ -3540,9 +3607,13 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           atNow={railLit === "now"}
           onLeaveNow={() => showList("projects")}
           onSortMode={(mode) => savePrefs({ treeSort: mode })}
-          width={sidebarWidth}
+          width={folding ? foldedPanelWidth : sidebarWidth}
           onWidth={(width) => savePrefs({ sidebarWidth: width })}
-          paneMinimum={paneMinimum}
+          onLiveWidth={folding ? setDraggedNavWidth : undefined}
+          paneMinimum={paneMinimum + (folding && !foldOverlay ? reserveRight + 16 : 0)}
+          hidden={!sidebarOpen}
+          menuBack={folding ? () => fold.back(railLit ?? navPrefs.rail) : undefined}
+          pin={navPin}
           actions={sidebarActions}
           pending={sidebarPending}
           onPendingDone={() => setSidebarPending(null)}
@@ -3553,6 +3624,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           onToast={setToast}
         />
       ) : null}
+      </div> : null}
       {!state.ready || !layoutReady ? (
         <LoadingView label="불러오는 중…" shape="work" />
       ) : single && !singleSession ? (

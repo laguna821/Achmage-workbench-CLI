@@ -153,7 +153,10 @@ const hostLabel = env.WORKBENCH_HOST_LABEL ?? "이 PC";
 // Apps opened from the desktop get a short PATH: the login shell's folders are added before the
 // engines are looked for (macOS, Linux).
 const shellPath = adoptLoginShellPath();
-const store = new Store(join(dataDir, "state.sqlite"));
+const statePath = join(dataDir, "state.sqlite");
+const newProfile = !existsSync(statePath);
+const store = new Store(statePath);
+if (newProfile && !store.getMeta("ui.prefs")) store.setMeta("ui.prefs", JSON.stringify({ foldingSidebar: true }));
 // The document tools shipped with the app (or the user's own), and the names engines run them by.
 const kordoc = new Kordoc();
 const ieum = new IeumOffice(findIeum(), { dataDir });

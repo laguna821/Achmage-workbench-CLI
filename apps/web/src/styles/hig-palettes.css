@@ -1,0 +1,136 @@
+/* One paint-contained wallpaper per window. The transcript and the native/embedded editors keep their own surfaces. */
+:root[data-finish="hig"] .app {
+  position: relative;
+  isolation: isolate;
+  background: var(--hig-paper, var(--fin-wall));
+}
+:root[data-finish="hig"] .app::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  contain: strict;
+  background: var(--hig-wallpaper, var(--fin-wallpaper));
+}
+
+:root[data-finish="hig"][data-hig-light]:not([data-theme="dark"]),
+:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] {
+  --hig-paper: var(--hig-light-paper);
+  --hig-ink: var(--hig-light-ink);
+  --hig-accent: var(--hig-light-accent);
+  --hig-glow: var(--hig-light-glow);
+  --hig-tint: var(--hig-light-tint);
+  --hig-edge: var(--hig-light-edge);
+}
+:root[data-finish="hig"][data-hig-dark][data-theme="dark"],
+:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] {
+  --hig-paper: var(--hig-dark-paper);
+  --hig-ink: var(--hig-dark-ink);
+  --hig-accent: var(--hig-dark-accent);
+  --hig-glow: var(--hig-dark-glow);
+  --hig-tint: var(--hig-dark-tint);
+  --hig-edge: var(--hig-dark-edge);
+}
+/* Each pane keeps its own brightness, including when only one of the two modes uses a new palette. */
+:root[data-finish="hig"]:not([data-hig-light]) .pane[data-theme="light"],
+:root[data-finish="hig"]:not([data-hig-dark]) .pane[data-theme="dark"] {
+  --hig-paper: initial;
+  --hig-ink: initial;
+  --hig-accent: initial;
+  --hig-glow: initial;
+  --hig-tint: initial;
+  --hig-edge: initial;
+}
+
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) {
+  --hig-wallpaper:
+    radial-gradient(ellipse 70% 120% at -4% -35%, var(--hig-glow) 25%, transparent 94%),
+    radial-gradient(ellipse 90% 55% at 46% -5%, var(--hig-tint) 15%, transparent 88%),
+    linear-gradient(136deg, var(--hig-paper) 10%, var(--hig-tint) 55%, var(--hig-edge));
+}
+/* The print texture is part of the stationary frame at the very top, away from labels and reading surfaces. */
+:root[data-finish="hig"]:is([data-hig-light="print"]:not([data-theme="dark"]), [data-hig-dark="print"][data-theme="dark"]) .app::before {
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--hig-accent) 22%, transparent) 0.65px, transparent 0.9px)
+      top left / 5px 5px repeat-x,
+    var(--hig-wallpaper);
+}
+
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) :is(.nav-rail, .sidebar.nav-column, .topbar, .usage-line) {
+  --hig-glass: color-mix(in srgb, var(--hig-paper) 72%, var(--hig-tint));
+  --hig-hover: color-mix(in srgb, var(--hig-paper) 92%, var(--hig-accent));
+  --hig-current: color-mix(in srgb, var(--hig-paper) 76%, var(--hig-accent));
+  --hig-quiet: color-mix(in srgb, var(--hig-ink) 82%, var(--hig-paper));
+  --color-rail-ink: var(--hig-ink);
+  --color-rail-muted: var(--hig-quiet);
+  --color-rail-mark: var(--hig-accent);
+  --color-rail-hover: var(--hig-hover);
+  --color-rail-focus: var(--hig-accent);
+  --color-rail-rule: color-mix(in srgb, var(--hig-ink) 18%, transparent);
+  --color-rail: var(--hig-glass);
+  --fin-rail-label: var(--hig-quiet);
+  --fin-rail-tint: color-mix(in srgb, var(--hig-glass) 76%, transparent);
+  --fin-glass-tint: color-mix(in srgb, var(--hig-glass) 76%, transparent);
+  --fin-row-glass: var(--hig-current);
+  --fin-capsule: color-mix(in srgb, var(--hig-paper) 86%, var(--hig-tint));
+  --fin-capsule-hover: var(--hig-hover);
+  --chrome-text: var(--hig-ink);
+  --chrome-muted: var(--hig-quiet);
+  --focus: var(--hig-accent);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column {
+  --text: var(--hig-ink);
+  --muted: var(--hig-quiet);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .nav-rail .rail-key.current .rail-icon {
+  background: var(--hig-current);
+  color: var(--hig-ink);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
+  --c-ink: var(--hig-ink);
+  color: var(--hig-ink);
+  box-shadow: inset 2px 0 var(--hig-accent);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):hover:not(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
+  background: var(--hig-hover);
+}
+
+:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs,
+:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs {
+  background: color-mix(in srgb, var(--hig-paper, var(--bg)) 76%, var(--hig-tint, var(--bg)));
+}
+:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active,
+:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active {
+  background: color-mix(in srgb, var(--hig-paper, var(--bg)) 80%, var(--hig-accent, var(--fin-tray)));
+  color: var(--hig-ink, var(--text));
+  box-shadow: inset 0 -2px var(--hig-accent, var(--line));
+}
+:root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs [role="tab"]:focus-visible,
+:root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs [role="tab"]:focus-visible {
+  outline: 2px solid var(--hig-accent, var(--focus));
+  outline-offset: -2px;
+}
+
+:root[data-finish="hig"][data-finish-glass="off"] .app::before { display: none; }
+:root[data-finish="hig"][data-finish-glass="off"] :is(.nav-rail, .sidebar.nav-column) {
+  --fin-glass-tint: var(--hig-glass, var(--color-paper));
+  --fin-rail-tint: var(--color-rail);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-finish="hig"] .app::before { display: none; }
+  :root[data-finish="hig"] :is(.nav-rail, .sidebar.nav-column) {
+    --fin-glass-tint: var(--hig-glass, var(--color-paper));
+    --fin-rail-tint: var(--color-rail);
+  }
+}
+@media (forced-colors: active) {
+  :root[data-finish="hig"] .app::before { display: none; }
+  :root[data-finish="hig"] :is(.side-row.current, .side-row.selected, .rail-key.current, .group-tab.active) {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+.palette-chips.hig-chips > i { background: var(--chip); }

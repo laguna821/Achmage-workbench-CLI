@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ATLAS_SETS, DEFAULT_SET, WORKBENCH_SET } from "./styles/atlas-sets.ts";
+import { DEFAULT_HIG, HIG_ROLES, higPalette } from "./styles/hig-palettes.ts";
 
 // Screen theme. The choice lives in the gateway's screen preferences; a local copy of the last
 // resolved theme only paints the first frame before the app has loaded them.
@@ -23,6 +24,7 @@ const FIRST_PAINT_KEY = "workbench.firstPaintTheme";
 const FIRST_PAINT_PALETTE_KEY = "workbench.firstPaintPalette";
 const FIRST_PAINT_FONT_KEY = "workbench.firstPaintFont";
 const FIRST_PAINT_FINISH_KEY = "workbench.firstPaintFinish";
+const FIRST_PAINT_HIG_KEY = "workbench.firstPaintHigPalette";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 export const isThemePref = (value: unknown): value is ThemePref => value === "system" || value === "light" || value === "dark";
@@ -44,6 +46,19 @@ function readFirstPaintPalette(stored: string | null): PaletteChoice {
   return dark === undefined ? readPalettes({ palette: stored }) : readPalettes({ paletteLight: light, paletteDark: dark });
 }
 
+/** Old HIG installations use their existing Atlas or Workbench colors until a new palette is picked. */
+export function readHigPalettes(prefs: { higPaletteLight?: unknown; higPaletteDark?: unknown }, classic: PaletteChoice): PaletteChoice {
+  const read = (mode: Theme, value: unknown) => higPalette(value)?.id ?? (isSetOf(mode, value) ? value : classic[mode]);
+  return { light: read("light", prefs.higPaletteLight), dark: read("dark", prefs.higPaletteDark) };
+}
+
+export function finishPreference(next: Finish, prefs: Record<string, unknown>) {
+  const previous = readFinish(prefs.finish);
+  const base = previous === "hig" ? readPalettes(prefs) : DEFAULT_HIG;
+  const hig = readHigPalettes(prefs, base);
+  return { finish: next, higPaletteLight: hig.light, higPaletteDark: hig.dark };
+}
+
 export function resolveTheme(pref: ThemePref, system: Theme): Theme {
   return pref === "system" ? system : pref;
 }
@@ -53,9 +68,11 @@ export function applyFirstPaintTheme() {
   const stored = localStorage.getItem(FIRST_PAINT_KEY);
   const theme: Theme = stored === "light" || stored === "dark" ? stored : media().matches ? "dark" : "light";
   setRootTheme(theme);
-  setRootPalette(readFirstPaintPalette(localStorage.getItem(FIRST_PAINT_PALETTE_KEY)));
+  const classic = readFirstPaintPalette(localStorage.getItem(FIRST_PAINT_PALETTE_KEY));
   setRootUiFont(readUiFont(localStorage.getItem(FIRST_PAINT_FONT_KEY)));
   const [finish, glass, paint] = (localStorage.getItem(FIRST_PAINT_FINISH_KEY) ?? "").split(" ");
+  const [light, dark] = (localStorage.getItem(FIRST_PAINT_HIG_KEY) ?? "").split(" ");
+  setRootPalette(classic, readHigPalettes({ higPaletteLight: light, higPaletteDark: dark }, classic), readFinish(finish));
   setRootFinish(readFinish(finish), glass === "reduce", readFinishPaint(paint));
 }
 
@@ -69,11 +86,23 @@ export function setRootTheme(theme: Theme) {
  * The chosen sets on <html>: `data-palette-light` and `data-palette-dark` (tokens.css's set blocks; each applies
  * in its own mode, also to a pane that keeps the other mode); Workbench sets nothing for its mode.
  */
-export function setRootPalette(choice: PaletteChoice) {
+export function setRootPalette(choice: PaletteChoice, hig: PaletteChoice = choice, finish: Finish = "classic") {
   const root = document.documentElement;
-  if (choice.light === WORKBENCH_SET) delete root.dataset.paletteLight; else root.dataset.paletteLight = choice.light;
-  if (choice.dark === WORKBENCH_SET) delete root.dataset.paletteDark; else root.dataset.paletteDark = choice.dark;
+  for (const mode of ["light", "dark"] as const) {
+    const palette = finish === "hig" ? higPalette(hig[mode]) : undefined;
+    const base = finish === "hig" && !palette ? hig[mode] : choice[mode];
+    if (base === WORKBENCH_SET) root.removeAttribute(`data-palette-${mode}`);
+    else root.setAttribute(`data-palette-${mode}`, base);
+    if (palette) root.setAttribute(`data-hig-${mode}`, palette.family);
+    else root.removeAttribute(`data-hig-${mode}`);
+    HIG_ROLES.forEach((role, index) => {
+      const name = `--hig-${mode}-${role}`;
+      if (palette) root.style.setProperty(name, palette[mode][index]!);
+      else root.style.removeProperty(name);
+    });
+  }
   localStorage.setItem(FIRST_PAINT_PALETTE_KEY, `${choice.light} ${choice.dark}`);
+  localStorage.setItem(FIRST_PAINT_HIG_KEY, `${hig.light} ${hig.dark}`);
 }
 /** The set an element is drawn in: the chosen set of its own mode (none for Workbench). The editors' chrome is sent this. */
 export function paletteOf(theme: Theme): string | undefined {
@@ -133,13 +162,14 @@ export function useSystemTheme(): Theme {
  */
 export type Finish = "classic" | "hig";
 export const readFinish = (value: unknown): Finish => (value === "hig" ? "hig" : "classic");
-/** 그리기 (under HIG): 자동 (the start-up check decides), 전체 효과, 가볍게 (no soft or inset shadows; the backdrop stays). */
+/** 그리기 (under HIG): 자동, 전체 효과, 가볍게. */
 export type FinishPaint = "auto" | "full" | "light";
 export const readFinishPaint = (value: unknown): FinishPaint => (value === "full" || value === "light" ? value : "auto");
 export function setRootFinish(finish: Finish, reduceTransparency: boolean, paint: FinishPaint = "auto") {
   const root = document.documentElement;
   if (finish === "hig") root.dataset.finishPaint = paint; else delete root.dataset.finishPaint;
-  if (finish === "hig") root.dataset.finish = "hig"; else delete root.dataset.finish;
+  if (finish === "hig" && root.dataset.finish !== "hig") root.dataset.finish = "hig";
+  if (finish === "classic") delete root.dataset.finish;
   if (finish === "hig" && reduceTransparency) root.dataset.finishGlass = "off"; else delete root.dataset.finishGlass;
   localStorage.setItem(FIRST_PAINT_FINISH_KEY, `${finish} ${reduceTransparency ? "reduce" : "on"} ${paint}`);
 }
