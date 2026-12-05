@@ -1,32 +1,75 @@
-Achmage Workbench — rhwp v0.9.0 engine patch of Workbench's own (third_party/hop/patches-0.9.0).
-Origin: Workbench 0023 (0.9.0-workbench.4) — the H4b review M1 rule of 0.9.0-workbench.3's own port of Ieum 0020, carried onto IeumOffice's 0020/0034 forms
-Status: ported
-What it changes: Ieum's `topbottom_float_anchor_flow_bottom` (typeset.rs, Ieum 0020; used by section/flow.rs and by `first_stale_topbottom_float_anchor`) moves ANY anchor paragraph that starts inside its paper/page top-and-bottom object below it. Workbench's own 0020 port (0.9.0-workbench.2/.3) had limited this to anchors without visible text after the H4b review (M1): samples/issue5941 roadmap, an 11-line paragraph with text anchoring a page-high frame on page 158. With Ieum's form the roadmap still has 302 pages, but page 158 draws 31 text lines instead of Hancom's 36 (35 body + 1 note) and page 159's body text starts at the top of the body, over the picture group drawn at 140–454 px (0.9.0-workbench.3: below it, from 525 px). This restores the rule: an anchor with visible text (not white space, not a control, not U+FFFC) keeps its stored lines.
-Regression test: apps/host/src/hwp-anchor-space.test.ts (Ieum's fixture with the anchor text varied: empty and space-only anchors below the box, a text anchor keeps its band line — failed on Ieum's form: 18 vs 17 lines on page 2); the roadmap probe (302 pages, page 158 36 lines) in the unit report (the sample is not in this repository).
+Workbench 0023 for rhwp v0.9.1 with IeumOffice v0.13.6.
+Preserve the stored line of a visible-text host inside its own paper/page
+top-and-bottom box. Empty, whitespace-only and recomposed anchors keep
+upstream's exclusions. Following paragraphs still clear the placed shape.
+
+The two decisions are independent in rhwp v0.9.1. The original Ieum 0020
+anchor helper feeds stale page-boundary detection. The newer early host-band
+registration also determines the actual line origin for both paging and paint.
+With the stored visible host, the roadmap's text can occupy its printed band.
+The small regression fixture has a first anchor line at vpos 1600 (y=146 px),
+a box bottom at y=298.7 px, and 17 following body lines on the second page.
+Regression coverage: apps/host/src/hwp-anchor-space.test.ts.
 
 diff --git a/src/renderer/typeset.rs b/src/renderer/typeset.rs
-index 03a79eed..65694e1c 100644
 --- a/src/renderer/typeset.rs
 +++ b/src/renderer/typeset.rs
-@@ -6891,6 +6891,21 @@ pub(crate) fn topbottom_float_anchor_flow_bottom(
+@@ -7144,6 +7144,12 @@
+     }
+ }
+
++fn topbottom_anchor_has_visible_text(para: &Paragraph) -> bool {
++    para.text
++        .chars()
++        .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{FFFC}')
++}
++
+ /// 종이·쪽 기준 자리차지(TopAndBottom) 도형·그림을 앵커한 문단이 그 개체 밴드
+ /// 안에서 시작하면, 그리는 쪽은 앵커 문단부터 개체 아래로 내린다(layout
+ /// `calculate_shape_reserved_heights` 와 `shape_jumped`). 저장 사다리가 개체를
+@@ -7165,6 +7171,10 @@
      dpi: f64,
  ) -> Option<f64> {
      use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
-+    // [Workbench 0023, H4b M1 carried onto Ieum's 0020] Only an anchor paragraph WITHOUT visible
-+    // text (it holds just the object, as in Ieum's Hangul 2024 fixture) starts below its object.
-+    // A paragraph with text whose stored lines Hangul laid inside the object's band keeps them
-+    // there: samples/issue5941 roadmap (Hancom print 302 pages, upstream
-+    // issue_7445_roadmap_source_fragment_ownership) has an 11-line paragraph anchoring a page-high
-+    // frame on page 158; moved below it, page 158 lost lines and page 159's text was drawn over
-+    // its pictures. "Visible" = not white space, not a control, not the object character: an
-+    // anchor holding only spaces looks empty and is laid out as the empty one.
-+    if para
-+        .text
-+        .chars()
-+        .any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{FFFC}')
-+    {
++    // A visible-text anchor can own stored lines inside the object it anchors.
++    if topbottom_anchor_has_visible_text(para) {
 +        return None;
 +    }
      // layout `calc_shape_bottom_y` 와 같은 (아래끝, 위끝).
      let geometry = |common: &crate::model::shape::CommonObjAttr| -> (f64, f64) {
          let v_offset = hwpunit_to_px(common.vertical_offset as i32, dpi);
+diff --git a/src/renderer/typeset/state/transition.rs b/src/renderer/typeset/state/transition.rs
+--- a/src/renderer/typeset/state/transition.rs
++++ b/src/renderer/typeset/state/transition.rs
+@@ -617,7 +617,31 @@
+             .map(|(top, bottom)| (top - column.y, bottom - column.y))
+             .filter(|(_, bottom)| *bottom > current_height + 0.5)
+             .collect();
++        if bands.is_empty() {
++            return;
++        }
++        // An original text-bearing host may start inside its own box. Register the box
++        // normally after placement so subsequent paragraphs still clear it.
++        let stored_text_y = para
++            .line_segs
++            .first()
++            .filter(|line| {
++                !crate::renderer::typeset::is_synthetic_line_seg(line)
++                    && !para.stored_text_partition_is_dirty()
++                    && !para.cell_format_vpos_dirty
++                    && crate::renderer::typeset::topbottom_anchor_has_visible_text(para)
++            })
++            .map(|line| {
++                hwpunit_to_px(
++                    line.vertical_pos
++                        .saturating_sub(self.data.vpos_page_base.unwrap_or(0)),
++                    self.data.layout.dpi,
++                )
++            });
+         for (top, bottom) in bands {
++            if stored_text_y.is_some_and(|y| top <= y && y < bottom) {
++                continue;
++            }
+             self.data
+                 .page_anchored_bands
+                 .push(crate::renderer::typeset::VisibleFloatExclusion {

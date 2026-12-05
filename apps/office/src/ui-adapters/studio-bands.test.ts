@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { IEUM_HWP_DIR } from "../../../../scripts/ieum-earlier-source.mjs";
+import { enginePackage } from "../../../../third_party/hop/engine.ts";
 import { showStudioToolboxByDefault } from "./studio-bands.ts";
 
 const store = (entries: [string, string][] = []) => {
@@ -36,9 +38,10 @@ it("undoes the fold that skin 2's default wrote — once; a fold chosen afterwar
 // until `node scripts/build-hwp-studio.mjs` ran: this check is then SKIPPED with the reason in its name
 // (the same rule as ui-adapters.test.ts, review M4) — except in CI, where the build runs first and a
 // missing source fails.
-const studio = "vendor/ieumoffice/apps/hwp/node_modules/.cache/rhwp-studio/v0.9.0/rhwp-studio";
+const { tag } = enginePackage.rhwp;
+const studio = `${IEUM_HWP_DIR}/apps/hwp/node_modules/.cache/rhwp-studio/${tag}/rhwp-studio`;
 const NO_STUDIO = existsSync(`${studio}/src/core/user-settings.ts`) || process.env.CI ? null
-  : `skipped: no rhwp-studio v0.9.0 source at ${studio} (run node scripts/build-hwp-studio.mjs)`;
+  : `skipped: no rhwp-studio ${tag} source at ${studio} (run node scripts/build-hwp-studio.mjs)`;
 if (NO_STUDIO) console.warn(`studio-bands: 1 studio check ${NO_STUDIO}`);
 
 (NO_STUDIO ? it.skip : it)(`names the studio's own setting and its fold key, so the toolbox stays one press away${NO_STUDIO ? ` [${NO_STUDIO}]` : ""}`, () => {

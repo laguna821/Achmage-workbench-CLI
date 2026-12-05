@@ -92,13 +92,13 @@ describe("packaged native Hangul operations", () => {
     expect(readFileSync(path)).toEqual(original);
   });
 
-  it("bundles the 53-operation catalog of IeumOffice v0.13.0 without requiring Electron", async () => {
+  it("bundles the IeumOffice v0.13.6 headless catalog without requiring Electron", async () => {
     // CI already built this exact source. Exercise that shipped entry without building it twice.
     // A standalone invocation still constructs the real bundle instead of a Vitest-only graph.
     if (process.env.WORKBENCH_HOST_BUNDLE_READY !== "1") execFileSync(process.execPath, [resolve("scripts/build-host.mjs")]);
     const result = JSON.parse(execFileSync(process.execPath, [resolve("apps/host/dist/hwp-cli.mjs"), "catalog"], { encoding: "utf8" }));
-    // v0.13.0's headless list (54) without analyze_picture (no picture reader; not offered, unit hwp13)
-    expect(result.catalog.ops).toHaveLength(53);
+    // v0.13.6 has 74 headless operations. Workbench omits analyze_picture because it needs a picture reader.
+    expect(result.catalog.ops).toHaveLength(73);
     const names = result.catalog.ops.map((op: { op: string }) => op.op);
     expect(names).toContain("fill_cells");
     // the new Hangul tools (H14): page setup, 다단, page numbers, equations, title box, page border, header / footer, layout check

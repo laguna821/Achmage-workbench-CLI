@@ -1,6 +1,6 @@
 {
   "name": "@rhwp/core",
-  "version": "0.9.1-workbench.1",
+  "version": "0.9.1-workbench.2",
   "description": "rhwp v0.9.1 with IeumOffice v0.13.6, HOP typography and Workbench preservation patches. Shared by the embedded Hangul studio and gateway.",
   "private": true,
   "type": "module",
@@ -90,8 +90,8 @@
     ],
     "wasmPack": "0.15.0",
     "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)",
-    "wasmBytes": 20380299,
-    "wasmSha256": "c47093b0b772dcd4f1273e9527191627fde4753d82a1b27ca7982cb2bd6a6ca2",
+    "wasmBytes": 20379279,
+    "wasmSha256": "c29ccd1323dbf9b9875cb2822cbafefe0278f376a40bff0afc0b7390cb380a78",
     "releaseProfile": {
       "lto": "off",
       "dependencies": {

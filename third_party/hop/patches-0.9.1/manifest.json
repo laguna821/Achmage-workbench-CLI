@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "version": "0.9.1-workbench.1",
+  "version": "0.9.1-workbench.2",
   "base": {
     "tag": "v0.9.1",
     "commit": "981ce66b4183b13c1a3b5907e04a8969c8c42034"
@@ -554,11 +554,11 @@
     },
     {
       "file": "0023-text-anchor-keeps-stored-band-lines.patch",
-      "sha256": "4008c69a43ffe4d879f19670cc5aa262f7a7e269f82f93706e91688f87457732",
+      "sha256": "9d7a3f656566f304288e9f8d18030994aea1e82b20a9af8018fbebbe17e3e8c2",
       "source": "workbench",
       "upstreamId": "Workbench 0023 (H4b review M1 of Workbench's own Ieum 0020 port, carried onto Ieum's 0020/0034)",
       "status": "ported",
-      "reason": "only an anchor paragraph without visible text starts below its paper/page top-and-bottom object; a text anchor keeps the lines Hangul stored in the band (roadmap sample: page 158 36 lines and page 159 text below its pictures, as Hancom prints)"
+      "reason": "Visible anchors keep clean original line positions inside their own paper/page top-and-bottom box during both pagination and painting. The placed box still excludes subsequent paragraphs (roadmap page 158 and the compact HWPX anchor regression)."
     }
   ],
   "notCarried": [

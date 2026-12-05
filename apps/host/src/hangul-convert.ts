@@ -24,6 +24,7 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Artifact, ArtifactRevision } from "@workbench/contracts";
+import bundledApps from "../../../packaging/bundled-apps.json" with { type: "json" };
 import { HttpError } from "./errors.ts";
 import { findKordocRunner, kordocVersion } from "./kordoc.ts";
 import { repoRoot, shipped } from "./resources.ts";
@@ -462,7 +463,7 @@ export type ConvertHost = {
 };
 
 /** The IeumOffice release whose converters run (vendor/ieumoffice.PINNED; a test keeps the two equal). */
-export const IEUM_CONVERTERS = "IeumOffice 0.13.0";
+export const IEUM_CONVERTERS = `IeumOffice ${bundledApps.ieumoffice.tag.slice(1)}`;
 const LEGACY_CONVERTER = { doc: "doc2docx", ppt: "ppt2pptx", ods: "xlsx 엔진" } as const;
 /** A Word → Hangul copy waiting for the person's answer to the ledger (never written before it). */
 type HangulTicket = { artifactId: string; revision: number; format: "hwp" | "hwpx"; name?: string; bytes: Uint8Array; fromEditor: boolean; expires: number;
@@ -604,7 +605,7 @@ export class HangulConvert {
     return { bytes: Buffer.from(saved.bytes), warnings: hwpx.warnings, template: hwpx.label, converter: { ...converter, preset: `${hwpx.label} · HWP(rhwp)` }, check: { structure: saved.structure, text: saved.text } };
   }
 
-  // ---- IeumOffice v0.13.0's converters (office-convert.ts) -------------------------------------------
+  // ---- IeumOffice converters (office-convert.ts) ---------------------------------------------------
 
   /** A NEW file beside the source: a free `{stem}.{ext}`, or the wanted name (refused when taken); never over a file. */
   private async writeBeside(folder: string, stem: string, ext: string, bytes: Uint8Array, wanted?: string) {
