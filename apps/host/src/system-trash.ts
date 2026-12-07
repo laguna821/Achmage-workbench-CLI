@@ -17,23 +17,28 @@ interface IFileOperation {
  void SetProgressMessage(); void SetProgressDialog(); void SetProperties(); void SetOwnerWindow();
  void ApplyPropertiesToItem(); void ApplyPropertiesToItems(); void RenameItem(); void RenameItems();
  void MoveItem(); void MoveItems(); void CopyItem(); void CopyItems();
- void DeleteItem([MarshalAs(UnmanagedType.IUnknown)] object item, IntPtr sink);
+ void DeleteItem(IntPtr shellItem, IntPtr sink);
  void DeleteItems(); void NewItem(); void PerformOperations();
  void GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
 }
 public static class WorkbenchRecycle {
- [DllImport("shell32.dll", CharSet=CharSet.Unicode, PreserveSig=false)]
- static extern void SHCreateItemFromParsingName(string path, IntPtr ctx, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object item);
+ [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+ static extern int SHCreateItemFromParsingName(string path, IntPtr ctx, ref Guid iid, out IntPtr shellItem);
  public static void Move(string path) {
    var drive = new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path));
    if (drive.DriveType != System.IO.DriveType.Fixed) throw new Exception("A local fixed drive is required.");
    var op = (IFileOperation)new ShellFileOperation();
-   var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"); object item;
-   SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
-   op.SetOperationFlags(0x00080000 | 0x00100000 | 0x2000 | 0x0400 | 0x0010 | 0x0004);
-   op.DeleteItem(item, IntPtr.Zero); op.PerformOperations();
-   bool aborted; op.GetAnyOperationsAborted(out aborted);
-   if (aborted) throw new Exception("Recycle operation cancelled.");
+   // DeleteItem consumes an IShellItem*. Keep the exact interface returned for IID_IShellItem.
+   var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"); IntPtr shellItem;
+   Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out shellItem));
+   try {
+     op.SetOperationFlags(0x00080000 | 0x00100000 | 0x2000 | 0x0400 | 0x0010 | 0x0004);
+     op.DeleteItem(shellItem, IntPtr.Zero); op.PerformOperations();
+     bool aborted; op.GetAnyOperationsAborted(out aborted);
+     if (aborted) throw new Exception("Recycle operation cancelled.");
+   } finally {
+     Marshal.Release(shellItem);
+   }
  }
 }
 '@
