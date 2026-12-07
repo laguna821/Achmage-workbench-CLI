@@ -46,7 +46,9 @@ describe("SealKeys", () => {
     const { clock, seals, request } = keys();
     expect(() => seals.open("x".repeat(SEAL_LIMIT + 1), "555")).toThrow(expect.objectContaining({ code: "too_large" }));
     const data = JSON.parse(await sealFields(request.publicKey, request.nonce, VALUES)) as { ct: string };
-    const changed = JSON.stringify({ ...data, ct: `${data.ct.slice(0, -2)}${data.ct.endsWith("A") ? "B" : "A"}A` });
+    const ciphertext = Buffer.from(data.ct, "base64url");
+    ciphertext.writeUInt8(ciphertext.readUInt8(0) ^ 1, 0);
+    const changed = JSON.stringify({ ...data, ct: ciphertext.toString("base64url") });
     expect(() => seals.open(changed, "555")).toThrow(expect.objectContaining({ code: "unopened" }));
     const second = seals.create({ userId: "555", handoffId: "h2", fields: ["키"] });
     const other = await sealFields(second.publicKey, second.nonce, { 다른칸: "zz-secret-key-0010" });
