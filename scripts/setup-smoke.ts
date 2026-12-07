@@ -59,7 +59,7 @@ function standInPackage(dir: string, name: string, entry: string, fake: string) 
  * `expect` is how each engine should be reported as found.
  */
 export function installStandIns(root: string, platform: NodeJS.Platform = process.platform) {
-  const env: Record<string, string> = { WORKBENCH_SHELL_PATH: "0" };
+  const env: Record<string, string> = { WORKBENCH_SHELL_PATH: "0", WORKBENCH_AGY_BIN: join(fixtures, "fake-agy.mjs"), FAKE_AGY_STATE: join(root, "agy-state") };
   const cleanup: string[] = [];
   if (platform === "win32") {
     // npm install -g @openai/codex @anthropic-ai/claude-code: shims in %APPDATA%\npm, on PATH.
@@ -150,7 +150,7 @@ export async function apiChecks(gateway: Gateway, app: string, expect: ReturnTyp
   };
   const providers = async () => (await call<Snapshot>("GET", "/api/snapshot")).providers;
   // Engines are looked for once the gateway accepts requests.
-  await until(async () => (await providers()).every((status) => status.installed && status.loggedIn !== null), 60_000);
+  await until(async () => (await providers()).filter(status => status.provider !== "gemini").every((status) => status.installed && status.loggedIn !== null), 60_000);
   const status = async (provider: "claude" | "codex") => (await providers()).find((entry) => entry.provider === provider) as ProviderStatus;
 
   await step("한글 글꼴 공급자가 OS 설치 글꼴과 컬렉션 인덱스를 읽음", async () => {
@@ -215,12 +215,39 @@ export async function apiChecks(gateway: Gateway, app: string, expect: ReturnTyp
     return [missing.length === 0 && scripts.length > 0, `missing=[${missing.join(", ")}] ui=${scripts.length} compiled scripts`];
   });
 
+  await step("프로젝트 생성 전 공식 CLI 경로로 Gemini 모델 조회 (대역)", async () => {
+    await call("POST", "/api/providers/gemini/settings", { googleOptIn: true });
+    const statuses = await call<ProviderStatus[]>("POST", "/api/providers/refresh?provider=gemini&catalog=live", {});
+    const status = statuses.find(s => s.provider === "gemini");
+    return [status?.models.some(m => m.id === "standin-pro") === true && status.catalog?.source === "agy models", status?.catalog?.error ?? status?.catalog?.source ?? "목록 없음"];
+  });
+
   mkdirSync(work, { recursive: true });
   const kordocForm = join(app, "skills", "hallym-kordoc", "core", "templates", "간이기안문_서식.hwpx");
   copyFileSync(join(fixtures, "hello.docx"), join(work, "hello.docx"));
   copyFileSync(join(fixtures, "cover.pptx"), join(work, "cover.pptx"));
   if (existsSync(kordocForm)) copyFileSync(kordocForm, join(work, "form.hwpx"));
   const created = await call<Work>("POST", "/api/works", { title: "첫 실행 확인", cwd: work });
+  await step("설치본에서 새 대화에 모델·강도를 적용하고 대화 한 개만 삭제 (대역)", async () => {
+    const statuses = await call<ProviderStatus[]>("POST", "/api/providers/refresh?provider=codex&catalog=live", {});
+    const model = statuses.find(s => s.provider === "codex")?.models.find(m => m.id === "fake-model");
+    if (!model) return [false, "새로고침에 테스트 모델이 없습니다."];
+    await call("POST", "/api/providers/model-default", { provider: "codex", choice: { model: model.id, effort: "medium" } });
+    const session = await call<Session>("POST", "/api/works/" + created.id + "/sessions", { provider: "codex", purpose: "모델 강도 확인" });
+    await call("DELETE", "/api/sessions/" + session.id);
+    const after = await call<Snapshot>("GET", "/api/snapshot");
+    await call("POST", "/api/providers/model-default", { provider: "codex", choice: null });
+    return [session.modelDefault?.model === model.id && session.modelDefault.effort === "medium" && !after.sessions.some(s => s.id === session.id) && after.works.some(w => w.id === created.id), model.label + " · medium"];
+  });
+  if (process.platform === "win32") await step("Windows 휴지통으로 선택한 HTML 파일 하나만 이동", async () => {
+    const file = join(work, "recycle.html"), sibling = join(work, "recycle_files");
+    mkdirSync(sibling);
+    writeFileSync(join(sibling, "keep.txt"), "keep");
+    writeFileSync(file, "<p>fixture</p>");
+    const doc = await call<{ id: string }>("POST", "/api/works/" + created.id + "/artifacts", { path: file });
+    await call("POST", "/api/artifacts/" + doc.id + "/remove", { action: "system-trash" });
+    return [!existsSync(file) && existsSync(join(sibling, "keep.txt")), "HTML과 연결 폴더를 개별 처리"];
+  });
   const open = (name: string) => call<{ id: string }>("POST", `/api/works/${created.id}/artifacts`, { path: join(work, name) });
 
   for (const [name, expected] of [

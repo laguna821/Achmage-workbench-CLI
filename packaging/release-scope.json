@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "applicationVersion": "0.6.0",
+  "applicationVersion": "0.6.1",
   "channel": "stable",
-  "label": "0.6.0 · HIG 팔레트와 접이식 사이드바",
+  "label": "0.6.1 · AI 엔진 설정과 프로젝트 정리",
   "implemented": [
+    "첫 설정의 공식 Antigravity CLI 설치·업데이트·로그인, 엔진별 모델 새로고침과 기본 강도, 대화·문서·팀·전문가의 개별 정리",
     "Fast Find 사용자 프롬프트·AI 대화 원문 우선 검색, 원문 위치 이동",
     "Apple HIG 기반 공통 컴포넌트·Pretendard Variable·프로젝트/세션/문서 구분·직접 YAML 개요·1/2/4/9분할과 작업 전달",
     "대화 읽기 위치·초안 보존, 메시지 당시 이미지·파일과 인라인 미리보기·갤러리",

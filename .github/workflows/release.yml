@@ -455,6 +455,18 @@ jobs:
       - name: Memory readout reads this system's process table
         shell: bash
         run: node scripts/release/memory-readout-check.ts smoke-out/memory-readout.json
+      - name: Reopen the 0.6.0 profile on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old=$(mktemp -d)
+          gh release download v0.6.0 --pattern '*.dmg' --dir "$old"
+          mkdir "$old/mounted"
+          hdiutil attach -readonly -nobrowse -mountpoint "$old/mounted" "$old"/*.dmg
+          trap 'hdiutil detach "$old/mounted"' EXIT
+          node scripts/release/engine-profile-check.ts "$old/mounted/Achmage Workbench.app/Contents/Resources" "$APP_DIR"
       - name: First run with stand-in engines and automatic standalone Ieum setup
         shell: bash
         env:
@@ -679,6 +691,22 @@ jobs:
           cp -R update-proof-kit/host proof-root/host
           printf '{"kind":"appimage"}\n' > proof-root/install-kind.json
           { echo "PROOF_HOST=$PWD/proof-root/host"; echo "PROOF_APP=$HOME/Applications/Achmage.Workbench.AppImage"; echo "PROOF_INSTALLER=$PWD/$image"; echo "PROOF_APPIMAGE=$HOME/Applications/Achmage.Workbench.AppImage"; } >> "$GITHUB_ENV"
+      - name: Reopen the 0.6.0 profile from both Linux AppImages
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir=$(mktemp -d)
+          gh release download v0.6.0 --pattern '*.AppImage' --dir "$dir"
+          chmod +x "$dir"/*.AppImage
+          mkdir "$dir/old" "$dir/new"
+          (cd "$dir/old" && "$dir"/*.AppImage --appimage-extract >/dev/null)
+          (cd "$dir/new" && "$PROOF_APPIMAGE" --appimage-extract >/dev/null)
+          old=$(find "$dir/old" -path '*/host/host.mjs' -print -quit)
+          new=$(find "$dir/new" -path '*/host/host.mjs' -print -quit)
+          test -n "$old" && test -n "$new"
+          xvfb-run -a node scripts/release/engine-profile-check.ts "$(dirname "$(dirname "$old")")" "$(dirname "$(dirname "$new")")"
       - name: 업데이트 through the old gateway (stand-in GitHub on 127.0.0.1)
         shell: bash
         run: |

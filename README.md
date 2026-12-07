@@ -1,6 +1,6 @@
 # Achmage Workbench
 
-Claude Code와 Codex를 한 화면에서 쓰는 데스크톱 작업실입니다. 여러 세션과 문서(워드·PPT·엑셀·한글·PDF·마크다운·디자인)를 한곳에서 다루고, AI가 고친 내용은 수정안으로 받아 확인한 뒤 반영합니다.
+Claude Code, Codex, Google Antigravity를 한 화면에서 쓰는 데스크톱 작업실입니다. 여러 세션과 문서(워드·PPT·엑셀·한글·PDF·마크다운·디자인)를 한곳에서 다루고, AI가 고친 내용은 수정안으로 받아 확인한 뒤 반영합니다.
 
 **Windows 설치 파일(.exe)로 설치한 0.5.7에서 업데이트 확인이 실패하면** [최신 Windows x64 설치 파일](https://github.com/laguna821/Achmage-workbench-CLI/releases/latest/download/Achmage.Workbench.Windows.x64.exe)을 받아 실행하세요. 기존 앱을 종료하고 같은 위치에 설치하면 대화와 문서를 이어서 사용할 수 있습니다. GitHub 로그인은 필요하지 않습니다.
 
@@ -11,7 +11,7 @@ Claude Code와 Codex를 한 화면에서 쓰는 데스크톱 작업실입니다.
 
 ## 주요 기능
 
-- **두 엔진 한 화면**: Claude Code(Claude Agent SDK)와 Codex(`codex app-server`) 세션을 나란히 씁니다. 작업 중 끼어들기, 끝나면 보내기, 권한(묻기·자동·전체 접근), 컨텍스트·사용 한도, 압축을 지원합니다.
+- **AI 엔진 한 화면** — Claude Code, Codex, Gemini(Antigravity ACP) 세션을 나란히 씁니다. 작업 중 끼어들기, 끝나면 보내기, 권한(묻기·자동·전체 접근), 컨텍스트·사용 한도, 압축을 지원합니다.
 - **대화 속 그림**: 스크린숏을 붙여넣거나 파일을 끌어 놓으면 엔진에 그림으로 전달합니다. 엔진이 찍거나 연 그림은 대화 흐름에 미리보기로 보입니다.
 - **계획 먼저 · `/` 명령·스킬 · 이 요청 전으로(갈래) · 다른 곳의 대화 가져오기 · 예약 작업 · 격리 사본(git worktree)과 변경 검토**
 - **그림 그리기**: Codex의 GPT Image 도구를 쓰며, 템플릿과 비율을 고를 수 있습니다.
@@ -35,7 +35,7 @@ Claude Code와 Codex를 한 화면에서 쓰는 데스크톱 작업실입니다.
 | Linux (대부분의 배포판) | `*.AppImage`, `*.deb` | Node.js 포함. AppImage는 실행 권한을 주고 바로 실행합니다. |
 | Arch Linux · CachyOS | `*.pkg.tar.zst` | `sudo pacman -U achmage-workbench-*.pkg.tar.zst`. 시스템 Node.js 24 이상을 씁니다. |
 
-**필요한 것**: [Claude Code](https://docs.anthropic.com/en/docs/claude-code)와 [Codex CLI](https://github.com/openai/codex) 중 쓰려는 엔진이 설치되어 있고 로그인되어 있어야 합니다. 앱은 사용자의 로그인을 그대로 쓰며 API 키를 따로 받지 않습니다.
+**첫 설정**에서 사용할 엔진을 준비하세요. Claude Code와 Codex는 각 엔진으로 로그인합니다. Gemini는 같은 화면에서 Google 공식 Antigravity CLI를 설치하거나 업데이트하고, 필요할 때 공식 로그인 창을 엽니다. 설정 → AI 엔진에서 계정이 사용할 수 있는 모델을 새로 불러오고 내 기본 모델과 추론 강도를 저장할 수 있습니다.
 
 ## 소스에서 빌드
 
