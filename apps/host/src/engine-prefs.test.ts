@@ -19,3 +19,14 @@ it("'내 MCP 서버와 훅 불러오기' is off for both engines until switched 
   expect(new EnginePrefs(dir).personalTools("claude")).toBe(false);
   expect(JSON.parse(readFileSync(join(dir, "engine-prefs.json"), "utf8"))).toEqual({ personalTools: { claude: false } });
 });
+
+it("restores each engine's own model and effort and can return to its recommendation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-model-default-"));
+  dirs.push(dir);
+  const prefs = new EnginePrefs(dir);
+  prefs.setModelDefault("codex", { model: "codex-example", effort: "high" });
+  expect(new EnginePrefs(dir).modelDefault("codex")).toEqual({ model: "codex-example", effort: "high" });
+  expect(prefs.modelDefault("gemini")).toBeNull();
+  prefs.setModelDefault("codex", null);
+  expect(new EnginePrefs(dir).modelDefault("codex")).toBeNull();
+});

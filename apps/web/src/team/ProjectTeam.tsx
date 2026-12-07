@@ -48,6 +48,9 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
   const { data, status, error, reload } = useWorkTeam(api, workId, botsVersion(state.pkm));
   const [line, setLine] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"revoke" | null>(null);
+  const [removingMember, setRemovingMember] = useState<string | null>(null);
+  const [replacement, setReplacement] = useState("");
+  const [forgettingTeam, setForgettingTeam] = useState(false);
   const [record, setRecord] = useState(false);
   const openCreator = useOpenWhenKnown(state, (session) => onOpenSession(session));
   // 0.5.8 54c: a paired phone sees the same page; what stays at the PC (팀 해산, the grant's 일시 멈춤 / 거두기, 남은 계획
@@ -58,7 +61,9 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
   }
   if (status === "pc") return <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">{PHONE_TEAM_OLD}</p></section>;
   const { team, run } = data;
-  if (!team) return data.disbanded ? <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">{`팀을 ${when(data.disbanded.disbandedAt ?? data.disbanded.updatedAt)}에 해산했습니다. 팀원 대화와 노트, 업무일지는 그대로 있습니다.`}</p></section> : null;
+  if (!team) return data.disbanded ? <section className="pn-block team-page" aria-label="프로젝트 팀"><SectionLabel>프로젝트 팀</SectionLabel><p className="pn-empty">{`팀을 ${when(data.disbanded.disbandedAt ?? data.disbanded.updatedAt)}에 해산했습니다. 팀원 대화와 노트, 업무일지는 그대로 있습니다.`}</p>
+    {!command.phone && <button className="text-button danger" onClick={() => setForgettingTeam(true)}>팀 기록 삭제…</button>}
+    {forgettingTeam && <ConfirmDialog title="해산한 팀의 등록을 삭제할까요?" lines={["이 팀의 등록을 삭제합니다. 팀원 대화, 프로젝트 결과물과 업무일지는 보존됩니다."]} confirmLabel="팀 기록 삭제" onConfirm={async () => { await teamApi(api).forget(data.disbanded!.id); reload(); }} onClose={() => setForgettingTeam(false)} />}</section> : null;
   const open = (sessionId: string | null | undefined, itemId?: string) => { const session = sessionId ? state.sessions[sessionId] : undefined; if (session) onOpenSession(session, itemId ?? null); };
   const creator = data.proposals.find((entry) => entry.id === team.proposalId)?.creatorSessionId ?? null;
   const act = (work: Promise<unknown>) => { setLine(null); void work.then(() => reload(), (reason) => setLine(errorLine(reason))); };
@@ -67,6 +72,7 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
   const words = new Map(run?.members.map((member) => [member.memberId, member]) ?? []);
   const steps = run?.run.steps ?? [];
   const now = steps.find((step) => !["verified", "skipped", "pending"].includes(step.state)) ?? null;
+  const removing = members.find(member => member.id === removingMember);
   const proposal = data.proposals.find((entry) => entry.id === team.proposalId);
   return (
     <section className="pn-block team-page" aria-label="프로젝트 팀">
@@ -76,6 +82,9 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
           <span className="ui-card-tags"><span className="team-badge">팀원 {members.length}</span>{team.state === "paused" ? <span>멈춤</span> : null}</span>
           <span className="ui-card-title">{now ? `지금: ${now.role ?? "팀원"}` : run?.run.state === "done" ? "일감을 마쳤습니다" : "지금 하는 일"}</span>
           <span className="ui-card-more">
+            {removing && <ConfirmDialog title={"「" + removing.name + "」 팀원 빼기"}
+              lines={["아직 시작하지 않은 단계는 선택한 팀원에게 넘깁니다. 완료된 결과와 대화는 보존됩니다."]}
+              confirmLabel="팀원 빼기" onConfirm={async () => { await calls.removeMember(team.id, removing.id, replacement || null, team.revision); reload(); }} onClose={() => setRemovingMember(null)}><label>이후 단계 담당 <select value={replacement} onChange={e => setReplacement(e.target.value)}><option value="">재배정 안 함</option>{members.filter(m => m.id !== removing.id).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label></ConfirmDialog>}
             {members.map((member) => {
               const word = words.get(member.id);
               return (
@@ -86,6 +95,7 @@ export function ProjectTeam({ api, state, workId, onOpenSession, onOpenDocument,
                     <StateWord state={(() => { const step = word?.stepId ? steps.find((entry) => entry.id === word.stepId) : undefined; return step ? heldStepRowState(step) : stepRowState(word?.state ?? null); })()} />
                   </button>
                   {!command.phone && <details className="team-start-member-config"><summary>실행 설정</summary>
+                    <button className="text-button danger" onClick={() => { setReplacement(""); setRemovingMember(member.id); }}>팀원 빼기…</button>
                     <MemberAccessPicker api={api} team={team} member={member} onChange={reload} />
                     <small>승인한 모델 · {member.startSettings?.model ?? "엔진·프로필 기본값"} / {member.startSettings?.effort ?? "기본 강도"}</small>
                     <small>최근 엔진 보고 · {(member.sessionId && state.sessions[member.sessionId]?.engineModel) || "아직 보고 없음"}{member.sessionId && state.sessions[member.sessionId]?.engineEffort ? " / " + state.sessions[member.sessionId]?.engineEffort : ""}</small>

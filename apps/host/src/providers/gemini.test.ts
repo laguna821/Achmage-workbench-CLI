@@ -154,7 +154,7 @@ describe("Gemini ACP client — pure mapping", () => {
       { id: "t", name: "Thinking", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
     ]);
     expect(models).toEqual([
-      { id: "m1", label: "One", description: null, efforts: ["low", "high"], defaultEffort: "high", isDefault: false },
+      { id: "m1", label: "One", description: null, efforts: [], defaultEffort: null, isDefault: false },
       { id: "m2", label: "Two", description: null, efforts: ["low", "high"], defaultEffort: "high", isDefault: true },
     ]);
   });
@@ -180,6 +180,12 @@ describe("Gemini ACP client — pure mapping", () => {
 });
 
 describe("Gemini ACP client — against the stand-in agy", () => {
+  it("reads selectable models before the first conversation on explicit refresh", async () => {
+    const adapter = make();
+    const status = await adapter.refreshStatus(true);
+    expect(status.models.map(model => model.id)).toContain("standin-pro");
+    expect(log().some(entry => entry.method === "session/new")).toBe(false);
+  });
   it("handshake: launches `agy acp --disable-telemetry`, names itself achmage-workbench, opens the session in the project folder with Workbench's MCP servers", async () => {
     const adapter = make();
     await adapter.send(session(), work(), "안녕", "k1");

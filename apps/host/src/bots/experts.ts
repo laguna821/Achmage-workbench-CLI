@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { modelChoiceFor } from "@workbench/contracts";
 import type {
   AccessMode, AgentProfile, EvidenceRef, Expert, ExpertInput, ExpertView, MemoryCandidate, MemoryChange, Provider, RequestActor, RunSettings, Session,
 } from "@workbench/contracts";
@@ -68,6 +69,7 @@ export class ExpertService {
     this.bus = deps.bus;
     this.root = join(deps.dataDir, "experts");
     this.now = deps.now ?? Date.now;
+    this.finishMemoryFiles();
   }
 
   /** Hooks the session manager and the vault guard call (main.ts wires them; tests too). */
@@ -85,6 +87,33 @@ export class ExpertService {
   memoryPath(expert: Expert) { return join(this.dir(expert), MEMORY_FILE); }
 
   // ── the record ─────────────────────────────────────────────────────────────────────────────────
+
+  private finishMemoryFiles() {
+    for (const entry of this.store.pendingMemoryFiles()) {
+      try {
+        if (!/^[a-z0-9-]+$/.test(entry.slug) || this.store.slugTaken(entry.slug)) continue;
+        const dir = join(this.root, entry.slug);
+        if (!lstatSync(this.root).isDirectory() || !lstatSync(dir).isDirectory()) continue;
+        const path = join(dir, MEMORY_FILE), file = lstatSync(path, { throwIfNoEntry: false });
+        if (file?.isFile() && file.nlink === 1 && sha(readFileSync(path, "utf8")) === entry.hash) rmSync(path);
+        this.store.finishMemoryFile(entry.id);
+      } catch { /* Retry on startup, including when a device holds the file open. */ }
+    }
+  }
+
+  deleteRetired(id: string, revision: unknown) {
+    const expert = this.row(id).expert;
+    if (expert.state !== "retired" || revision !== expert.revision) throw new HttpError(409, "expert_changed", "퇴역 상태와 최신 판을 다시 확인해 주세요.");
+    const dir = this.dir(expert);
+    if (!lstatSync(this.root).isDirectory() || !lstatSync(dir).isDirectory() || !/^[a-z0-9-]+$/.test(expert.slug)) throw new HttpError(409, "expert_folder", "전문가 폴더의 실제 위치를 확인할 수 없습니다.");
+    const file = this.memoryPath(expert);
+    const memory = lstatSync(file, { throwIfNoEntry: false });
+    if (memory && (!memory.isFile() || memory.nlink !== 1)) throw new HttpError(409, "expert_memory_shared", "다른 위치와 연결된 기억 파일입니다.");
+    this.manager.deleteExpertRecords(expert, memory ? sha(readFileSync(file, "utf8")) : null);
+    this.finishMemoryFiles();
+    this.publish(null);
+    return { ok: true };
+  }
 
   list(): Expert[] { return this.store.list().map((row) => this.sync(row.expert.id).expert); }
 
@@ -382,8 +411,7 @@ export class ExpertService {
     const chosen = access ?? this.manager.accessOf(session);
     return {
       provider: session.provider,
-      model: session.model ?? (same ? profile.model : null) ?? null,
-      effort: session.effort ?? (same ? profile.effort : null) ?? null,
+      ...modelChoiceFor(session, same ? profile : null, session.modelDefault),
       access: chosen === "full" ? "auto" : chosen,
       instructions: `${role}\n\n${block.text}`,
       profileId: profile.id, profileRevision: profile.revision, profileName: expert.name,

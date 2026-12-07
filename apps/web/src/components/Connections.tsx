@@ -5,6 +5,7 @@ import { type AgentBrowserStatus, type DocumentTools, type Provider, type Provid
 import webPackage from "../../package.json";
 import { BrowserEngine, BrowserInstall, BrowserLogin, type BrowserActions } from "./BrowserPill.tsx";
 import { capital, EngineCard, usageWords, type EngineActions } from "./EngineSetup.tsx";
+import { ModelPicker, modelInheritance, type ModelChoice } from "./ModelPicker.tsx";
 import { GeminiCard, type GeminiActions } from "./GeminiSetup.tsx";
 import { PathDetail, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsSheet.tsx";
 import { Segmented } from "./ui/Hig.tsx";
@@ -107,7 +108,17 @@ function BrowserRow({ status, actions }: { status: AgentBrowserStatus; actions: 
 /** "내 MCP 서버와 훅 불러오기" (0.5.3, the owner 2026-11-16): what it does, in one sentence. */
 export const personalToolsHint = (provider: Provider) => `켜면 이 컴퓨터의 ${provider === "codex" ? "Codex" : "Claude"} 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다.`;
 
-export function EnginesSection({ providers, connected, engineActions, onRefresh, browser, browserActions, onIntegrations, voice, onPersonalTools, resources, gemini }: {
+function DefaultModelRow({ api, provider, status }: { api: Api; provider: Provider; status?: ProviderStatus }) {
+  const [choice, setChoice] = useState<ModelChoice>({ model: null, effort: null });
+  const inherited = modelInheritance(null, status?.modelDefault);
+  return <SettingsRow label="새 대화의 모델과 추론 강도" hint={status?.modelDefault ? "이 PC의 내 기본 조합" : "엔진 권장값을 따릅니다."} control={
+    <ModelPicker models={status?.models ?? []} status={status} value={choice} inherited={inherited} onChange={setChoice}
+      onRefresh={live => api.refreshProviders(provider, live)} onSaveDefault={async next => { await api.setModelDefault(provider, next); setChoice({ model: null, effort: null }); }} />
+  } />;
+}
+
+export function EnginesSection({ providers, connected, engineActions, onRefresh, browser, browserActions, onIntegrations, voice, onPersonalTools, resources, gemini, api }: {
+  api?: Api;
   providers: Partial<Record<Provider, ProviderStatus>>;
   connected: boolean;
   engineActions: EngineActions;
@@ -136,11 +147,12 @@ export function EnginesSection({ providers, connected, engineActions, onRefresh,
             {status?.usage.length ? <ul className="settings-facts">{status.usage.map((window) => <li key={window.label}>{usageWords(window)}</li>)}</ul>
               : status?.loggedIn ? <p className="settings-note">사용량은 첫 요청 뒤에 보입니다.</p> : null}
           </EngineCard>
+          {api && !api.isRemote && <DefaultModelRow api={api} provider={provider} status={status} />}
           {onPersonalTools && status?.personalTools !== undefined ? <SettingsRow className="settings-personal-tools" label="내 MCP 서버와 훅 불러오기" hint={personalToolsHint(provider)}
             control={<SettingsSwitch label="내 MCP 서버와 훅 불러오기" checked={status.personalTools} onChange={(next) => onPersonalTools(provider, next)} />} /> : null}
         </div>;
       })}
-      {gemini && providers.gemini ? <div className="settings-engine"><GeminiCard status={providers.gemini} actions={gemini} /></div> : null}
+      {gemini ? <div className="settings-engine"><GeminiCard status={providers.gemini} actions={gemini} />{api && !api.isRemote ? <DefaultModelRow api={api} provider="gemini" status={providers.gemini} /> : null}</div> : null}
     </SettingsGroup>
     {resources ? <SettingsGroup title="동시 작업">{resources}</SettingsGroup> : null}
     <SettingsGroup title="엔진이 함께 쓰는 것">

@@ -1,12 +1,14 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { agyModelList } from "./gemini-model-list.ts";
+import { MODEL_CACHE_TTL } from "./model-cache.ts";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
-import type { AccessMode, ApprovalDecision, EngineCommand, GeminiSetup, ModelOption, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
-import { writeAtomic } from "../atomic-write.ts";
+import type { AccessMode, ApprovalDecision, EngineCommand, GeminiSetup, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
+const runAgy = promisify(execFile);
 import type { BrowserEngineHooks } from "../browse.ts";
 import { spawnEngine } from "../resources/engine-scope.ts";
 import { AcpConnection, AcpError, isAuthRequired, type AcpNotification, type AcpServerRequest, type AcpSpawn } from "./gemini-acp.ts";
-import { AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, GEMINI_LINKS, agyEnv, agyInstallCommand, agyVersionOk, resolveAgy, strippedAgyVars, type AgyBinary } from "./gemini-locate.ts";
+import { AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, GEMINI_LINKS, agySupports, agyEnv, agyInstallCommand, agyVersionOk, resolveAgy, strippedAgyVars, type AgyBinary } from "./gemini-locate.ts";
 import {
   VAULT_DECLINED, approvalCard, contentText, editTargets, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
   type AcpConfigOption, type AcpContent, type AcpPermissionOption, type AcpPlanEntry, type AcpToolCall,
@@ -101,6 +103,8 @@ type Runtime = {
   role: string;
   init: InitializeResult;
   config: AcpConfigOption[];
+  legacyModels?: SessionOpened["models"];
+  catalogEpoch?: number;
   modes: string[];
   set: { mode: string | null; model: string | null; effort: string | null };
   turn: Turn | null;
@@ -155,6 +159,7 @@ export class GeminiAdapter implements ProviderAdapter {
   private readonly sink: AdapterSink;
   private readonly options: GeminiAdapterOptions;
   private readonly runtimes = new Map<string, Runtime>();
+  private catalogEpoch = 0;
   private binary: AgyBinary | null = null;
   private located: Promise<void> | null = null;
   private shown: ReadonlySet<string> = new Set();
@@ -169,7 +174,7 @@ export class GeminiAdapter implements ProviderAdapter {
     this.options = options;
     this.idleMs = options.idleMs ?? 10 * 60_000;
     this.offScreenIdleMs = Math.min(this.idleMs, options.offScreenIdleMs ?? OFF_SCREEN_IDLE_MS);
-    this.current = { ...this.current, models: this.cachedModels(), gemini: this.setup() };
+    this.current = { ...this.current, models: [], gemini: this.setup() };
   }
 
   private get env() { return this.options.env ?? process.env; }
@@ -225,6 +230,7 @@ export class GeminiAdapter implements ProviderAdapter {
   async locate() {
     this.located = (async () => {
       const binary = await resolveAgy(this.env);
+      if (binary?.path !== this.binary?.path || binary?.version !== this.binary?.version) this.clearModels();
       this.binary = binary;
       if (!binary) {
         this.publish({ installed: false, binary: null, binarySource: null, origin: null, version: null, loggedIn: null, loginMethod: null, account: null, error: null, gemini: { versionOk: null, versionRecommended: null } });
@@ -240,12 +246,14 @@ export class GeminiAdapter implements ProviderAdapter {
     return this.located;
   }
 
-  async refreshStatus(): Promise<ProviderStatus> {
+  async refreshStatus(forceCatalog = false): Promise<ProviderStatus> {
     // The person asked (로그인 상태 확인 / 다시 확인): a block agy reported is looked at again, once.
     this.suspended = null;
     await this.locate();
     if (this.mayProbe()) await this.probe().catch(() => undefined);
     else this.publish({ loggedIn: null, loginMethod: null, account: null });
+    if (forceCatalog && this.mayProbe() && !this.suspended && this.current.loggedIn !== false) await this.readModels();
+    if (this.current.loggedIn === false || !this.mayProbe()) this.clearModels();
     return this.current;
   }
 
@@ -320,6 +328,20 @@ export class GeminiAdapter implements ProviderAdapter {
     return true;
   }
 
+  async setupLaunch(action: "install" | "update" | "login") {
+    if (action === "login") this.clearModels();
+    if (action !== "update") return this.terminalLaunch(action);
+    await this.locate();
+    const binary = this.binary;
+    const environment = this.terminalLaunch("install")!.environment;
+    if (binary && await agySupports(binary, "update", this.env)) {
+      return { shell: binary.command, args: [...binary.args, "update"], environment, label: "Antigravity CLI 업데이트" };
+    }
+    // Google's installer keeps an existing installation. Install alongside an unsupported old copy.
+    const install = agyInstallCommand(process.platform, this.env, Boolean(binary));
+    return { shell: install.shell, args: install.args, environment, label: "Antigravity CLI 업데이트" };
+  }
+
   async login(): Promise<LoginStart> {
     return { url: null, message: "Gemini 로그인은 설정 › AI 엔진 › Gemini의 로그인 단추가 여는 터미널 탭에서 agy가 직접 합니다." };
   }
@@ -347,19 +369,55 @@ export class GeminiAdapter implements ProviderAdapter {
 
   // ── models ────────────────────────────────────────────────────────────────────────────────────
 
-  private cachedModels(): ModelOption[] {
-    const file = this.options.modelCacheFile;
-    if (!file) return [];
-    try { const parsed = JSON.parse(readFileSync(file, "utf8")) as { models?: ModelOption[] }; return Array.isArray(parsed.models) ? parsed.models : []; } catch { return []; }
+  private clearModels() {
+    this.catalogEpoch++;
+    if (this.current.models.length || this.current.catalog) this.publish({ models: [], catalog: null });
   }
 
+  private async readModels() {
+    const binary = this.binary!;
+    const epoch = this.catalogEpoch;
+    const now = Date.now();
+    try {
+      if (!await agySupports(binary, "models", this.env)) {
+        const current = [...this.runtimes.values()].find(r => r.catalogEpoch === epoch && modelsFromConfig(r.config, r.legacyModels).length);
+        if (current) { this.noteModels(current); return; }
+        throw new Error("이 CLI는 독립 모델 조회를 지원하지 않습니다. Gemini 대화를 열거나 CLI를 업데이트하세요.");
+      }
+      const result = await runAgy(binary.command, [...binary.args, "models"], { cwd: homedir(), env: agyEnv({ base: this.env, launch: binary, extra: { NO_COLOR: "1", NO_BROWSER: "true" } }), timeout: 20_000, windowsHide: true });
+      if (epoch !== this.catalogEpoch) return;
+      const models = agyModelList(result.stdout);
+      if (!models.length) throw new Error("CLI에서 선택 가능한 모델 ID를 확인하지 못했습니다. Gemini 대화를 열면 ACP 선택지를 확인할 수 있습니다.");
+      const live = [...this.runtimes.values()].find(r => r.catalogEpoch === epoch);
+      const options = live ? modelsFromConfig(live.config, live.legacyModels) : [];
+      this.publish({ models: models.map(m => options.find(o => o.id === m.id) ?? m), catalog: { source: "agy models", checkedAt: now } });
+    } catch (error) {
+      if (epoch !== this.catalogEpoch) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (/please sign in|authentication required/i.test(message)) {
+        this.clearModels();
+        this.publish({ loggedIn: false, account: null, loginMethod: null });
+        return;
+      }
+      const last = this.current.catalog;
+      this.publish({ models: last && now - last.checkedAt < MODEL_CACHE_TTL ? this.current.models : [], catalog: { source: last?.source ?? "agy models", checkedAt: last?.checkedAt ?? 0, error: message.slice(0, 420) } });
+    }
+  }
+
+  // ACP does not disclose an account ID. Keep the list in this login generation only.
   private noteModels(runtime: Runtime) {
-    const models = modelsFromConfig(runtime.config);
+    if (runtime.catalogEpoch !== this.catalogEpoch) return;
+    const models = modelsFromConfig(runtime.config, runtime.legacyModels);
     if (!models.length) return;
-    if (JSON.stringify(models) === JSON.stringify(this.current.models)) return;
-    this.publish({ models });
-    const file = this.options.modelCacheFile;
-    if (file) { try { mkdirSync(dirname(file), { recursive: true }); writeAtomic(file, JSON.stringify({ models, at: Date.now() })); } catch { /* the picker fills again next time */ } }
+    if (this.current.catalog?.source === "agy models") {
+      const reported = new Map(models.map(model => [model.id, model]));
+      this.publish({ models: this.current.models.map(model => {
+        const option = reported.get(model.id);
+        return option?.isDefault ? option : model;
+      }) });
+    } else {
+      this.publish({ models, catalog: { source: "Gemini ACP", checkedAt: Date.now() } });
+    }
   }
 
   // ── processes ─────────────────────────────────────────────────────────────────────────────────
@@ -388,6 +446,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!settings.googleOptIn) throw new Error("Gemini를 쓰려면 설정 › AI 엔진 › Gemini에서 안내를 읽고 동의해 주세요.");
     const guard = this.options.launch?.(session, work) ?? { instructions: null, readOnly: false, excludeTmp: false };
     const runtime: Runtime = {
+      catalogEpoch: this.catalogEpoch,
       sessionId: session.id, conn: undefined as unknown as AcpConnection, ready: Promise.resolve(), acpSessionId: session.nativeSessionId, cwd: work.cwd,
       access: effectiveAccess(session.access), readOnly: guard.readOnly, vault: false, planning: false, role: "", init: {}, config: [], modes: [],
       set: { mode: null, model: null, effort: null }, turn: null, approvals: new Map(), calls: new Map(), mapped: new Map(), text: null, thought: null, seq: 0,
@@ -459,6 +518,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
   private openedConfig(runtime: Runtime, opened: SessionOpened) {
     runtime.config = opened.configOptions ?? [];
+    runtime.legacyModels = opened.models;
     const modeOption = runtime.config.find((option) => option.category === "mode" && option.type === "select");
     runtime.modes = modeOption ? (modeOption.options ?? []).flatMap((entry) => ("options" in entry ? entry.options : [entry])).map((entry) => entry.value) : (opened.modes?.availableModes ?? []).map((mode) => mode.id);
     runtime.set.mode = typeof modeOption?.currentValue === "string" ? modeOption.currentValue : opened.modes?.currentModeId ?? null;
@@ -466,7 +526,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const thought = runtime.config.find((option) => option.category === "thought_level");
     runtime.set.model = typeof model?.currentValue === "string" ? model.currentValue : opened.models?.currentModelId ?? null;
     runtime.set.effort = typeof thought?.currentValue === "string" ? thought.currentValue : null;
-    if (!runtime.config.length && opened.models?.availableModels?.length) this.publish({ models: modelsFromConfig(null, opened.models) });
+
     this.noteModels(runtime);
     this.sink.updateSession(runtime.sessionId, { engineModel: runtime.set.model, engineEffort: runtime.set.effort });
   }
@@ -476,13 +536,17 @@ export class GeminiAdapter implements ProviderAdapter {
     const option = runtime.config.find((entry) => entry.category === category && entry.type === "select");
     if (option) {
       const values = (option.options ?? []).flatMap((entry) => ("options" in entry ? entry.options : [entry])).map((entry) => entry.value);
-      if (!values.includes(value)) return false;
+      if (!values.includes(value)) {
+        if (category !== "mode") throw new Error("Gemini가 현재 선택한 모델 또는 추론 강도를 제공하지 않습니다: " + value);
+        return false;
+      }
       const answer = await runtime.conn.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", { sessionId: runtime.acpSessionId, configId: option.id, value });
       if (answer?.configOptions) { runtime.config = answer.configOptions; this.noteModels(runtime); }
       return true;
     }
     if (category === "mode") { await runtime.conn.request("session/set_mode", { sessionId: runtime.acpSessionId, modeId: value }); return true; }
-    if (category === "model") { await runtime.conn.request("session/set_model", { sessionId: runtime.acpSessionId, modelId: value }).catch(() => undefined); return true; }
+    if (category === "model") { await runtime.conn.request("session/set_model", { sessionId: runtime.acpSessionId, modelId: value }); return true; }
+    if (category === "thought_level") throw new Error("이 Gemini 모델은 추론 강도 선택을 제공하지 않습니다.");
     return false;
   }
 

@@ -215,6 +215,22 @@ export class BrowserRegistry {
       this.finish(receipt, { id: receipt.job.id, pageId, error }, receipt.status === "dispatched" ? "outcome_unknown" : "rejected");
     }
   }
+  forgetSession(sessionId: string) {
+    let changed = false;
+    for (const page of this.pages.values()) {
+      if (page.agentSessionId !== sessionId && page.sessionId !== sessionId) continue;
+      if (page.agentSessionId === sessionId) delete page.agentSessionId;
+      if (page.sessionId === sessionId) page.sessionId = null;
+      if (page.control.owner === sessionId) {
+        this.settlePage(page.pageId, "CONTROL_REVOKED");
+        page.control = { owner: "human", generation: page.control.generation + 1 };
+        this.observed.delete(page.pageId);
+      }
+      page.updatedAt = Date.now();
+      changed = true;
+    }
+    if (changed) this.save();
+  }
   attach(pageId: string, session: Session) {
     const page = this.get(pageId);
     if (session.pageAgent?.pageId !== pageId || session.workId !== page.workId || session.workspaceId !== page.workspaceId) throw fail("browser_session_scope", "같은 웹 탭의 대화만 연결할 수 있습니다.");

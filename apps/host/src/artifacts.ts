@@ -97,7 +97,7 @@ function fileIdentity(path: string) {
 }
 
 /** Is the file at `path` the one the journal recorded (an older journal recorded nothing: yes). */
-function holdsJournalled(path: string, journal: RenameJournal) {
+function holdsJournalled(path: string, journal: Pick<RenameJournal, "size" | "sha256" | "fileId" | "mode">) {
   try {
     const entry = fileOps.lstat(path);
     if (!entry.isFile()) return false;
@@ -433,9 +433,17 @@ export class Documents {
    * recorded first, made with an exclusive link on one file system, then marked done. A failed move
    * leaves the document as it was. Its revisions stay; its open proposals are closed.
    */
-  remove(artifactId: string, kind: "trash" | "unlisted", sessionIds: string[] = []): Artifact {
+  remove(artifactId: string, kind: "trash" | "unlisted", sessionIds: string[] = [], recycle?: (path: string) => void): Artifact {
     const artifact = this.get(artifactId);
     let removed: NonNullable<Artifact["removed"]> = { at: Date.now(), kind, ...(sessionIds.length ? { sessionIds } : {}) };
+    if (recycle) {
+      removed = { ...removed, systemTrash: true, systemIdentity: fileIdentity(artifact.path) };
+      this.store.saveArtifact({ ...artifact, removed: { ...removed, pending: "moving" } });
+      try { recycle(artifact.path); } catch (error) {
+        if (exists(artifact.path)) this.store.saveArtifact(artifact);
+        throw error;
+      }
+    }
     if (kind === "trash") {
       const folder = join(this.trashRoot(), `${artifactId}-${randomUUID().slice(0, 8)}`);
       mkdirSync(folder, { mode: 0o700 });
@@ -467,6 +475,7 @@ export class Documents {
   restore(artifactId: string, projectExists: boolean): Artifact {
     const artifact = this.removedDocs.get(artifactId);
     if (!artifact?.removed) throw new HttpError(404, "artifact_not_removed", "보관함에 그 문서가 없습니다.");
+    if (artifact.removed.systemTrash && (!artifact.removed.systemIdentity || !holdsJournalled(artifact.path, { ...artifact.removed.systemIdentity, mode: "copy" }))) throw new HttpError(409, "system_restore", "먼저 운영체제 휴지통에서 파일을 원래 위치로 복원해 주세요.");
     if (artifact.removed.orphaned || !projectExists) throw new HttpError(409, "project_gone", "프로젝트를 지워 되돌릴 목록이 없습니다. \"다른 곳에 저장\"으로 파일을 꺼내 주세요.");
     if (this.list().some((other) => other.workId === artifact.workId && other.path === artifact.path)) {
       throw new HttpError(409, "restore_conflict", `「${artifact.name}」 문서가 이미 목록에 있습니다. 그 문서를 먼저 빼거나 이름을 바꾼 뒤 되돌리세요.`);
@@ -769,6 +778,13 @@ export class Documents {
   }
 
   /** Delete a trashed document for good: its file in the app's trash and its revisions. Never an unlisted one. */
+  forgetRegistration(artifactId: string) {
+    const artifact = this.removedDocs.get(artifactId);
+    if (artifact?.removed?.kind !== "unlisted") throw new HttpError(409, "still_listed", "목록에서 뺀 문서의 등록만 지울 수 있습니다.");
+    this.forget(artifact, this.revisionsFolder(artifact.id));
+    return { ok: true };
+  }
+
   purge(artifactId: string) {
     const artifact = this.removedDocs.get(artifactId);
     if (artifact?.removed?.kind !== "trash") throw new HttpError(409, "not_trashed", "앱 휴지통에 있는 문서만 영구 삭제할 수 있습니다. 목록에서 뺀 문서의 파일은 앱이 지우지 않습니다.");
@@ -812,7 +828,9 @@ export class Documents {
       const source = removed.source ?? artifact.path;
       const done = { ...removed };
       delete done.pending;
-      if (pending && trashPath) {
+      if (pending && removed.systemTrash) {
+        this.settle(artifact, removed.systemIdentity && holdsJournalled(source, { ...removed.systemIdentity, mode: "copy" }) ? null : done);
+      } else if (pending && trashPath) {
         const inTrash = exists(trashPath), atSource = exists(source);
         if (inTrash && !atSource) this.settle(artifact, done);
         else if (atSource && !inTrash) this.settle(artifact, null);

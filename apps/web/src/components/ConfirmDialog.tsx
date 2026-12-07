@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { restoreSurfaceFocus } from "./controls/menu-navigation.ts";
 import { PathDetail } from "./SettingsSheet.tsx";
 
 // One question before a step that cannot be taken back or that stops work: Esc or 취소 leaves
 // everything as it was; the action's failure stays in the dialog.
 
-export function ConfirmDialog({ title, lines, detail, confirmLabel, busyLabel, tone = "danger", onConfirm, onClose, alternative }: {
+export function ConfirmDialog({ title, lines, detail, children, confirmLabel, busyLabel, tone = "danger", onConfirm, onClose, alternative }: {
   title: string;
   /** "primary" for a step that keeps things (저장하고 계속); "danger" for one that removes. */
   tone?: "danger" | "primary";
   lines: string[];
   /** A path or a developer fact the person may want, folded behind 경로 보기 (j5). */
   detail?: string | null;
+  children?: ReactNode;
   confirmLabel: string;
   busyLabel?: string;
   onConfirm(): Promise<unknown>;
@@ -32,6 +33,7 @@ export function ConfirmDialog({ title, lines, detail, confirmLabel, busyLabel, t
       <h2>{title}</h2>
       {lines.map(line => <p key={line} style={{ overflowWrap: "anywhere" }}>{line}</p>)}
       <PathDetail value={detail} />
+      {children}
       {error ? <p role="alert">{error}</p> : null}
       <div className="nav-dialog-foot">
         <button type="button" className="button" disabled={Boolean(busy)} onClick={onClose} autoFocus>취소</button>

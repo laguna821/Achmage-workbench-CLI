@@ -36,6 +36,7 @@ import { WorkspaceLayoutTools, PaneStart, WorkLinkDialog } from "./components/Wo
 import { newRequestId, titleFrom, statusText } from "./format.ts";
 import { folderChoices, readOpenState, sessionHidden, workSessions, type Move, type Row, type SortMode } from "./tree.ts";
 import { AboutSection, AdvancedSection, DevicesSection, DocumentsSection, EditorAiRow, EnginesSection, GeneralSection } from "./components/Connections.tsx";
+import { FeatureDialog } from "./components/FeatureDialog.tsx";
 import type { GeminiActions } from "./components/GeminiSetup.tsx";
 import { engineChoices } from "./engines.ts";
 import { AppUpdateRows, updateMarked, useAppUpdate } from "./components/AppUpdate.tsx";
@@ -358,6 +359,11 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     PANE_LAYOUT_KEY = storagePrefix + "workbench.paneLayout.v1", OPEN_DOCS_KEY = storagePrefix + "workbench.openDocs", MRU_KEY = storagePrefix + "workbench.recentSessions";
   const cachedPrefs = () => readCachedPrefs(PREFS_CACHE_KEY);
   const [state, dispatch] = useReducer(reducer, initialState);
+  useEffect(() => {
+    if (!api) return;
+    api.onProviderStatus = status => dispatch({ type: "provider", status });
+    return () => { api.onProviderStatus = undefined; };
+  }, [api]);
   const [pushSettingsOpen, setPushSettingsOpen] = useState(false);
   const attentionInbox = useMemo(() => new AttentionInbox(api), [api]);
   const shownPanels = useMemo(() => new ShownPanels(), []);
@@ -575,6 +581,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [knowledgeMounted, setKnowledgeMounted] = useState(false);
   const openKnowledge = () => { setKnowledgeMounted(true); setKnowledgeOpen(true); };
+  const [setupTerminal, setSetupTerminal] = useState<{ id: string; label: string } | null>(null);
   const [onboardingAgain, setOnboardingAgain] = useState(false);
   /** The messenger the first run asked 설정 › 메신저 to open (ux/two-messengers adds the prop that takes it). */
   const [messengerKind, setMessengerKind] = useState<"telegram" | "slack" | null>(null);
@@ -745,6 +752,12 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
             attentionInbox.event(event);
             eventPump.push(event);
             tellCompletion.current(event);
+            if (event.type === "session.removed") updateLayout(current => {
+              let next = current;
+              for (const pane of current.panes) for (const tab of tabsOf(pane)) if (tab.view.kind === "work" && tab.sessionId === event.sessionId)
+                next = closeTab(next, pane.id, tab.id, { workId: event.workId, sessionId: null, view: { kind: "project", workId: event.workId } });
+              return next;
+            }, false, event.workId);
             if (event.type === "work.removed") updateLayout(current => {
               let next = current;
               for (const pane of current.panes) for (const tab of tabsOf(pane)) if (tab.workId === event.workId || (tab.view.kind === "project" && tab.view.workId === event.workId)) next = closeTab(next, pane.id, tab.id, { view: { kind: "new", folderId: null }, workId: null, sessionId: null });
@@ -990,7 +1003,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       const owner = projectOfTab(tab);
       const projectGone = (owner !== null && !latest.works[owner]) || (tab.view.kind === "project" && !latest.works[tab.view.workId]);
       if (projectGone) ofGoneProjects++;
-      return projectGone || (tab.view.kind === "document" && !latest.artifacts[tab.view.artifactId]);
+      return projectGone || (tab.view.kind === "work" && !!tab.sessionId && !latest.sessions[tab.sessionId]) || (tab.view.kind === "document" && !latest.artifacts[tab.view.artifactId]);
     };
     const reading = readLayout(upgradeStoredLayout(raw), isView, fallback, (tab) => !gone(tab));
     const restored = reading.layout;
@@ -1960,6 +1973,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   };
 
   // ── what sidebar rows and menus do ──────────────────────────────────────
+  const [sessionDelete, setSessionDelete] = useState<{ session: Session; messages: number; schedules: number } | null>(null);
+  const askDeleteSession = async (session: Session) => {
+    if (!api) return;
+    try {
+      const plan = await api.sessionRemoval(session.id);
+      if (plan.reason) { setToast({ text: plan.reason, ...(plan.busy ? { action: { label: "멈추기", run: () => actions.interrupt(session) } } : {}) }); return; }
+      setSessionDelete({ session, ...plan });
+    } catch (error) { fail(error); }
+  };
   const [deletingWork, setDeletingWork] = useState<Work | null>(null);
   /** A document AI being renamed (it has no sidebar row to rename in place). */
   const [renamingSession, setRenamingSession] = useState<Session | null>(null);
@@ -2269,6 +2291,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           archived
             ? { kind: "item", label: "되돌리기", icon: "restore", disabled: restoreRefusal(session, (id) => Boolean(state.artifacts[id])) !== null, disabledReason: restoreRefusal(session, (id) => Boolean(state.artifacts[id])) ?? undefined, onSelect: () => actions.restore({ kind: "session", id: session.id }) }
             : { kind: "item", label: "보관", icon: "archive", hint: "Delete", disabled: busy, disabledReason: "진행 중인 대화를 멈춘 뒤 보관할 수 있습니다.", onSelect: () => archive({ kind: "session", id: session.id }) },
+          ...(!session.creator && !session.documentAgent && !session.pageAgent && (!session.expert || session.teamMember) ? [{ kind: "item" as const, icon: "trash" as const, label: "이 대화 삭제…", danger: true, onSelect: () => void askDeleteSession(session) }] : []),
         ];
         return items.filter((entry): entry is MenuEntry => entry !== null);
       };
@@ -2360,6 +2383,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           ...(removal && !removal.actions.length
             ? [{ kind: "item" as const, label: "목록에서 빼기", icon: "x" as const, disabled: true, disabledReason: removal.reason ?? "지금은 뺄 수 없습니다.", onSelect: () => undefined }]
             : [{ kind: "item" as const, label: "목록에서 빼기", icon: "x" as const, hint: "파일은 그대로", onSelect: () => void removeDoc(artifact, "unlisted") }]),
+          ...(!api.isRemote && removal?.actions.includes("system-trash") ? [{ kind: "item" as const, label: "원본 파일을 시스템 휴지통으로…", icon: "trash" as const, danger: true, onSelect: () => setSystemTrashDoc(artifact) }] : []),
           ...(removal?.actions.includes("trash") ? [{ kind: "item" as const, label: "휴지통으로 옮기기", icon: "trash" as const, hint: "보관함에서 되돌림", danger: true, onSelect: () => void removeDoc(artifact, "trash") }] : []),
         ];
         return { x, y, title: artifact.name, items };
@@ -2406,8 +2430,9 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   /** The tabs (in every pane) showing a document, alone or beside its conversation. */
   const documentTabs = (artifactId: string) => layoutRef.current.panes.flatMap((pane) => tabsOf(pane)
     .filter((tab) => viewDocument(tab.view) === artifactId).map((tab) => ({ pane, tab })));
+  const [systemTrashDoc, setSystemTrashDoc] = useState<Artifact | null>(null);
   const [refusedTrash, setRefusedTrash] = useState<{ artifact: Artifact; reason: string } | null>(null);
-  async function removeDoc(artifact: Artifact, action: "trash" | "unlisted"): Promise<void> {
+  async function removeDoc(artifact: Artifact, action: "trash" | "unlisted" | "system-trash"): Promise<void> {
     if (!api) return;
     try {
       const result = await removeAfterSaving(editors.current.states(artifact.id),
@@ -2416,8 +2441,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         () => api.removeDocument(artifact.id, action));
       if (result === "cancelled") return;
       setToast({
-        text: result.removed?.kind === "trash" ? "문서를 앱 휴지통으로 옮겼습니다" : "목록에서 뺐습니다. 파일은 그대로입니다",
-        action: { label: "되돌리기", run: () => void restoreDocument(artifact.id).catch(fail) },
+        text: result.removed?.systemTrash ? "원본 파일을 시스템 휴지통으로 옮겼습니다." : result.removed?.kind === "trash" ? "문서를 앱 휴지통으로 옮겼습니다" : "목록에서 뺐습니다. 파일은 그대로입니다",
+        ...(result.removed?.systemTrash ? {} : { action: { label: "되돌리기", run: () => void restoreDocument(artifact.id).catch(fail) } }),
       });
     } catch (error) {
       if (action === "trash" && error instanceof ApiRequestError && error.code === "removal_changed") return setRefusedTrash({ artifact, reason: error.message });
@@ -3160,7 +3185,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       );
     }
     if (at.kind === "pkm") return <PkmCenter target={at.target} active={focused && tabActive} onNavigate={target => updateLayout(current => updateTabView(current, tabId, () => ({ kind: "pkm", target })))} />;
-    if (at.kind === "archive") return <ArchiveView state={state} onRestore={actions.restore} onOpenSession={openSession} onOpenWork={openWorkNow} onDeleteWork={setDeletingWork}
+    if (at.kind === "archive") return <ArchiveView state={state} onRestore={actions.restore} onOpenSession={openSession} onOpenWork={openWorkNow} onDeleteWork={setDeletingWork} onDeleteSession={s => void askDeleteSession(s)}
       onRestoreDoc={(artifact) => void restoreDocument(artifact.id).then(() => setToast(`${withParticle(`「${artifact.name}」`, "을/를")} 되돌렸습니다.`)).catch(fail)}
       onSaveDocElsewhere={(artifact) => void (async () => {
         if (!api) return;
@@ -3175,7 +3200,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         const saved = await api.saveDocumentCopy(artifact.id, path);
         setToast(`${withParticle(`「${artifact.name}」`, "을/를")} 저장했습니다: ${saved.path}`);
       })().catch(fail)}
-      onPurgeDoc={(artifact) => api ? api.purgeDocument(artifact.id) : Promise.resolve()}
+      onPurgeDoc={(artifact) => api ? artifact.removed?.kind === "unlisted" ? api.forgetDocument(artifact.id) : api.purgeDocument(artifact.id) : Promise.resolve()}
       onClose={() => setView({ kind: "work" })} />;
     if (start) {
       return (
@@ -3312,8 +3337,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const geminiActions: GeminiActions = {
     settings: (patch) => void api?.setGemini(patch).catch(fail),
     terminal: (action) => void api?.geminiTerminal(action, activeSession?.workId ?? work?.id ?? null).then((entry) => {
-      closeSettings();
-      navigateTo({ view: { kind: "terminal", terminalId: entry.id, workspaceId: entry.workspaceId, label: entry.label }, workId: entry.workId, sessionId: null });
+      setSetupTerminal({ id: entry.id, label: entry.label });
     }).catch(fail),
     refresh: () => void api?.refreshProviders("gemini").catch(fail),
     openUrl: (url) => void openExternal(url).catch(fail),
@@ -3356,7 +3380,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} higPaletteChoice={higPaletteChoice} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs((current) => finishPreference(next, current))} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
         foldingSidebar={{ enabled: folding, hover: foldHover, onEnabled: (next) => savePrefs({ foldingSidebar: next }), onHover: (next) => savePrefs({ foldingSidebarHover: next }) }}
         windowKeys={windowShell.shell ? { value: windowKeysPref, note: windowKeysNote(windowShell.shell), onChange: (next) => savePrefs({ windowKeys: next }) } : undefined} />;
-      case "engines": return <EnginesSection providers={state.providers} connected={state.connected} engineActions={engineActions}
+      case "engines": return <EnginesSection api={api} providers={state.providers} connected={state.connected} engineActions={engineActions}
         onRefresh={() => void api.refreshProviders().catch(fail)} browser={state.browser} browserActions={browserActions}
         onIntegrations={fromSettings(() => setIntegrationsOpen(true))} voice={<OnboardingModelCache api={api} />}
         onPersonalTools={api.isRemote ? undefined : (provider, on) => void api.setPersonalTools(provider, on).catch(fail)}
@@ -3715,11 +3739,17 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       {api && <OfficeDrive api={api} theme={appTheme} />}
       {ieumAppOpen ? <IeumAppDialog api={api} status={state.tools?.ieumApp} onClose={() => setIeumAppOpen(false)} /> : null}
       {knowledgeMounted && api ? <div hidden={!knowledgeOpen}><KnowledgeLibrary api={api} state={state} workId={view.kind === "project" ? view.workId : work?.id} theme={appTheme} visible={knowledgeOpen} onOpen={artifact => { navigateTo({ workId: artifact.workId, sessionId: null, view: { kind: "document", artifactId: artifact.id, proposalId: null } }); setKnowledgeOpen(false); }} onClose={() => { setKnowledgeOpen(false); setKnowledgeMounted(false); }} /></div> : null}
+      {setupTerminal ? <FeatureDialog title={setupTerminal.label} description="Google 공식 CLI · 종료하면 엔진 상태가 갱신됩니다." onClose={() => setSetupTerminal(null)}>
+        <div style={{ height: "min(55vh, 28rem)" }}><Suspense fallback={<LoadingView label="터미널을 여는 중…" shape="work" />}>
+          <TerminalView api={api} id={setupTerminal.id} focused onList={() => setSetupTerminal(null)} />
+        </Suspense></div>
+      </FeatureDialog> : null}
       {onboardingUp ? (
         <Onboarding
           api={api}
           hostLabel={state.hostLabel}
-          suspended={ieumAppOpen || dropboxOpen || connectionsOpen || importOpen || settingsAt !== null || newDocument !== null}
+          gemini={api.isRemote ? undefined : geminiActions}
+          suspended={!!setupTerminal || ieumAppOpen || dropboxOpen || connectionsOpen || importOpen || settingsAt !== null || newDocument !== null}
           // MERGE (ux/two-messengers): pass `kind` on to PhoneMessenger's one-kind prop in the "messenger" settings case.
           onOpenMessenger={api.isRemote ? undefined : (kind) => { setMessengerKind(kind); setSettingsAt("messenger"); }}
           themePref={themePref}
@@ -3752,6 +3782,10 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       {exporting && api ? <FromMenu><HangulExportDialog api={api} artifact={exporting.artifact} editor={exporting.editor} onOpen={(id) => docActions.openArtifact(id)} onDone={(made) => exporting.settle?.({ ok: true, path: made.path })} onClose={() => { if (exporting.settle) exporting.settle({ ok: false }); setExporting(null); }} /></FromMenu> : null}
       {renamingDoc && api ? <FromMenu><DocRenameDialog artifact={renamingDoc} rename={api.renameDocument} notify={setToast} onClose={() => setRenamingDoc(null)} /></FromMenu> : null}
       {renamingSession ? <FromMenu><RenameDialog title="문서 AI 이름 바꾸기" value={renamingSession.purpose} onSave={(purpose) => api ? api.updateSession(renamingSession.id, { purpose }).then(() => undefined) : Promise.resolve()} onClose={() => setRenamingSession(null)} /></FromMenu> : null}
+      {systemTrashDoc ? <FromMenu><ConfirmDialog title="원본 파일을 시스템 휴지통으로 옮길까요?" lines={[systemTrashDoc.path, "이 컴퓨터의 휴지통에서 파일을 복구할 수 있습니다."]} confirmLabel="휴지통으로 이동" busyLabel="이동 중…" onConfirm={() => removeDoc(systemTrashDoc, "system-trash")} onClose={() => setSystemTrashDoc(null)} /></FromMenu> : null}
+      {sessionDelete && api ? <FromMenu><ConfirmDialog title={"「" + sessionDelete.session.purpose + "」 대화를 삭제할까요?"}
+        lines={["Workbench 대화 기록 " + sessionDelete.messages + "개와 예약 " + sessionDelete.schedules + "개를 삭제합니다.", "프로젝트 파일과 엔진 자체 대화 기록은 보존됩니다."]} confirmLabel="대화 삭제" busyLabel="삭제 중…"
+        onConfirm={() => api.deleteSession(sessionDelete.session.id)} onClose={() => setSessionDelete(null)} /></FromMenu> : null}
       {deletingWork ? <ProjectDeleteDialog work={deletingWork} sessions={Object.values(state.sessions).filter(session => session.workId === deletingWork.id).length}
         trashedDocuments={Object.values(state.removedArtifacts).filter(artifact => artifact.workId === deletingWork.id && artifact.removed?.kind === "trash").length} onDelete={() => deleteProject(deletingWork)} onClose={() => setDeletingWork(null)} /> : null}
       {newDocument && api ? <NewDocumentDialog api={api} state={state} request={newDocument} onClose={() => setNewDocument(null)} onOpen={artifact => setViewOf(newDocument.paneId, { kind: "document", artifactId: artifact.id, proposalId: null }, artifact)} /> : null}

@@ -14,7 +14,7 @@ export type GeminiActions = {
   /** Save the acknowledgement or the switch; the gateway answers with the new status. */
   settings(patch: { googleOptIn?: boolean; unattended?: boolean }): void;
   /** 설치 / 로그인: a terminal tab running Google's installer or `agy acp --login`. */
-  terminal(action: "install" | "login"): void;
+  terminal(action: "install" | "update" | "login"): void;
   refresh(): void;
   openUrl(url: string): void;
 };
@@ -36,7 +36,7 @@ export const GEMINI_ONE_LOGIN = "구독 로그인만 씁니다. 개인 계정이
 /** Google blocked the account (agy said so; study § H). */
 export const GEMINI_SUSPENDED_LINE = "Google이 이 계정의 Antigravity 사용을 막았습니다.";
 /** agy works from 1.5.2; 1.5.16 or later is recommended (it updates itself: no Workbench updater). */
-export const GEMINI_RECOMMEND = "Antigravity CLI를 1.5.16 이상으로 올리면 연결이 더 안정적입니다. 터미널에서 agy를 한 번 실행하면 스스로 업데이트합니다.";
+export const GEMINI_RECOMMEND = "Antigravity CLI를 1.5.16 이상으로 올리면 연결이 더 안정적입니다. 업데이트를 눌러 호환되는 버전을 설치하세요.";
 
 export function geminiState(status: ProviderStatus | undefined): { text: string; tone: "" | "ok" | "warn" } {
   const gemini = status?.gemini;
@@ -65,23 +65,23 @@ export function GeminiCard({ status, actions }: { status: ProviderStatus | undef
   const find = <button type="button" className="button small" onClick={actions.refresh}>다시 확인</button>;
   const check = <button type="button" className="button small" onClick={actions.refresh}>로그인 상태 확인</button>;
   const signedIn = installed && !old && !optedOut && status?.loggedIn === true;
-  const control = !installed ? <>{find}<button type="button" className="button small primary" onClick={() => actions.terminal("install")}>Antigravity CLI 설치</button></>
-    : old ? find
+  const update = <button type="button" className="button small" onClick={() => actions.terminal("update")}>Antigravity CLI 업데이트</button>;
+  const control = !status ? null : !installed ? <>{find}<button type="button" className="button small primary" onClick={() => actions.terminal("install")}>Antigravity CLI 설치</button></>
+    : old ? <>{find}{update}</>
     : optedOut ? null
     : blocked ? check
-    : needsLogin ? <>{check}<button type="button" className="button small primary" onClick={() => actions.terminal("login")}>Google 계정으로 로그인</button></>
-    : status?.loggedIn === null ? check
+    : needsLogin || status.loggedIn === null ? <>{check}<button type="button" className="button small primary" onClick={() => actions.terminal("login")}>Google 계정으로 로그인</button></>
     : null;
   const hint = !status ? "이 컴퓨터에서 찾는 중입니다."
-    : !installed ? "이 컴퓨터에서 Antigravity CLI(agy)를 찾지 못했습니다. 설치 단추는 Google 공식 설치 프로그램을 터미널 탭에서 실행합니다. 끝나면 다시 확인을 누르세요."
+    : !installed ? "이 컴퓨터에서 Antigravity CLI(agy)를 찾지 못했습니다. 설치 단추는 Google 공식 설치 프로그램을 터미널 탭에서 실행합니다. 종료하면 설치 상태를 다시 확인합니다."
     : old ? status.error ?? `Antigravity CLI ${gemini?.minVersion ?? "1.5.2"} 이상이 필요합니다. 터미널에서 agy를 한 번 실행하면 스스로 업데이트합니다.`
     : optedOut ? "Gemini를 쓰려면 아래 안내를 읽고 동의해 주세요."
     : blocked ? `${GEMINI_SUSPENDED_LINE} Workbench는 다시 시도하지 않습니다. 이의 제기는 Google에 직접 합니다.`
-    : needsLogin ? "로그인 단추는 터미널 탭에서 agy acp --login을 실행합니다. 브라우저나 코드 입력은 agy가 직접 안내합니다. 끝나면 로그인 상태 확인을 누르세요."
+    : needsLogin ? "로그인 단추는 터미널 탭에서 agy acp --login을 실행합니다. 브라우저나 코드 입력은 agy가 직접 안내합니다. 종료하면 로그인 상태를 다시 확인합니다."
     : status.loggedIn ? "이 컴퓨터에서 찾았습니다. Google 계정으로 씁니다."
     : "이 컴퓨터에서 찾았습니다. 로그인 상태는 첫 Gemini 대화에서 확인합니다.";
   return <div className="setup-engine gemini-setup" data-provider="gemini">
-    <SettingsRow mark={<EngineMark provider="gemini" size={16} />} label="Gemini" state={state} hint={hint} control={control}
+    <SettingsRow mark={<EngineMark provider="gemini" size={16} />} label="Gemini" state={state} hint={hint} control={<>{control}{installed && !old ? update : null}</>}
       detail={<>
         <p className="settings-note gemini-what">{GEMINI_WHAT_IT_IS}</p>
         <p className="settings-note">{GEMINI_ONE_LOGIN}</p>

@@ -132,7 +132,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
     bots: options.store.bots,
     reviewCatalog: () => ({ hostId: manager.workspaces.hostId, engines: (["claude", "codex", "gemini"] as const).map(provider => {
       const status = manager.engineStatus(provider);
-      return { provider, installed: status?.installed ?? false, loggedIn: status?.loggedIn ?? null, models: status?.models ?? [] };
+      return { provider, installed: status?.installed ?? false, loggedIn: status?.loggedIn ?? null, modelDefault: manager.enginePrefs.modelDefault(provider), models: status?.models ?? [] };
     }) }),
     transaction: (run) => options.store.transaction(run),
     manager,
@@ -193,7 +193,7 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
   });
   // 0.5.8 53a: a member's turn is stopped when the person takes its step over or asks for it again (after the record moved).
   runs.hooks.interrupt ??= async (sessionId) => { const session = manager.view.sessions.get(sessionId); if (!session || session.status === "idle" || session.status === "error") return false; await manager.interrupt(sessionId); return true; };
-  provisions.hooks = { ...provisions.hooks, startRun: provisions.hooks.startRun ?? ((team, revision) => runs.startRun(team, revision)) };
+  provisions.hooks = { ...provisions.hooks, reassignMember: (team, memberId, replacement) => runs.reassignMember(team, memberId, replacement), startRun: provisions.hooks.startRun ?? ((team, revision) => runs.startRun(team, revision)) };
   manager.runsView = () => runs.recent();
   // 0.5.8 53b: members draft what goes outside; the person reads it on a card and sends it themselves (nothing is sent here).
   const outward = new OutwardService({

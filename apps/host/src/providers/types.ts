@@ -90,7 +90,7 @@ export interface ProviderAdapter {
   status(): ProviderStatus;
   /** Only the inventory of this live session. Incidental config, credentials and tool arguments stay in the provider. */
   memberMcp?(session: Session): import("@workbench/contracts").TeamMcpServer[] | null | Promise<import("@workbench/contracts").TeamMcpServer[] | null>;
-  refreshStatus(): Promise<ProviderStatus>;
+  refreshStatus(forceCatalog?: boolean): Promise<ProviderStatus>;
   login(): Promise<LoginStart>;
   /** The code the engine's login page shows, when the page cannot hand it back by itself (Claude Code). */
   loginCode?(code: string): Promise<void>;

@@ -195,6 +195,12 @@ async function handleTeams(provisions: ProvisionService, req: IncomingMessage, r
     if (typeof body.localAccess !== "boolean" || typeof body.revision !== "number" || !Number.isSafeInteger(body.revision)) throw new HttpError(400, "team_access", "팀 접근 방식과 확인한 판이 필요합니다.");
     return (sendJson(res, 200, await provisions.setLocalAccess(id, body.localAccess, body.revision)), true);
   }
+  if (parts.length === 2 && method === "DELETE") return (sendJson(res, 200, provisions.forgetTeam(id)), true);
+  if (parts.length === 3 && parts[2] === "remove-member" && method === "POST") {
+    const body = await readJson(req);
+    if (typeof body.memberId !== "string" || (body.replacementId !== null && typeof body.replacementId !== "string") || typeof body.revision !== "number") throw new HttpError(400, "member_input", "팀원과 확인한 판이 필요합니다.");
+    return (sendJson(res, 200, provisions.removeMember(id, body.memberId, body.replacementId, body.revision)), true);
+  }
   if (parts.length === 3 && parts[2] === "disband" && method === "POST") { await readJson(req); return (sendJson(res, 200, await provisions.disband(id)), true); }
   return false;
 }

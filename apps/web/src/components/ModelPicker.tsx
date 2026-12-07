@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { EFFORT_LABEL, type ModelOption } from "@workbench/contracts";
+import { EFFORT_LABEL, modelChoiceFor, type ModelDefault, type ProviderStatus, type ModelOption } from "@workbench/contracts";
 import { Icon } from "./Icon.tsx";
 import { MenuItem, Popover } from "./Popover.tsx";
 import "../styles/model-picker.css";
@@ -8,7 +8,7 @@ export type ModelChoice = { model: string | null; effort: string | null };
 
 const effortLabel = (effort: string) => EFFORT_LABEL[effort] ?? effort;
 
-export type Inherited = ModelChoice & { name: string };
+export type Inherited = ModelChoice & { name: string; personal?: boolean };
 
 /**
  * The model and effort the NEXT request uses: the session's own choice, else the role's, else the
@@ -16,7 +16,7 @@ export type Inherited = ModelChoice & { name: string };
  */
 export function nextModel(models: ModelOption[], value: ModelChoice, inherited?: Inherited) {
   const modelId = value.model ?? inherited?.model ?? null;
-  const fallback = models.find((model) => model.isDefault) ?? models[0];
+  const fallback = models.find((model) => model.isDefault);
   const known = modelId ? models.find((model) => model.id === modelId) : fallback;
   // A saved/custom model can disappear from a refreshed list. Its id is still sent to the engine:
   // never label that request as a different default model, or silently replace the selection.
@@ -24,7 +24,7 @@ export function nextModel(models: ModelOption[], value: ModelChoice, inherited?:
     id: modelId ?? "", label: modelId ?? "모델 선택", description: modelId ? "현재 모델 목록에 없는 선택입니다. ID는 그대로 다음 요청에 전달됩니다." : "모델 목록을 확인하거나 모델 ID를 직접 입력할 수 있습니다.",
     efforts: [], defaultEffort: null, isDefault: false,
   };
-  const effort = value.effort ?? inherited?.effort ?? selected.defaultEffort;
+  const effort = modelChoiceFor(value, inherited).effort ?? selected.defaultEffort;
   return { selected, modelId, known, fallback, effort, fromRole: Boolean(inherited && !value.model), effortLabel: effort ? effortLabel(effort) : null };
 }
 
@@ -37,8 +37,7 @@ export const plainModelLabel = (label: string) => label.replace(/(\S)\s*[(（]\s
  * which level its default is. Null: this model has no levels.
  */
 export function barLabels(models: ModelOption[], value: ModelChoice, inherited?: Inherited): { model: string; effort: string | null } {
-  const { selected } = nextModel(models, value, inherited);
-  const chosen = value.effort ?? inherited?.effort ?? null;
+  const { selected, effort: chosen } = nextModel(models, value, inherited);
   return { model: plainModelLabel(selected.label), effort: chosen ? effortLabel(chosen) : selected.efforts.length ? "기본" : null };
 }
 
@@ -46,17 +45,25 @@ export function barLabels(models: ModelOption[], value: ModelChoice, inherited?:
  * Model and reasoning-effort pickers. Lists come from the engine itself (Codex `model/list`,
  * Claude Code initialize). `null` means "engine default"; changes apply from the next message.
  */
+export function modelInheritance(role?: Inherited | null, personal?: ModelDefault | null): Inherited | undefined {
+  if (!role?.model && !role?.effort) return personal ? { ...personal, name: "내 기본", personal: true } : undefined;
+  return { ...role, ...modelChoiceFor({}, role, personal) };
+}
+
 export function ModelPicker({
   models,
   value,
   onChange,
   onRefresh,
   inherited,
+  status, onSaveDefault,
 }: {
   models: ModelOption[];
   value: ModelChoice;
   onChange: (next: ModelChoice) => void;
-  onRefresh?: () => Promise<unknown>;
+  onRefresh?: (live?: boolean) => Promise<unknown>;
+  status?: ProviderStatus;
+  onSaveDefault?: (choice: ModelDefault | null) => Promise<unknown>;
   /** A role supplies defaults; choosing a model/effort here makes it an explicit session value. */
   inherited?: Inherited;
 }) {
@@ -65,14 +72,15 @@ export function ModelPicker({
   const composing = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const refresh = async () => {
+  const refresh = async (live = false) => {
     if (!onRefresh || refreshing) return;
     setRefreshing(true); setError("");
-    try { await onRefresh(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { await onRefresh(live); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setRefreshing(false); }
   };
   const close = useCallback(() => setOpen(null), []);
   const { selected, modelId, known, fallback } = nextModel(models, value, inherited);
+  const source = inherited?.personal ? "내 기본" : "역할";
   const labels = barLabels(models, value, inherited);
   const description = [selected.description, selected.resolvedModel ? `실제 모델: ${selected.resolvedModel}` : null, inherited && !value.model ? `${inherited.name} 역할 기본값` : null].filter(Boolean).join(" · ");
   const modelOpen = open === "model" || open === "custom";
@@ -80,8 +88,8 @@ export function ModelPicker({
   return (
     <>
       <div className="anchor">
-        <button type="button" className="plain-select" onClick={() => { setOpen(modelOpen ? null : "model"); if (!modelOpen) void refresh(); }} aria-label={`${labels.model}${inherited && !value.model ? " · 역할" : ""}`} aria-haspopup={open === "custom" ? "dialog" : "menu"} aria-expanded={modelOpen} title={description || undefined}>
-          <span className="plain-select-label">{labels.model}</span>{inherited && !value.model ? <span className="model-inherited"> · 역할</span> : null}
+        <button type="button" className="plain-select" onClick={() => { setOpen(modelOpen ? null : "model"); if (!modelOpen) void refresh(); }} aria-label={`${labels.model}${inherited && !value.model ? " · " + source : ""}`} aria-haspopup={open === "custom" ? "dialog" : "menu"} aria-expanded={modelOpen} title={description || undefined}>
+          <span className="plain-select-label">{labels.model}</span>{inherited && !value.model ? <span className="model-inherited"> · {source}</span> : null}
           <Icon name={modelOpen ? "chevronUp" : "chevronDown"} size={13} />
         </button>
         <Popover open={modelOpen} onClose={close} placement="above" align="right" fitWithinClippingAncestors className="model-menu" role={open === "custom" ? "dialog" : "menu"} label={open === "custom" ? "모델 ID 직접 입력" : "모델 선택"}>
@@ -95,12 +103,17 @@ export function ModelPicker({
             <div><button type="button" className="button small" onClick={() => setOpen("model")}>목록으로</button><button type="submit" className="button small primary" disabled={!customId.trim()}>이 ID 사용</button></div>
           </form> : <>
           <div className="menu-label">모델 · 다음 메시지부터 적용</div>
-          {onRefresh ? <MenuItem disabled={refreshing} disabledReason="최신 모델 목록을 확인하고 있습니다." onSelect={() => void refresh()}>{refreshing ? "최신 모델 확인 중…" : "모델 목록 새로고침"}</MenuItem> : null}
+          {onRefresh ? <MenuItem disabled={refreshing} disabledReason="최신 모델 목록을 확인하고 있습니다." onSelect={() => void refresh(true)}>{refreshing ? "최신 모델 확인 중…" : "모델 목록 새로고침"}</MenuItem> : null}
           {error ? <div className="menu-label" role="alert">{error}</div> : null}
+          {status ? <div className="menu-label" title={status.binary ?? undefined}>{[
+            status.installed ? status.version : "엔진 설치 필요", status.loggedIn === false ? "로그인 필요" : null,
+            status.catalog?.source, status.catalog?.checkedAt ? new Date(status.catalog.checkedAt).toLocaleString() : null, models.length + "개",
+          ].filter(Boolean).join(" · ")}{status.binary ? <details><summary>실행 파일</summary>{status.binary}</details> : null}</div> : null}
+          {status?.catalog?.error || status?.error ? <div className="menu-label" role="status">{status.catalog?.error || status.error}</div> : null}
           {!known && modelId ? <div className="menu-label">현재 선택: {modelId} · 목록에서 확인되지 않음</div> : null}
           {!models.length && !refreshing ? <div className="menu-label">발견된 모델이 없습니다. 모델 ID를 직접 입력할 수 있습니다.</div> : null}
           <MenuItem active={!value.model} hint={inherited?.model ?? (fallback ? plainModelLabel(fallback.label) : undefined)} onSelect={() => { onChange({ model: null, effort: null }); close(); }}>
-            {inherited ? "역할 기본값" : "엔진 기본값"}
+            {inherited?.personal ? "내 기본 조합" : inherited ? "역할 기본값" : "엔진 기본값"}
           </MenuItem>
           {models.map((model) => (
             <MenuItem
@@ -117,6 +130,11 @@ export function ModelPicker({
               {plainModelLabel(model.label)}
             </MenuItem>
           ))}
+          {onSaveDefault ? <>
+            <div className="menu-divider" />
+            <MenuItem disabled={!selected.id} onSelect={() => { if (selected.id) void onSaveDefault({ model: selected.id, effort: nextModel(models, value, inherited).effort }).then(close).catch(reason => setError(String(reason))); }}>이 조합을 내 기본으로</MenuItem>
+            {status?.modelDefault ? <MenuItem onSelect={() => void onSaveDefault(null).then(close).catch(reason => setError(String(reason)))}>내 기본 지우고 엔진 권장값 따르기</MenuItem> : null}
+          </> : null}
           <div className="menu-divider" />
           <MenuItem onSelect={() => { setCustomId(modelId ?? ""); composing.current = false; setOpen("custom"); }}>모델 ID 직접 입력…</MenuItem>
           </>}
@@ -132,7 +150,7 @@ export function ModelPicker({
           <Popover open={open === "effort"} onClose={close} placement="above" align="right" fitWithinClippingAncestors>
             <div className="menu-label">추론 강도</div>
             <MenuItem active={!value.effort} hint={inherited?.effort ? effortLabel(inherited.effort) : undefined} onSelect={() => { onChange({ model: value.model, effort: null }); close(); }}>
-              {inherited?.effort ? "역할 기본 강도" : "기본 강도"}
+              {inherited?.effort ? source + " 기본 강도" : "기본 강도"}
             </MenuItem>
             {selected.efforts.map((effort) => (
               <MenuItem

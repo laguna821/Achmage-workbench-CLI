@@ -807,6 +807,7 @@ async function handle(message) {
       return reply({ thread: { ...threadResponse(params.threadId, thread).thread, model: "fake-model", reasoningEffort: "medium" } });
     }
     case "turn/start": {
+      if (process.env.FAKE_MODEL_REQUEST_LOG) appendFileSync(process.env.FAKE_MODEL_REQUEST_LOG, JSON.stringify({ model: params.model, effort: params.effort }) + "\n");
       const thread = threads.get(params.threadId);
       if (!thread) return fail("no such thread");
       if (params.approvalPolicy) thread.approvalPolicy = params.approvalPolicy;

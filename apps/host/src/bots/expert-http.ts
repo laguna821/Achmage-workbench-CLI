@@ -77,6 +77,7 @@ export async function handleExperts(experts: ExpertService, req: IncomingMessage
   const [id, part, a, b, c] = parts as [string, string | undefined, string | undefined, string | undefined, string | undefined];
   if (part === "missions" && options.missions) return handleMissions(options.missions, id, parts.slice(2), req, res, url, { rigTick: options.missionsRig === true });
   if (part === undefined) {
+    if (method === "DELETE") return (sendJson(res, 200, experts.deleteRetired(id, (await readJson(req, 1_000)).expectedRevision)), true);
     if (method === "GET") return (sendJson(res, 200, experts.view(id)), true);
     if (method === "PATCH") { const body = await readJson(req, 8_000); return (sendJson(res, 200, experts.update(id, patchOf(body), body.expectedRevision)), true); }
     return false;

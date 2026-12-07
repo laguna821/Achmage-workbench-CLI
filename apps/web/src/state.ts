@@ -83,6 +83,7 @@ export const initialState: State = {
 };
 
 export type Action =
+  | { type: "provider"; status: ProviderStatus }
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "event"; event: SequencedEvent }
   /** Live events of one frame (live-events.ts), applied in their order: the same state as one "event" each. */
@@ -102,6 +103,11 @@ const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.ma
 
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
+    case "provider": {
+      const before = state.providers[action.status.provider];
+      if ((before?.statusRevision ?? 0) > (action.status.statusRevision ?? 0)) return state;
+      return { ...state, providers: { ...state.providers, [action.status.provider]: action.status } };
+    }
     case "snapshot": {
       const { snapshot } = action;
       return {
@@ -165,6 +171,14 @@ export function reducer(state: State, action: Action): State {
         }
         case "work.upserted":
           return { ...next, works: { ...state.works, [event.work.id]: event.work } };
+        case "session.removed": {
+          const id = event.sessionId;
+          const { [id]: _closed, ...sessions } = state.sessions;
+          const { [id]: _items, ...transcripts } = state.transcripts;
+          return { ...next, sessions, transcripts, schedules: state.schedules.filter(s => s.sessionId !== id),
+            handoffs: Object.fromEntries(Object.entries(state.handoffs).filter(([, h]) => h.sourceSessionId !== id && h.targetSessionId !== id)),
+            links: Object.fromEntries(Object.entries(state.links).filter(([, l]) => !l.participants.includes(id))) };
+        }
         case "work.removed": {
           const ids = new Set(Object.values(state.sessions).filter(session => session.workId === event.workId).map(session => session.id));
           const artifacts = new Set(Object.values(state.artifacts).filter(artifact => artifact.workId === event.workId).map(artifact => artifact.id));
@@ -229,7 +243,7 @@ export function reducer(state: State, action: Action): State {
           // An expert, its role note, memory or a mission changed (0.5.7 C4): one counter the expert screens read again on.
           return { ...next, pkm: { ...state.pkm, experts: (state.pkm.experts ?? 0) + 1 } };
         case "provider.status":
-          return { ...next, providers: { ...state.providers, [event.status.provider]: event.status } };
+          return reducer(next, { type: "provider", status: event.status });
         case "item.upserted":
         case "item.delta": {
           const transcript = state.transcripts[event.sessionId];

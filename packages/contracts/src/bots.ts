@@ -312,7 +312,7 @@ export type TeamReviewRole = MemberStartSettings & {
 export type TeamStartReview = { localAccess: boolean; instructions: string; roles: TeamReviewRole[]; assignments: string[] };
 export type TeamReviewOptions = {
   hostId: string;
-  engines: { provider: Provider; installed: boolean; loggedIn: boolean | null; models: import("./index.ts").ModelOption[] }[];
+  engines: { provider: Provider; installed: boolean; loggedIn: boolean | null; modelDefault?: import("./index.ts").ModelDefault | null; models: import("./index.ts").ModelOption[] }[];
   defaults: Record<string, { provider: Provider; model: string | null; effort: string | null }>;
 };
 export type ProposalRole = {
@@ -636,6 +636,7 @@ export type ProvisionOperation = {
 
 export type TeamMember = {
   id: string;
+  reassignedTo?: string;
   /** The role's name in the plan. */
   name: string;
   startSettings?: MemberStartSettings;
@@ -649,7 +650,7 @@ export type TeamMember = {
   sessionId: string | null;
   state: "active" | "released";
   /** 0.5.8 55a: an approved amended plan no longer has this role — its conversation is kept, marked 「이 일감에서 빠짐」. */
-  left?: { at: number; proposalId: string; line: string } | null;
+  left?: { at: number; proposalId: string | null; line: string } | null;
 };
 
 export function memberAccess(member: TeamMember): "inherit" | "plan" {

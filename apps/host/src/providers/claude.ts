@@ -263,26 +263,26 @@ export class ClaudeAdapter implements ProviderAdapter {
    * The model list comes from Claude Code itself (initialize response). It is cached so the picker
    * works before the first message, and refreshed in the background at most once a day.
    */
-  private async loadModels(): Promise<void> {
+  private async loadModels(force = false): Promise<void> {
     if (!this.binary || !this.current.loggedIn) {
       this.modelScope = null;
       this.modelsLoadedAt = 0;
-      this.publish({ models: [] });
+      this.publish({ models: [], catalog: null });
       return;
     }
     const key = this.currentModelScope();
     if (this.modelsLoading) {
       await this.modelsLoading;
-      if (key !== this.modelScope) return this.loadModels();
+      if (key !== this.modelScope || force) return this.loadModels(force);
       return;
     }
     if (key !== this.modelScope) {
       this.modelScope = key;
       this.modelsLoadedAt = 0;
-      this.publish({ models: [] });
+      this.publish({ models: [], catalog: null });
     }
-    if (Date.now() - this.modelsLoadedAt < MODEL_CACHE_TTL) return;
-    this.modelsLoading = this.fetchModels(key);
+    if (!force && Date.now() - this.modelsLoadedAt < MODEL_CACHE_TTL) return;
+    this.modelsLoading = this.fetchModels(key, force);
     try { await this.modelsLoading; } finally { this.modelsLoading = null; }
   }
 
@@ -290,13 +290,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return modelCacheKey([this.binary?.path, this.binary?.args, this.binary?.version, process.env.CLAUDE_CONFIG_DIR ?? null, this.current.loggedIn, this.current.loginMethod, this.current.account, this.current.plan]);
   }
 
-  private async fetchModels(key: string) {
-    if (this.modelCache) {
+  private async fetchModels(key: string, force: boolean) {
+    if (!force && this.modelCache) {
       try {
-        const models = readModelCache(JSON.parse(readFileSync(this.modelCache, "utf8")), key);
+        const cache = JSON.parse(readFileSync(this.modelCache, "utf8"));
+        const models = readModelCache(cache, key);
         if (models) {
-          this.publish({ models });
-          this.modelsLoadedAt = Date.now();
+          this.modelsLoadedAt = cache.at;
+          this.publish({ models, catalog: { source: "Claude Code", checkedAt: cache.at } });
           return;
         }
       } catch {
@@ -308,13 +309,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     try {
       const init = await probe.initializationResult();
       const models = modelsFromInfo(init.models);
-      if (models.length && key === this.currentModelScope()) {
-        this.publish({ models });
+      if (!models.length) throw new Error("Claude Code가 모델 목록을 반환하지 않았습니다.");
+      if (key === this.currentModelScope()) {
         this.modelsLoadedAt = Date.now();
+        this.publish({ models, catalog: { source: "Claude Code", checkedAt: this.modelsLoadedAt } });
         if (this.modelCache) writeFileSync(this.modelCache, JSON.stringify({ key, at: this.modelsLoadedAt, models }));
       }
-    } catch {
-      // Keep whatever list we had; the picker falls back to the engine default.
+    } catch (error) {
+      if (key === this.currentModelScope()) this.publish({ catalog: { source: "Claude Code", checkedAt: this.modelsLoadedAt, error: error instanceof Error ? error.message : String(error) } });
     } finally {
       input.close();
       probe.close();
@@ -411,8 +413,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     return binary ? { command: binary.command, args: binary.args, env: launchEnv(binary) } : null;
   }
 
-  async refreshStatus(): Promise<ProviderStatus> {
-    if (!this.binary) await this.resolve();
+  async refreshStatus(forceCatalog = false): Promise<ProviderStatus> {
+    if (forceCatalog || !this.binary) await this.resolve();
     if (!this.binary) {
       return this.current;
     }
@@ -437,7 +439,8 @@ export class ClaudeAdapter implements ProviderAdapter {
       this.publish({ loggedIn: true, loginMethod: login.method, account: login.account, plan: login.plan, error: null });
       void this.readPlanUsage();
     }
-    void this.loadModels();
+    if (forceCatalog) await this.loadModels(true);
+    else void this.loadModels().catch(() => undefined);
     return this.current;
   }
 

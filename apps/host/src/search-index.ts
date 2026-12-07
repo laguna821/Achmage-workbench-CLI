@@ -194,6 +194,11 @@ export class SearchIndex {
     return rows.length;
   }
 
+  removeSession(sessionId: string) {
+    const rows = this.prepare("SELECT id FROM search_entries WHERE session_id = ? AND (scope = 'session' OR key LIKE 'item:%' OR key LIKE 'attach:%')").all(sessionId) as { id: number }[];
+    for (const row of rows) this.drop(Number(row.id));
+  }
+
   removeWork(workId: string) {
     const rows = this.prepare("SELECT id FROM search_entries WHERE work_id = ?").all(workId) as { id: number }[];
     this.transaction(() => rows.forEach(row => this.drop(Number(row.id))));

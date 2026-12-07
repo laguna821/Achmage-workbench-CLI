@@ -80,19 +80,32 @@ export function TeamStartSheet({ api, proposalId, hash, onClose, onStarted }: {
       <p className="team-start-note">{draft.localAccess ? "팀원이 내 PC에서 수행하는 작업에 적용합니다. 보호 경로·외부 발송·실행 한도는 계속 검사합니다." : "작전지도에 승인된 파일·명령·도구 범위로 진행합니다."}</p>
       {draft.roles.map((role, i) => {
         const engine = loaded.options.engines.find(e => e.provider === role.provider);
-        const models = engine?.models ?? [], model = models.find(m => m.id === role.model);
+        const models = engine?.models ?? [];
+        const inherited = role.source ? loaded.options.defaults[role.source] : null;
+        const defaultId = (inherited?.provider === role.provider ? inherited.model : null) ?? engine?.modelDefault?.model;
+        const recommended = models.find(m => m.isDefault);
+        const model = models.find(m => m.id === (role.model ?? defaultId ?? recommended?.id));
+        const level = role.effort ?? (role.model || inherited?.model !== model?.id ? null : inherited?.effort) ?? (engine?.modelDefault?.model === model?.id ? engine?.modelDefault?.effort : null) ?? model?.defaultEffort;
         const basis = plan.roles.find(r => r.name === role.source);
         const field = (name: string) => `${role.name || "새 팀원"} ${name}`;
         return <details key={role.key} className="team-start-member" open={role.source === null ? true : undefined}>
           <summary><span><strong>{role.name || "새 팀원"}</strong><span>{role.duty} → {role.leaves}</span></span>
-            <span className="team-start-meta">{PROVIDER_LABEL[role.provider]} · {role.model || "기본 모델"} · {role.effort ? EFFORT_LABEL[role.effort] ?? role.effort : "기본 강도"}<small>{role.access === "plan" ? "작전지도 범위" : "팀 권한 상속"}</small></span></summary>
+            <span className="team-start-meta">{PROVIDER_LABEL[role.provider]} · {model?.label ?? role.model ?? defaultId ?? "엔진 권장 모델"} · {level ? EFFORT_LABEL[level] ?? level : "엔진 권장 강도"}<small>{role.access === "plan" ? "작전지도 범위" : "팀 권한 상속"}</small></span></summary>
           <div className="team-start-fields">
             <label>역할 이름<input maxLength={40} value={role.name} onChange={e => roleChange(role.key, { name: e.target.value })} /></label>
             <label>맡은 목표<textarea maxLength={400} value={role.duty} onChange={e => roleChange(role.key, { duty: e.target.value })} /></label>
             <label>남길 결과<textarea maxLength={400} value={role.leaves} onChange={e => roleChange(role.key, { leaves: e.target.value })} /></label>
             <label>AI 엔진<select aria-label={field("AI 엔진")} value={role.provider} onChange={e => roleChange(role.key, { provider: e.target.value as Provider, model: null, effort: null })}>{providers.map(p => <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>)}</select></label>
+            <button type="button" className="text-button" onClick={async () => {
+              try {
+                const [status] = await api.refreshProviders(role.provider, true);
+                const options = await teamApi(api).reviewOptions(proposalId, plan.hash);
+                setLoaded(current => current ? { ...current, options } : current);
+                setMessage(status?.catalog?.error || status?.error || (status?.models.length ?? 0) + "개 모델을 확인했습니다.");
+              } catch (error) { setMessage(errorLine(error)); }
+            }}>모델 목록 새로고침</button>
             <label>하위 모델<select aria-label={field("하위 모델")} value={role.model ?? ""} onChange={e => roleChange(role.key, { model: e.target.value || null, effort: null })}><option value="">엔진·프로필 기본값</option>{role.model && !model && <option value={role.model}>{role.model} (목록에서 확인 필요)</option>}{models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
-            <label>추론 강도<select aria-label={field("추론 강도")} value={role.effort ?? ""} disabled={!model?.efforts.length} onChange={e => roleChange(role.key, { effort: e.target.value || null })}><option value="">엔진·프로필 기본값</option>{model?.efforts.map(v => <option key={v} value={v}>{EFFORT_LABEL[v] ?? v}</option>)}</select></label>
+            <label>추론 강도<select aria-label={field("추론 강도")} value={role.effort ?? ""} disabled={!model?.efforts.length} onChange={e => roleChange(role.key, { model: role.model ?? model?.id ?? null, effort: e.target.value || null })}><option value="">엔진·프로필 기본값</option>{model?.efforts.map(v => <option key={v} value={v}>{EFFORT_LABEL[v] ?? v}</option>)}</select></label>
             <label>팀원 권한<select aria-label={field("권한")} value={role.access} onChange={e => roleChange(role.key, { access: e.target.value as TeamReviewRole["access"], writePaths: null, projectReadsOnly: false, excludedMcp: [] })}><option value="inherit">팀 기본 권한 상속</option><option value="plan">작전지도 범위 사용</option></select></label>
             <label className="team-start-toggle"><input type="checkbox" checked={role.browser} onChange={e => roleChange(role.key, { browser: e.target.checked })} />프로젝트 웹 탭 도구 사용</label>
             {role.access === "plan" && <div><label className="team-start-toggle"><input type="checkbox" checked={role.writePaths !== null} onChange={e => roleChange(role.key, { writePaths: e.target.checked ? [] : null })} />파일 편집 자동 허용 경로 좁히기</label>

@@ -1,3 +1,5 @@
+import { systemTrash } from "./system-trash.ts";
+import { EnginePrefs } from "./engine-prefs.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { copyOfficeStyleSelection } from "./office-styles.ts";
@@ -66,7 +68,7 @@ import { Documents, fileOps, isWorkbenchPath, renameLinks } from "./artifacts.ts
 import { Workspaces } from "./workspaces.ts";
 import { physicalPath, withinDirectory } from "./directory-operations.ts";
 import { WorktreeWorkspaces } from "./worktree-workspaces.ts";
-import { Terminals } from "./terminals.ts";
+import { SETUP_WORKSPACE, Terminals } from "./terminals.ts";
 import { WorkspaceServices } from "./workspace-services.ts";
 import { BrowserRegistry } from "./browser-registry.ts";
 import { Notifications } from "./notifications.ts";
@@ -159,6 +161,7 @@ function exportedFrom(path: string, sessionId: string) {
 }
 
 export type ManagerOptions = {
+  systemTrash?: (path: string) => void;
   hostId: string;
   hostLabel: string;
   /** Parent directory for works started without a folder. */
@@ -422,6 +425,9 @@ export class SessionManager {
   readonly workspaces: Workspaces;
   readonly worktreeWorkspaces: WorktreeWorkspaces;
   readonly terminals: Terminals;
+  readonly enginePrefs: EnginePrefs;
+  private readonly engineRevisions = new Map<Provider, number>();
+  private readonly catalogJobs = new Map<Provider, { force: boolean; promise: Promise<ProviderStatus> }>();
   readonly services: WorkspaceServices;
   readonly sharedBrowser: BrowserRegistry;
   readonly notifications: Notifications;
@@ -548,6 +554,7 @@ export class SessionManager {
   private readonly options: ManagerOptions;
 
   constructor(store: Store, bus: EventBus, options: ManagerOptions) {
+    this.enginePrefs = new EnginePrefs(options.dataDir ?? dirname(options.managedWorksDir));
     this.store = store;
     this.bus = bus;
     this.bus.outgoing = (event) => this.shownEvent(event);
@@ -661,8 +668,8 @@ export class SessionManager {
         const adapter = this.adapters.get(engine);
         if (!adapter) return;
         // A finished install: the engine is looked for again, then its login is read.
-        if (state?.state === "done") void adapter.locate?.().then(() => this.bus.publish({ type: "provider.status", status: this.engineSetup.decorate(adapter.status()) }));
-        this.bus.publish({ type: "provider.status", status: this.engineSetup.decorate(adapter.status()) });
+        if (state?.state === "done") void adapter.locate?.().then(() => this.bus.publish({ type: "provider.status", status: this.decorateProvider(adapter.status()) }));
+        this.bus.publish({ type: "provider.status", status: this.decorateProvider(adapter.status()) });
       },
     });
     this.attachments = new Attachments(options.dataDir ?? dirname(options.managedWorksDir));
@@ -771,7 +778,7 @@ export class SessionManager {
         const closed = schedule.origin ? (this.channelGate ? this.channelGate(schedule.origin, schedule) : "휴대폰 채널이 없어 휴대폰에서 만든 예약을 보내지 않았습니다.") : null;
         if (closed) throw new HttpError(409, "channel_closed", closed);
         if (schedule.policy?.mode === "new_run") target = this.createSession(target.workId, { provider: target.provider, workspaceId: target.workspaceId,
-          purpose: `${target.purpose} · 예약`, model: target.model, effort: target.effort, access: target.access, profileId: target.profileId }, false);
+          purpose: `${target.purpose} · 예약`, model: target.model, effort: target.effort, access: target.access, profileId: target.profileId }, false, target.modelDefault ?? null);
         // Waits for a running turn ("끝나면 보내기"); the screen stays where the user is.
         return this.tasks.submit({ commandId: requestId, hostId: target.hostId, workspaceId: target.workspaceId!, sessionId: target.id, text: schedule.text, mode: "queue" }, "schedule", schedule.origin, { kind: "schedule", scheduleId: schedule.id });
       },
@@ -864,11 +871,13 @@ export class SessionManager {
   /** Adapters report through this sink; every change is persisted and published. */
   readonly sink: AdapterSink = {
     nativeTasks: (sessionId, tasks, source) => {
+      if (!this.sessions.has(sessionId)) return;
       this.tasks.observeNative(sessionId, tasks);
       const session = this.sessions.get(sessionId);
       if (source === "live" && session) for (const task of tasks) this.notifications.nativeTask(session, task);
     },
     upsertItem: (sessionId, incoming) => {
+      if (!this.sessions.has(sessionId)) return;
       // Kept whole (values replaced); only the live copy below may hold back a tail.
       let item = this.scrubber ? this.scrubber.value(incoming) : incoming;
       if (item.kind === "turnEnd") {
@@ -902,12 +911,14 @@ export class SessionManager {
       if (item.kind === "turnEnd") this.afterTurn(sessionId, item);
     },
     toolImages: (sessionId, itemId, images) => {
+      if (!this.sessions.has(sessionId)) return;
       const kept = images.map((image) => keepImage(this.attachments, image)).filter((image) => image !== null);
       const item = this.loadItems(sessionId).find((entry) => entry.id === itemId);
       if (!kept.length || item?.kind !== "tool") return;
       this.sink.upsertItem(sessionId, { ...item, images: withImages(item.images, kept) });
     },
     delta: (sessionId, itemId, textDelta) => {
+      if (!this.sessions.has(sessionId)) return;
       const items = this.loadItems(sessionId);
       const key = `${sessionId}\u0000${itemId}`;
       // With nothing stored (and no stream under way) no extra work: the piece is kept and sent as it came.
@@ -943,9 +954,11 @@ export class SessionManager {
       }
     },
     providerStatus: (status) => {
-      this.bus.publish({ type: "provider.status", status: this.engineSetup.decorate(status) });
+      this.engineRevisions.set(status.provider, (this.engineRevisions.get(status.provider) ?? 0) + 1);
+      this.bus.publish({ type: "provider.status", status: this.decorateProvider(status) });
     },
     steerDropped: (sessionId, turnKeys, unsure = false) => {
+      if (!this.sessions.has(sessionId)) return;
       const lost: Steered[] = [];
       for (const key of turnKeys) {
         const entry = this.steering.get(sessionId)?.get(key);
@@ -1267,7 +1280,7 @@ export class SessionManager {
       works: [...this.works.values()],
       workspaces: this.workspaces.list(),
       sessions: [...this.sessions.values()].map((session) => this.shownSession(session)),
-      providers: [...this.adapters.values()].map((adapter) => this.engineSetup.decorate(adapter.status())),
+      providers: [...this.adapters.values()].map((adapter) => this.decorateProvider(adapter.status())),
       prefs: this.prefs(),
       attention: this.notifications.list(),
       artifacts: this.documents.list(),
@@ -1711,10 +1724,76 @@ export class SessionManager {
     return this.requireWork(workId);
   }
 
-  deleteWork(workId: string) {
+  sessionRemoval(id: string) {
+    const session = this.requireSession(id);
+    const nativeBusy = this.adapters.get(session.provider)?.nativeTasks?.(session).some(task => ["running", "queued", "waiting_input"].includes(task.state));
+    const busy = this.office.busy(id) || nativeBusy === true || !["idle", "error"].includes(session.status);
+    const reason = nativeBusy ? "하위 작업을 열어 진행 중인 작업을 멈춘 뒤 삭제해 주세요." : busy ? "진행 중인 대화를 멈춘 뒤 삭제할 수 있습니다."
+      : this.links.liveOf(id) ? "세션 잇기를 끝낸 뒤 삭제할 수 있습니다."
+      : session.teamMember && !this.releasedMember?.(session) ? "프로젝트 팀에서 이 팀원을 먼저 빼 주세요."
+      : session.expert && !session.teamMember ? "전문가의 전용 대화는 전문가 목록에서 함께 정리할 수 있습니다."
+      : session.documentAgent || session.pageAgent || session.creator ? "연결된 문서·웹 탭·작전지도에서 이 대화를 관리합니다."
+      : null;
+    return { reason, busy, messages: this.store.sessionItemCount(id),
+      schedules: this.schedules.all().filter(schedule => schedule.sessionId === id).length };
+  }
+
+  deleteSession(id: string) {
+    const session = this.requireSession(id);
+    const { reason } = this.sessionRemoval(id);
+    if (reason) throw new HttpError(409, "session_in_use", reason);
+    this.flush();
+    const work = this.requireWork(session.workId);
+    const candidates = [...this.sessions.values()].filter(s => s.workId === work.id && s.id !== id && !s.archivedAt && !s.documentAgent && !s.pageAgent).sort((a, b) => b.updatedAt - a.updatedAt);
+    const replacement = candidates[0];
+    const related = [...this.sessions.values()].filter(s => s.documentAgent?.parentSessionId === id || s.pageAgent?.parentSessionId === id).map(s => {
+      const parentSessionId = candidates.find(candidate => candidate.workspaceId === s.workspaceId)?.id ?? null;
+      return { ...s, ...(s.documentAgent ? { documentAgent: { ...s.documentAgent, parentSessionId } } : {}), ...(s.pageAgent ? { pageAgent: { ...s.pageAgent, parentSessionId } } : {}) };
+    });
+    this.store.transaction(() => {
+      this.store.deleteSession(id);
+      for (const child of related) this.store.saveSession(child);
+      this.schedules.forget(id);
+      if (work.activeSessionId === id) this.saveWork({ ...work, activeSessionId: replacement?.id ?? null });
+    });
+    this.sessions.delete(id); this.transcripts.delete(id); this.transcriptTouched.delete(id); this.dirtyItems.delete(id);
+    this.turnStarted.delete(id); this.turnRequest.delete(id); this.creating.delete(id); this.planning.delete(id); this.steering.delete(id);
+    for (const [key, handoff] of this.handoffs) if (handoff.targetSessionId === id || handoff.sourceSessionId === id) this.handoffs.delete(key);
+    for (const child of related) this.publishSavedSession(child);
+    this.sharedBrowser.forgetSession(id);
+    this.links.forgetSessions(new Set([id]));
+    this.bus.publish({ type: "session.removed", workId: work.id, sessionId: id });
+    return { ok: true };
+  }
+
+  deleteExpertRecords(expert: import("@workbench/contracts").Expert, memoryHash: string | null) {
+    const sessions = [...this.sessions.values()].filter(s => s.workId === expert.homeWorkId || s.expert?.expertId === expert.id || s.profileId === expert.profileId);
+    if (sessions.some(s => this.office.busy(s.id) || !["idle", "error"].includes(s.status))) throw new HttpError(409, "expert_busy", "전문가와 빌려 준 팀원의 진행 중인 대화를 먼저 멈춰 주세요.");
+    const profile = this.profiles.get(expert.profileId);
+    const loans = sessions.filter(s => s.workId !== expert.homeWorkId).map(s => {
+      const next = { ...s };
+      if (next.expert?.expertId === expert.id) delete next.expert;
+      if (next.profileId === profile.id) next.profileId = null;
+      return next;
+    });
+    this.removeWorkRecords(expert.homeWorkId, expert.id, () => {
+      for (const session of loans) this.store.saveSession(session);
+      for (const team of this.store.bots.provisions.teams().filter(t => t.members.some(m => m.expertId === expert.id || m.profileId === profile.id))) {
+        const members = team.members.map(m => ({ ...m, expertId: m.expertId === expert.id ? null : m.expertId, profileId: m.profileId === profile.id ? null : m.profileId }));
+        this.store.bots.provisions.saveTeam({ ...team, members, revision: team.revision + 1, updatedAt: Date.now() });
+      }
+      this.store.experts.forget(expert.id, expert.slug, memoryHash);
+      this.profiles.remove(profile.id, profile.revision);
+    });
+    for (const session of loans) this.publishSavedSession(session);
+  }
+
+  deleteWork(workId: string) { return this.removeWorkRecords(workId); }
+
+  private removeWorkRecords(workId: string, ownedByExpert?: string, related?: () => void) {
     const work = this.requireWork(workId);
     if (work.messengerHome?.registered) throw new HttpError(409, "messenger_home", messengerHomeLocked(work.messengerHome.kind, work.title));
-    if (work.expertHome) throw new HttpError(409, "expert_home", expertHomeLocked(work.title));
+    if (work.expertHome && work.expertHome.expertId !== ownedByExpert) throw new HttpError(409, "expert_home", expertHomeLocked(work.title));
     for (const workspace of this.workspaces.list().filter(space => space.workId === workId)) this.assertWorkspaceIdle(workspace);
     const sessions = [...this.sessions.values()].filter(session => session.workId === workId), ids = new Set(sessions.map(session => session.id));
     if (sessions.some(session => this.office.busy(session.id)) || this.links.list().some(link => link.state !== "ended" && link.participants.some(id => ids.has(id)))) throw new HttpError(409, "project_busy", "프로젝트의 AI 작업·세션 연결을 마치거나 멈춘 뒤 삭제해 주세요.");
@@ -1725,7 +1804,7 @@ export class SessionManager {
     for (const artifact of trashed) this.documents.orphan(artifact.id, work.title);
     const keep = new Set(trashed.map((artifact) => artifact.id));
     this.flush();
-    this.store.deleteWork(workId, keep);
+    this.store.transaction(() => { related?.(); this.store.deleteWork(workId, keep); });
     for (const artifact of artifacts) this.external.get(artifact.id)?.();
     for (const id of ids) {
       this.schedules.forget(id); this.sessions.delete(id); this.transcripts.delete(id); this.dirtyItems.delete(id);
@@ -1743,8 +1822,8 @@ export class SessionManager {
    * move it out); otherwise its place must be free (to bring it back). Never the folder the user
    * chose for new projects.
    */
-  private areaBlocker(path: string, exists: boolean): string | null {
-    const root = resolve(this.options.managedWorksDir);
+  private areaBlocker(path: string, exists: boolean, base = this.options.managedWorksDir): string | null {
+    const root = resolve(base);
     let rootEntry;
     try { rootEntry = lstatSync(root); } catch { return "앱 작업 영역을 찾을 수 없어 옮기지 않습니다."; }
     if (rootEntry.isSymbolicLink() || !rootEntry.isDirectory()) return "앱 작업 영역이 링크이거나 폴더가 아니라 옮기지 않습니다.";
@@ -1778,21 +1857,28 @@ export class SessionManager {
    * and inode). Every configured root must resolve; when one does not, nothing is trashable. Any
    * failure while checking means "not certain": the file stays.
    */
-  private trashBlocker(artifact: Artifact, work: Work): string | null {
+  private trashBlocker(artifact: Artifact, work: Work, system = false): string | null {
     try {
       const vault = this.store.getMeta("pkm.vault");
       const realVault = vault ? realRoot(vault) : null;
       if (vault && !realVault) return "설정된 볼트를 찾을 수 없어 앱은 어떤 파일도 옮기지 않습니다.";
-      if (!work.cwdManaged) return "직접 고른 폴더의 파일이라 앱이 옮기지 않습니다.";
+      if (!work.cwdManaged && !system) return "직접 고른 폴더의 파일이라 앱이 옮기지 않습니다.";
       if (artifact.renaming) return "이름 바꾸기가 아직 끝나지 않아 옮기지 않습니다.";
-      const area = this.areaBlocker(artifact.path, true);
+      const area = this.areaBlocker(artifact.path, true, system ? work.cwd : this.options.managedWorksDir);
       if (area) return area;
       const place = realPlace(artifact.path);
+      const data = system && this.options.dataDir ? realRoot(this.options.dataDir) : null;
+      if (data && (place === data || within(data, place))) return "앱 데이터 안의 파일이라 옮기지 않습니다.";
+      if (system && [...this.works.values()].some(other => {
+        const folder = other.id !== work.id && other.cwd ? realRoot(other.cwd) : null;
+        return folder && within(folder, place);
+      })) return "다른 프로젝트도 이 위치를 사용합니다.";
       if (realVault && (place === realVault || within(realVault, place))) return "볼트 노트라 옮기지 않습니다.";
       if (insideGit(dirname(place))) return "Git 저장소 안이라 옮기지 않습니다.";
-      if (fileOps.device(artifact.path) !== fileOps.device(this.documents.trashRoot())) return "앱 휴지통과 같은 디스크가 아니라 옮기지 않습니다.";
+      if (!system && fileOps.device(artifact.path) !== fileOps.device(this.documents.trashRoot())) return "앱 휴지통과 같은 디스크가 아니라 옮기지 않습니다.";
       const self = statSync(artifact.path);
-      for (const other of this.documents.list()) {
+      if (self.nlink > 1) return "다른 경로도 같은 파일을 쓰고 있어 옮기지 않습니다.";
+      for (const other of [...this.documents.list(), ...this.documents.removedList()]) {
         if (other.id === artifact.id) continue;
         try {
           const twin = statSync(other.path);
@@ -1821,6 +1907,10 @@ export class SessionManager {
     const base = { running: running.map((session) => ({ id: session.id, provider: session.provider })), proposals, dirty };
     if (artifact.role === "project-note") return { actions: [], reason: "프로젝트 노트는 뺄 수 없습니다.", ...base };
     if (running.length || proposals) return { actions: [], reason: "문서 AI가 일하는 중이거나 수정안이 열려 있습니다. 먼저 멈추거나 닫아 주세요.", ...base };
+    if (!work.cwdManaged) {
+      const reason = this.trashBlocker(artifact, work, true);
+      return reason ? { ...base, actions: ["unlisted"], reason } : { ...base, actions: ["unlisted", "system-trash"] };
+    }
     const blocker = this.trashBlocker(artifact, work);
     return blocker ? { actions: ["unlisted"], reason: blocker, ...base } : { actions: ["unlisted", "trash"], ...base };
   }
@@ -1829,8 +1919,8 @@ export class SessionManager {
    * Do exactly the action the person chose, or refuse with the reason; never the other one. The
    * whole decision is made again here, in the same synchronous step as the move.
    */
-  removeDocument(artifactId: string, options: { action: "trash" | "unlisted" }) {
-    if (options.action !== "trash" && options.action !== "unlisted") throw new HttpError(400, "removal_action", "할 일(trash·unlisted)이 필요합니다.");
+  removeDocument(artifactId: string, options: { action: "trash" | "unlisted" | "system-trash" }) {
+    if (options.action !== "trash" && options.action !== "unlisted" && options.action !== "system-trash") throw new HttpError(400, "removal_action", "할 일(trash·unlisted)이 필요합니다.");
     const plan = this.documentRemoval(artifactId);
     if (plan.dirty) throw new HttpError(409, "document_unsaved", "저장하지 않은 편집이 있습니다. 저장한 뒤 다시 해 주세요.");
     if (!plan.actions.length) throw new HttpError(409, plan.running.length || plan.proposals ? "document_busy" : "removal_refused", plan.reason ?? "지금은 뺄 수 없습니다.");
@@ -1838,7 +1928,7 @@ export class SessionManager {
     for (const view of this.documents.registry.list()) if (view.artifactId === artifactId) this.documents.registry.close(view.viewId, view.windowId);
     this.external.get(artifactId)?.();
     const agents = [...this.sessions.values()].filter((session) => session.documentAgent?.artifactId === artifactId && !session.archivedAt);
-    const removed = this.documents.remove(artifactId, options.action, agents.map((session) => session.id));
+    const removed = this.documents.remove(artifactId, options.action === "system-trash" ? "unlisted" : options.action, agents.map((session) => session.id), options.action === "system-trash" ? this.options.systemTrash ?? systemTrash : undefined);
     // Its conversations go with it; their waiting requests are kept, held, with them.
     const now = Date.now();
     for (const session of agents) {
@@ -1937,6 +2027,10 @@ export class SessionManager {
     const before = this.documents.find(artifactId);
     // A trashed file comes back only to the same kind of place it left: the app's own work area,
     // with no link on the way (a folder may have become one meanwhile).
+    if (before?.removed?.systemTrash && existsSync(before.path)) {
+      const reason = this.areaBlocker(before.path, true, this.requireWork(before.workId).cwd);
+      if (reason) throw new HttpError(409, "restore_conflict", reason);
+    }
     if (before?.removed?.kind === "trash" && !before.removed.orphaned) {
       const blocker = this.areaBlocker(before.path, false);
       if (blocker) throw new HttpError(409, "restore_conflict", blocker === "그 자리에 이미 무언가 있습니다." ? `「${before.name}」 자리에 이미 파일이 있습니다. 그 파일을 옮기거나 이름을 바꾼 뒤 되돌리세요. (${before.path})` : `원래 자리가 바뀌어 되돌리지 않습니다: ${blocker}`);
@@ -1971,7 +2065,7 @@ export class SessionManager {
   }
 
   /** `activate`: the new session becomes the one its work shows (not for a drawing session made on the side). */
-  createSession(workId: string, request: CreateSessionRequest, activate = true): Session {
+  createSession(workId: string, request: CreateSessionRequest, activate = true, modelDefault = this.enginePrefs.modelDefault(request.provider)): Session {
     const work = this.requireWork(workId);
     const workspace = this.workspaces.requireActive(request.workspaceId ?? this.workspaces.defaultFor(work).id, workId);
     if (request.provider !== "claude" && request.provider !== "codex" && request.provider !== "gemini") {
@@ -1994,6 +2088,7 @@ export class SessionManager {
       purpose: request.purpose?.trim() || `대화 ${count + 1}`,
       purposeSource: request.purpose?.trim() ? "user" : "auto",
       model: request.model ?? null,
+      ...(modelDefault ? { modelDefault } : {}),
       ...(request.profileId ? { profileId: request.profileId } : {}),
       effort: request.effort ?? null,
       engineModel: null,
@@ -2032,7 +2127,7 @@ export class SessionManager {
     const workspace = this.workspaces.requireActive(artifact.workspaceId ?? this.workspaces.defaultFor(work).id, work.id);
     let parent = parentSessionId ? this.requireSession(parentSessionId) : null;
     if (parent?.documentAgent?.artifactId === artifactId && !fresh && (!provider || parent.provider === provider) && parent.workId === work.id && parent.workspaceId === workspace.id && !this.hidden(work.id, parent.id)) return parent;
-    if (parent?.documentAgent) parent = parent.documentAgent.parentSessionId ? this.requireSession(parent.documentAgent.parentSessionId) : null;
+    if (parent?.documentAgent) parent = parent.documentAgent.parentSessionId ? this.sessions.get(parent.documentAgent.parentSessionId) ?? null : null;
     if (parent && (parent.workId !== work.id || parent.workspaceId !== workspace.id || parent.hostId !== this.options.hostId || this.hidden(parent.workId, parent.id))) throw new HttpError(403, "document_session_scope", "문서와 같은 프로젝트·작업공간의 메인 대화를 선택해 주세요.");
     if (!parent) parent = [...this.sessions.values()].find((entry) => !entry.documentAgent && entry.id === work.activeSessionId && entry.workspaceId === workspace.id && !this.hidden(work.id, entry.id)) ?? null;
     const children = [...this.sessions.values()].reverse().filter(entry => entry.documentAgent?.artifactId === artifactId && entry.workspaceId === workspace.id && !this.hidden(work.id, entry.id));
@@ -2071,7 +2166,7 @@ export class SessionManager {
       assertIdle();
       if (page.sessionId !== current.id) return this.browserSession(pageId, parentSessionId, provider);
     }
-    const parentIdFromPage = current?.pageAgent?.parentSessionId ?? page.agentSessionId ?? parentSessionId;
+    const parentIdFromPage = [current?.pageAgent?.parentSessionId, page.agentSessionId, parentSessionId].find(id => id && this.sessions.has(id));
     let parent = parentIdFromPage ? this.requireSession(parentIdFromPage) : null;
     const parentId = parent?.pageAgent?.parentSessionId ?? parent?.documentAgent?.parentSessionId;
     if (parent?.pageAgent || parent?.documentAgent) parent = parentId ? this.requireSession(parentId) : null;
@@ -2185,7 +2280,7 @@ export class SessionManager {
       this.saveSession({ ...session, workspaceId: workspace.id, worktree: workspace.worktree ?? null, updatedAt: Date.now() });
       return { session: this.requireSession(session.id), moved: true };
     }
-    const created = this.createSession(work.id, { provider: session.provider, workspaceId: workspace.id, model: session.model, effort: session.effort, access: session.access ?? null, ...(session.profileId ? { profileId: session.profileId } : {}) });
+    const created = this.createSession(work.id, { provider: session.provider, workspaceId: workspace.id, model: session.model, effort: session.effort, access: session.access ?? null, ...(session.profileId ? { profileId: session.profileId } : {}) }, true, session.modelDefault ?? null);
     return { session: created, moved: false };
   }
 
@@ -2344,7 +2439,7 @@ export class SessionManager {
         throw new HttpError(409, "fork_failed", `갈래를 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
       });
     }
-    const created = this.createSession(work.id, { provider: session.provider, workspaceId: session.workspaceId, purpose: `${session.purpose} · 갈래`.slice(0, 80), model: session.model, effort: session.effort, access: session.access });
+    const created = this.createSession(work.id, { provider: session.provider, workspaceId: session.workspaceId, purpose: `${session.purpose} · 갈래`.slice(0, 80), model: session.model, effort: session.effort, access: session.access }, true, session.modelDefault ?? null);
     const kept = before.filter((item) => !(item.kind === "approval" && item.decision === null));
     const note: TranscriptItem = { kind: "notice", id: `fork:${itemId}`, level: "info", text: `「${session.purpose}」의 ${keep.requests + 1}번째 요청 전에서 갈라졌습니다. 그 요청을 입력창에 되돌려 두었습니다.`, at: Date.now() };
     for (const item of [...kept, note]) this.store.saveItem(created.id, item);
@@ -3463,13 +3558,13 @@ export class SessionManager {
     await adapter.loginCode(code).catch((error: unknown) => {
       throw new HttpError(409, "login_code", error instanceof Error ? error.message : String(error));
     });
-    return this.engineSetup.decorate(adapter.status());
+    return this.decorateProvider(adapter.status());
   }
 
   async cancelLogin(provider: Provider) {
     const adapter = this.adapter(provider);
     await adapter.cancelLogin?.();
-    return this.engineSetup.decorate(adapter.status());
+    return this.decorateProvider(adapter.status());
   }
 
   /** What the provider policy reads (provider-policy.ts): Gemini's switch, as its adapter reports it. */
@@ -3497,23 +3592,25 @@ export class SessionManager {
    * 설정 › AI 엔진 › Gemini: 설치 runs Google's official installer, 로그인 runs agy's own terminal sign-in —
    * each in a terminal tab the person sees (in the project they are in, else the last one they used).
    */
-  geminiTerminal(action: "install" | "login", workId?: string | null) {
-    const adapter = this.adapters.get("gemini") as (ProviderAdapter & { terminalLaunch?: (action: "install" | "login") => { shell: string; args: string[]; environment: Record<string, string>; label: string } | null }) | undefined;
-    const launch = adapter?.terminalLaunch?.(action) ?? null;
-    if (!launch) throw new HttpError(409, "gemini_not_found", "먼저 Antigravity CLI를 설치하고 다시 확인을 눌러 주세요.");
-    const usable = (work: Work | undefined) => Boolean(work && !work.archivedAt && !work.messengerHome && !work.expertHome && !work.creatorHome);
-    const work = (workId ? this.works.get(workId) : undefined) ?? [...this.works.values()].filter(usable).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (!work || !usable(work)) throw new HttpError(409, "no_project", "터미널을 열 프로젝트가 없습니다. 먼저 프로젝트를 하나 만들어 주세요.");
-    const workspaceId = work.defaultWorkspaceId ?? this.workspaces.list().find((entry) => entry.workId === work.id && !entry.archivedAt && !entry.removedAt)?.id;
-    if (!workspaceId) throw new HttpError(409, "no_project", "터미널을 열 작업공간을 찾지 못했습니다.");
-    return this.terminals.create(workspaceId, { requestId: randomUUID(), label: launch.label, shell: launch.shell, args: launch.args }, { environment: launch.environment });
+  async geminiTerminal(action: "install" | "update" | "login", _workId?: string | null) {
+    const adapter = this.adapters.get("gemini") as (ProviderAdapter & {
+      setupLaunch?(action: "install" | "update" | "login"): Promise<{ shell: string; args: string[]; environment: Record<string, string>; label: string } | null>;
+    }) | undefined;
+    const launch = await adapter?.setupLaunch?.(action);
+    if (!launch) throw new HttpError(409, "gemini_not_found", "먼저 Antigravity CLI를 설치해 주세요.");
+    const cwd = join(this.options.dataDir ?? dirname(this.options.managedWorksDir), "engine-setup");
+    mkdirSync(cwd, { recursive: true });
+    const entry = this.terminals.create(SETUP_WORKSPACE, { requestId: randomUUID(), label: launch.label, shell: launch.shell, args: launch.args },
+      { cwd, setupHost: this.options.hostId, environment: launch.environment });
+    void this.terminals.waitForExit(entry.id).then(() => this.closing ? undefined : this.refreshProviders("gemini", true)).catch(() => undefined);
+    return entry;
   }
 
   /** 설정 › AI 엔진 › Gemini changed: the adapter applies it (idle engines close) and reports the new status. */
   async geminiSettingsChanged() {
     const adapter = this.adapters.get("gemini") as (ProviderAdapter & { settingsChanged?: () => Promise<ProviderStatus> }) | undefined;
     const status = adapter?.settingsChanged ? await adapter.settingsChanged() : adapter?.status();
-    return status ? this.engineSetup.decorate(status) : null;
+    return status ? this.decorateProvider(status) : null;
   }
 
   /**
@@ -3526,7 +3623,7 @@ export class SessionManager {
     await adapter.logout().catch((error: unknown) => {
       throw new HttpError(409, "logout_failed", error instanceof Error ? error.message : String(error));
     });
-    return this.engineSetup.decorate(adapter.status());
+    return this.decorateProvider(adapter.status());
   }
 
   /** "설치": the latest engine for this user; progress arrives as provider.status events. */
@@ -3535,7 +3632,7 @@ export class SessionManager {
     if (provider === "gemini") throw new HttpError(400, "engine_not_installable", "Gemini는 Workbench가 설치하지 않습니다. 설정 › AI 엔진 › Gemini의 설치 단추가 Google 공식 설치 프로그램을 터미널 탭에서 실행합니다.");
     if (!this.engineSetup.canInstall()) throw new HttpError(501, "npm_missing", "이 설치본에는 엔진을 설치할 npm이 없습니다.");
     void this.engineSetup.install(provider);
-    return this.engineSetup.decorate(adapter.status());
+    return this.decorateProvider(adapter.status());
   }
 
   /** Document settings stay busy until the shared installer actually finishes. */
@@ -3548,9 +3645,36 @@ export class SessionManager {
     return { ok: true };
   }
 
-  async refreshProviders(provider?: Provider): Promise<ProviderStatus[]> {
+  private decorateProvider(status: ProviderStatus): ProviderStatus {
+    return { ...this.engineSetup.decorate(status), modelDefault: this.enginePrefs.modelDefault(status.provider), statusRevision: this.engineRevisions.get(status.provider) ?? 0 };
+  }
+
+  setModelDefault(provider: Provider, choice: import("@workbench/contracts").ModelDefault | null) {
+    const adapter = this.adapter(provider);
+    if (choice?.effort) {
+      const selected = adapter.status().models.find(model => model.id === choice.model);
+      if (selected && !selected.efforts.includes(choice.effort)) throw new HttpError(400, "invalid_effort", "이 모델에서 지원하는 강도를 골라 주세요.");
+    }
+    this.enginePrefs.setModelDefault(provider, choice);
+    this.sink.providerStatus(adapter.status());
+    return this.decorateProvider(adapter.status());
+  }
+
+  private async refreshProvider(adapter: ProviderAdapter, force: boolean): Promise<ProviderStatus> {
+    const existing = this.catalogJobs.get(adapter.provider);
+    if (existing) {
+      if (!force || existing.force) return existing.promise;
+      await existing.promise.catch(() => undefined);
+      return this.refreshProvider(adapter, true);
+    }
+    const promise = adapter.refreshStatus(force).then(status => this.decorateProvider(status));
+    this.catalogJobs.set(adapter.provider, { force, promise });
+    try { return await promise; } finally { this.catalogJobs.delete(adapter.provider); }
+  }
+
+  async refreshProviders(provider?: Provider, forceCatalog = false): Promise<ProviderStatus[]> {
     // An engine installed meanwhile (by the user, in a terminal) is found again.
-    return Promise.all([...this.adapters.values()].filter(adapter => !provider || adapter.provider === provider).map(async (adapter) => this.engineSetup.decorate(await adapter.refreshStatus())));
+    return Promise.all([...this.adapters.values()].filter(adapter => !provider || adapter.provider === provider).map(adapter => this.refreshProvider(adapter, forceCatalog)));
   }
 
   /** Stop watching documents opened in other apps. */
@@ -3726,6 +3850,10 @@ export class SessionManager {
     const previous = this.sessions.get(session.id);
     const queueChanged = previous && previous.queued !== session.queued && (previous.queued.length > 0 || session.queued.length > 0);
     this.store.saveSession(session, queueChanged ? { prompt } : undefined);
+    this.publishSavedSession(session);
+  }
+
+  private publishSavedSession(session: Session) {
     this.sessions.set(session.id, session);
     this.bus.publish({ type: "session.upserted", session });
     this.options.browse?.sessionChanged(session);

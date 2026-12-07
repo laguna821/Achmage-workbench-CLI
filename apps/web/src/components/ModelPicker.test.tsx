@@ -102,7 +102,7 @@ describe("the bar's labels are the same for both engines", () => {
 
   it("nothing chosen: the default model's plain name and 기본, whichever engine", () => {
     expect(barLabels(claude, none)).toEqual({ model: "Fake", effort: "기본" });
-    expect(barLabels(codex, none)).toEqual(barLabels(claude, none));
+    expect(barLabels(codex, none)).toEqual({ model: "Fake", effort: "중간" });
   });
 
   it("a chosen level reads the same for both", () => {
@@ -126,7 +126,7 @@ describe("the bar's labels are the same for both engines", () => {
     render(<ModelPicker models={[...models]} value={none} onChange={() => undefined} />);
     expect(screen.getByRole("button", { name: "Fake" }).textContent).toBe("Fake");
     const effort = screen.getByTitle(/추론 강도/);
-    expect(effort.textContent).toBe("기본");
+    expect(effort.textContent).toBe(models[0].defaultEffort === "medium" ? "중간" : "기본");
     fireEvent.click(screen.getByRole("button", { name: "Fake" }));
     expect(within(screen.getByRole("menu", { name: "모델 선택" })).getByRole("menuitemcheckbox", { name: /^Fake/ }).textContent).toBe("Fake기본");
   });

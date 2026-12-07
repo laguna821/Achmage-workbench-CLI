@@ -1,6 +1,7 @@
 import type { DeviceGrant, DevicePermission } from "@workbench/contracts";
 import { matchPhoneRoute, PHONE_WORDS, phonePermission } from "@workbench/contracts";
 import type { SequencedEvent, Snapshot } from "@workbench/contracts";
+import { SETUP_WORKSPACE } from "../terminals.ts";
 import type { SessionManager } from "../sessions.ts";
 import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
@@ -46,6 +47,7 @@ export function scopedEvent(event: SequencedEvent, manager: SessionManager, gran
     case "item.delta": case "item.upserted": return session(event.sessionId) ? event : null;
     case "session.upserted": return work(event.session.workId) ? event : null;
     case "work.upserted": return work(event.work.id) ? event : null;
+    case "session.removed":
     case "work.removed": return work(event.workId) ? event : null;
     case "workspace.upserted": return work(event.workspace.workId) ? event : null;
     case "artifact.upserted": case "artifact.removed": return work(event.artifact.workId) ? event : null;
@@ -369,6 +371,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
   }
   if (parts[0] === "terminals" && parts[1]) {
     const terminal = manager.terminals.get(parts[1]);
+    if (terminal.workspaceId === SETUP_WORKSPACE) throw denied();
     if ((read && (parts.length === 2 || (parts.length === 3 && ["replay", "search"].includes(action ?? "")))) || (method === "DELETE" && parts.length === 2) || (method === "POST" && ["input", "resize"].includes(action ?? ""))) return { permission: read ? "read" : "terminal", workId: terminal.workId };
   }
   if (parts[0] === "services" && parts[1]) {

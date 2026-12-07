@@ -35,7 +35,7 @@ class IdleAdapter implements ProviderAdapter {
   async shutdown() {}
 }
 
-function setup(extra: { worksDir?: (dir: string) => () => string; linkedWorks?: boolean } = {}) {
+function setup(extra: { systemTrash?: (file: string) => void; worksDir?: (dir: string) => () => string; linkedWorks?: boolean } = {}) {
   const dir = tempDir("wb-removal-");
   const dataDir = join(dir, "data");
   mkdirSync(dataDir, { recursive: true });
@@ -48,7 +48,7 @@ function setup(extra: { worksDir?: (dir: string) => () => string; linkedWorks?: 
   const bus = new EventBus();
   const events: WorkbenchEvent[] = [];
   bus.subscribe((event) => events.push(event));
-  const options = { hostId: "h", hostLabel: "노트북", managedWorksDir: join(dataDir, "works"), dataDir, ...(extra.worksDir ? { worksDir: extra.worksDir(dir) } : {}) };
+  const options = { systemTrash: extra.systemTrash, hostId: "h", hostLabel: "노트북", managedWorksDir: join(dataDir, "works"), dataDir, ...(extra.worksDir ? { worksDir: extra.worksDir(dir) } : {}) };
   const manager = new SessionManager(store, bus, options);
   const engines = [new IdleAdapter("claude", () => manager.sink), new IdleAdapter("codex", () => manager.sink)];
   for (const engine of engines) manager.registerAdapter(engine);
@@ -98,9 +98,9 @@ describe("the trash: only the narrow case", () => {
     expect(manager.documents.revisions(artifact.id)).toHaveLength(1);
   });
 
-  it("offers only 목록에서 빼기 for a folder the user chose, and never touches that file", () => {
+  it("offers OS recycle separately in a chosen folder and leaves the file when unlisting", () => {
     const { manager, userDoc, userFile } = setup();
-    expect(actions(manager, userDoc.id)).toEqual(["unlisted"]);
+    expect(actions(manager, userDoc.id)).toEqual(["unlisted", "system-trash"]);
     expect(() => trash(manager, userDoc.id)).toThrow(expect.objectContaining({ status: 409, code: "removal_changed" }));
     const removed = unlist(manager, userDoc.id);
     expect(removed.removed).toMatchObject({ kind: "unlisted" });
@@ -111,6 +111,28 @@ describe("the trash: only the narrow case", () => {
   });
 
   // I-1: the action asked for is the action done, or a refusal; never the other one.
+  it("retains the registration on an OS error and requires restoration from the OS before relisting", () => {
+    let allow = false;
+    const { manager, userDoc, userFile } = setup({ systemTrash(file) {
+      if (!allow) throw new Error("offline volume");
+      renameSync(file, file + ".recycled");
+    } });
+    const remove = () => manager.removeDocument(userDoc.id, { action: "system-trash" });
+    expect(remove).toThrow("offline volume");
+    expect(manager.documents.get(userDoc.id).id).toBe(userDoc.id);
+    allow = true;
+    expect(remove().removed?.systemTrash).toBe(true);
+    expect(() => manager.restoreDocument(userDoc.id)).toThrow(/운영체제/);
+    writeFileSync(userFile, "different source");
+    expect(() => manager.restoreDocument(userDoc.id)).toThrow(/운영체제/);
+    rmSync(userFile);
+    renameSync(userFile + ".recycled", userFile);
+    manager.restoreDocument(userDoc.id);
+    unlist(manager, userDoc.id);
+    manager.documents.forgetRegistration(userDoc.id);
+    expect(readFileSync(userFile, "utf8")).toBe("사용자 파일");
+  });
+
   it("unlists when asked to unlist even where the trash is possible", () => {
     const { manager, artifact, file } = setup();
     expect(unlist(manager, artifact.id).removed?.kind).toBe("unlisted");

@@ -38,6 +38,7 @@ it("missing: 설치 runs Google's installer in a terminal tab, and the command c
 
 it("an old agy: one line on what to do, no login key", () => {
   render(<GeminiCard status={status({ loggedIn: null, version: "1.5.1", error: "Antigravity CLI 1.5.1은 너무 오래되었습니다. 1.5.2 이상이 필요합니다. 터미널에서 agy를 한 번 실행하면 스스로 업데이트합니다." }, { versionOk: false })} actions={actions()} />);
+  expect(screen.getByRole("button", { name: "Antigravity CLI 업데이트" })).toBeTruthy();
   expect(screen.getByText("업데이트 필요")).toBeTruthy();
   expect(screen.getByText(/1.5.2 이상이 필요합니다/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Gemini 로그인" })).toBeNull();
@@ -93,6 +94,8 @@ it("signed out: 로그인 opens a terminal tab with agy's own sign-in", () => {
 it("the engine rows' pattern: unknown → 로그인 상태 확인; signed in → 다른 계정으로 다시 로그인 (the terminal sign-in again); no 로그아웃", () => {
   const act = actions();
   const view = render(<GeminiCard status={status({ loggedIn: null })} actions={act} />);
+  fireEvent.click(screen.getByRole("button", { name: "Google 계정으로 로그인" }));
+  expect(act.terminal).toHaveBeenCalledWith("login");
   fireEvent.click(screen.getByRole("button", { name: "로그인 상태 확인" }));
   expect(act.refresh).toHaveBeenCalledTimes(1);
   view.rerender(<GeminiCard status={status()} actions={act} />);

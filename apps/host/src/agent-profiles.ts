@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isAccessMode, type AgentProfile, type AgentProfileInput, type Provider, type RunSettings, type Session } from "@workbench/contracts";
+import { modelChoiceFor, isAccessMode, type AgentProfile, type AgentProfileInput, type Provider, type RunSettings, type Session } from "@workbench/contracts";
 import type { Store } from "./store.ts";
 import { HttpError } from "./errors.ts";
 
@@ -59,7 +59,7 @@ export class AgentProfiles {
   }
   resolve(session: Session, fallbackAccess: RunSettings["access"], profileId = session.profileId): RunSettings {
     const profile = profileId ? this.get(profileId, session.provider) : null;
-    return { provider: session.provider, model: session.model ?? profile?.model ?? null, effort: session.effort ?? profile?.effort ?? null,
+    return { provider: session.provider, ...modelChoiceFor(session, profile, session.modelDefault),
       access: session.access ?? profile?.access ?? fallbackAccess, instructions: profile?.instructions ?? "",
       profileId: profile?.id ?? null, profileRevision: profile?.revision ?? null, profileName: profile?.name ?? null };
   }

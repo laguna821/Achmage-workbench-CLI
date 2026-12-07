@@ -169,6 +169,19 @@ const userOf = (item: TranscriptItem) => (item.kind === "user" && item.id.starts
 export class ToolRefusal extends Error {}
 
 /** A planned step as the run's step (startRun's mapping; 0.5.8 55a: also an amended plan's new steps). */
+function memberForRole(team: Team, role: string) {
+  const active = team.members.find(entry => entry.name === role && entry.state === "active");
+  if (active) return active;
+  let member = team.members.filter(entry => entry.name === role).at(-1);
+  const seen = new Set<string>();
+  while (member?.state === "released" && member.reassignedTo && !seen.has(member.id)) {
+    seen.add(member.id);
+    const replacementId = member.reassignedTo;
+    member = team.members.find(entry => entry.id === replacementId);
+  }
+  return member?.state === "active" ? member : undefined;
+}
+
 export function plannedStep(runId: string, planned: ProposalRevision["steps"][number], member: Team["members"][number] | undefined, seq: number): WorkflowStep {
   return {
     id: randomUUID(), runId, seq, memberId: member?.id ?? "", kind: planned.kind, instruction: planned.instruction, handsOver: [...planned.handsOver],
@@ -223,6 +236,16 @@ export class RunService {
     const every = options.tickMs ?? 60_000;
     this.ticker = every > 0 ? setInterval(() => { void this.tick(); }, every) : null;
     this.ticker?.unref?.();
+  }
+
+  reassignMember(team: Team, memberId: string, replacement: Team["members"][number] | undefined) {
+    const runs = this.store.live().filter(run => run.teamId === team.id);
+    const remaining = runs.flatMap(run => run.steps.filter(step => step.memberId === memberId && step.state !== "verified" && step.state !== "skipped"));
+    if (runs.some(run => this.chains.has(run.id)) || remaining.some(step => step.state !== "pending" || step.commandId))
+      throw new HttpError(409, "member_running", "진행 중인 단계를 먼저 인수하거나 일감을 끝낸 뒤 팀원을 빼 주세요.");
+    if (remaining.length && !replacement?.sessionId)
+      throw new HttpError(409, "member_needed", "남은 단계에 배정할 다른 팀원을 선택해 주세요.");
+    if (replacement) for (const step of remaining) this.store.saveStep({ ...step, memberId: replacement.id, sessionId: replacement.sessionId, role: replacement.name });
   }
 
   private get store() { return this.options.runs; }
@@ -421,7 +444,7 @@ export class RunService {
       for (const entry of build.plan.list) {
         if ("keep" in entry) { steps.push(entry.keep); continue; }
         if (entry.reuse) { steps.push(entry.reuse.seq === entry.seq ? entry.reuse : { ...entry.reuse, seq: entry.seq }); continue; }
-        const member = build.team.members.find((candidate) => candidate.name === entry.make.role && candidate.state === "active");
+        const member = memberForRole(build.team, entry.make.role);
         let step = plannedStep(run.id, entry.make, member, entry.seq);
         if (entry.replaces) {
           // The stopped attempt is kept as it was (files by hash), and the loop count starts afresh from here.
@@ -491,7 +514,7 @@ export class RunService {
     if (existing) { this.kick(existing.id); return existing.id; }
     const at = this.now();
     const runId = randomUUID();
-    const steps: WorkflowStep[] = [...revision.steps].sort((a, b) => a.seq - b.seq).map((planned) => plannedStep(runId, planned, team.members.find((entry) => entry.name === planned.role), planned.seq));
+    const steps: WorkflowStep[] = [...revision.steps].sort((a, b) => a.seq - b.seq).map((planned) => plannedStep(runId, planned, memberForRole(team, planned.role), planned.seq));
     const criteria: DoneCriterion[] = revision.doneCriteria.map((text, index) => {
       // 0.5.8 53c hook (C2): what to open to know the criterion, when the plan named it.
       const opens = revision.criteriaOpen?.find((entry) => entry.n === index + 1)?.open ?? null;

@@ -24,6 +24,7 @@ export function ArchiveView({
   onOpenSession,
   onOpenWork,
   onDeleteWork,
+  onDeleteSession,
   onRestoreDoc,
   onPurgeDoc,
   onSaveDocElsewhere,
@@ -33,6 +34,7 @@ export function ArchiveView({
   onRestore: (target: { kind: "folder" | "work" | "session"; id: string }) => void;
   onOpenSession: (session: Session) => void;
   onOpenWork: (work: Work) => void;
+  onDeleteSession?: (session: Session) => void;
   onDeleteWork?: (work: Work) => void;
   onRestoreDoc?: (artifact: Artifact) => void;
   onPurgeDoc?: (artifact: Artifact) => Promise<unknown>;
@@ -95,13 +97,13 @@ export function ArchiveView({
                   <li key={key} className="archive-row">
                     <ItemIcon kind={artifactKind(artifact)} size={17} />
                     <span className="archive-title">{artifact.name}</span>
-                    <span className="muted">문서 · {project}{artifact.removed?.kind === "unlisted" ? " · 목록에서 뺌 · 파일은 그대로" : " · 앱 휴지통"}</span>
+                    <span className="muted">문서 · {project}{artifact.removed?.systemTrash ? " · 시스템 휴지통" : artifact.removed?.kind === "unlisted" ? " · 목록에서 뺌 · 파일은 그대로" : " · 앱 휴지통"}</span>
                     <span className="muted archive-when">{ago(entry.at)} {artifact.removed?.kind === "unlisted" ? "뺌" : "지움"}</span>
                     {/* Back to its project's list; a deleted project has no list, so its trashed file is saved elsewhere instead. */}
-                    {onRestoreDoc && !artifact.removed?.orphaned ? <button type="button" className="button small" onClick={() => onRestoreDoc(artifact)} title="프로젝트 목록으로 되돌리기"><Icon name="restore" size={14} /> 되돌리기</button> : null}
+                    {onRestoreDoc && !artifact.removed?.orphaned ? <button type="button" className="button small" onClick={() => onRestoreDoc(artifact)} title="프로젝트 목록으로 되돌리기"><Icon name="restore" size={14} /> {artifact.removed?.systemTrash ? "시스템에서 복원한 후 다시 등록" : "되돌리기"}</button> : null}
                     {onSaveDocElsewhere && artifact.removed?.orphaned && artifact.removed.kind === "trash" ? <button type="button" className="button small" onClick={() => onSaveDocElsewhere(artifact)} title="휴지통의 파일을 고른 곳에 복사합니다">다른 곳에 저장…</button> : null}
                     {/* Only the app's own trash is the app's to delete; an unlisted file is never touched. */}
-                    {onPurgeDoc && artifact.removed?.kind === "trash" ? <button type="button" className="button small danger" onClick={() => setPurging(artifact)}>영구 삭제…</button> : null}
+                    {onPurgeDoc && artifact.removed ? <button type="button" className="button small danger" onClick={() => setPurging(artifact)}>{artifact.removed.kind === "unlisted" ? "등록 기록 삭제…" : "영구 삭제…"}</button> : null}
                   </li>
                 );
               }
@@ -137,6 +139,7 @@ export function ArchiveView({
                       <Icon name="restore" size={14} /> 되돌리기
                     </button>
                   )}
+                  {entry.kind === "session" && !entry.session.creator && !entry.session.documentAgent && !entry.session.pageAgent && (!entry.session.expert || entry.session.teamMember) && onDeleteSession ? <button type="button" className="button small danger" onClick={() => onDeleteSession(entry.session)}>이 대화 삭제…</button> : null}
                   {entry.kind === "work" && onDeleteWork ? <button type="button" className="button small danger" onClick={() => onDeleteWork(entry.work)}>프로젝트 삭제…</button> : null}
                 </li>
               );
@@ -149,11 +152,11 @@ export function ArchiveView({
           <ConfirmDialog
             title={`${withParticle(`「${purging.name}」`, "을/를")} 영구 삭제할까요?`}
             lines={[
-              "앱 휴지통의 이 파일과 판 기록을 지웁니다. 되돌릴 수 없습니다.",
+              purging.removed?.kind === "unlisted" ? "Workbench의 등록과 판 기록을 지웁니다. 원본 파일은 보존됩니다." : "앱 휴지통의 이 파일과 판 기록을 지웁니다. 되돌릴 수 없습니다.",
               purging.removed?.trashPath ?? purging.path,
               ...(purging.removed?.sessionIds?.length ? [`문서 AI 대화 ${purging.removed.sessionIds.length}개는 읽기 전용 기록으로 남습니다.`] : []),
             ]}
-            confirmLabel="영구 삭제"
+            confirmLabel={purging.removed?.kind === "unlisted" ? "등록 기록 삭제" : "영구 삭제"}
             busyLabel="삭제 중…"
             onConfirm={() => onPurgeDoc(purging)}
             onClose={() => setPurging(null)}

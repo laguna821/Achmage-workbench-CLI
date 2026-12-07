@@ -51,6 +51,15 @@ if (args[0] === "--version" || args[0] === "-v") {
   process.stdout.write(`agy ${VERSION}\n`);
   process.exit(0);
 }
+if (args[0] === "--help") { console.log("  models    List available models\n  update    Update CLI"); process.exit(0); }
+if (args[0] === "models") {
+  if (authDir && !existsSync(join(authDir, "agy"))) { console.error("Please sign in to view available models."); process.exit(1); }
+  console.log("standin-pro\nstandin-flash"); process.exit(0);
+}
+if (args[0] === "update") {
+  if (process.env.FAKE_AGY_VERSION_FILE) writeFileSync(process.env.FAKE_AGY_VERSION_FILE, "1.5.25");
+  process.exit(0);
+}
 log({ event: "start", argv: args, googleVars, cwd: process.cwd() });
 if (args[0] !== "acp") {
   process.stderr.write("fake-agy: only `--version` and `acp` are supported (stand-in)\n");

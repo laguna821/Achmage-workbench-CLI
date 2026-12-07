@@ -154,6 +154,8 @@ export type Session = {
   purposeSource: TitleSource;
   /** Null means the engine default. Applies from the next turn. */
   model: string | null;
+  /** Per-host default captured when this conversation was created. */
+  modelDefault?: ModelDefault | null;
   /** Optional reusable role. Session model/effort/access choices override it. */
   profileId?: string | null;
   /** Reasoning effort id as the engine names it (e.g. "medium", "xhigh"); null = engine default. */
@@ -324,6 +326,8 @@ export type Artifact = {
   removed?: {
     at: number;
     kind: "trash" | "unlisted";
+    systemTrash?: boolean;
+    systemIdentity?: Pick<RenameJournal, "size" | "sha256" | "fileId">;
     trashPath?: string;
     /** Where the file was moved from (and goes back to). */
     source?: string;
@@ -347,7 +351,7 @@ export type Artifact = {
  * offered (`actions` is empty). Unsaved edits (`dirty`) are saved first; removal is refused while they remain.
  */
 export type DocumentRemovalPlan = {
-  actions: ("unlisted" | "trash")[];
+  actions: ("unlisted" | "trash" | "system-trash")[];
   /** Why the trash is not offered (or why nothing is). */
   reason?: string;
   running: { id: string; provider: Provider }[];
@@ -621,7 +625,26 @@ export const EFFORT_LABEL: Record<string, string> = {
 /** How an engine is signed in: the user's subscription, or a route billed per use (API key, cloud). */
 export type LoginMethod = "subscription" | "metered" | "unknown";
 
+export type ModelDefault = { model: string; effort: string | null };
+export function modelChoiceFor(
+  explicit: { model?: string | null; effort?: string | null },
+  role?: { model?: string | null; effort?: string | null } | null,
+  personal?: ModelDefault | null,
+) {
+  const model = explicit.model ?? role?.model ?? personal?.model ?? null;
+  const roleEffort = !role?.model || role.model === model ? role?.effort : null;
+  return { model, effort: explicit.effort ?? roleEffort ?? (personal?.model === model ? personal.effort : null) ?? null };
+}
+
+export type ModelCatalog = {
+  source: "Claude Code" | "Codex model/list" | "agy models" | "Gemini ACP";
+  checkedAt: number;
+  error?: string | null;
+};
 export type ProviderStatus = {
+  modelDefault?: ModelDefault | null;
+  catalog?: ModelCatalog | null;
+  statusRevision?: number;
   provider: Provider;
   installed: boolean;
   binary: string | null;
@@ -673,6 +696,7 @@ export type WorkbenchEvent =
   /** A folder deleted ("폴더만 지우기"); what was inside already moved up (navigator.ts). */
   | { type: "folder.removed"; folderId: string }
   | { type: "work.upserted"; work: Work }
+  | { type: "session.removed"; sessionId: string; workId: string }
   | { type: "work.removed"; workId: string }
   | { type: "workspace.upserted"; workspace: Workspace }
   | { type: "session.upserted"; session: Session }

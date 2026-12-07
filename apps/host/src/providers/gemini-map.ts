@@ -136,9 +136,9 @@ export function modelsFromConfig(options: AcpConfigOption[] | null | undefined, 
   const efforts = selectValues(thought).map((entry) => entry.value);
   const defaultEffort = typeof thought?.currentValue === "string" ? thought.currentValue : null;
   if (model) {
-    return selectValues(model).map((entry) => ({ id: entry.value, label: entry.name || entry.value, description: entry.description ?? null, efforts, defaultEffort, isDefault: entry.value === model.currentValue }));
+    return selectValues(model).map((entry) => ({ id: entry.value, label: entry.name || entry.value, description: entry.description ?? null, efforts: entry.value === model.currentValue ? efforts : [], defaultEffort: entry.value === model.currentValue ? defaultEffort : null, isDefault: entry.value === model.currentValue }));
   }
-  return (legacy?.availableModels ?? []).map((entry) => ({ id: entry.modelId, label: entry.name || entry.modelId, description: entry.description ?? null, efforts, defaultEffort, isDefault: entry.modelId === legacy?.currentModelId }));
+  return (legacy?.availableModels ?? []).map((entry) => ({ id: entry.modelId, label: entry.name || entry.modelId, description: entry.description ?? null, efforts: entry.modelId === legacy?.currentModelId ? efforts : [], defaultEffort: entry.modelId === legacy?.currentModelId ? defaultEffort : null, isDefault: entry.modelId === legacy?.currentModelId }));
 }
 
 /** Effort ids Workbench shows with labels it knows ("낮음", "높음") are agy's own values; anything else shows as agy names it. */

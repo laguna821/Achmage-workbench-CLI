@@ -4,7 +4,6 @@ import { phoneBots } from "./devices/phone-bots.ts";
 import { pcSideDeviceCheck } from "./devices/phone-pc.ts";
 import { UpdatePolicy } from "./update-policy.ts";
 import { AppMemoryReader } from "./app-memory.ts";
-import { EnginePrefs } from "./engine-prefs.ts";
 import { AppUpdates, installedVersion } from "./app-update/service.ts";
 import { detectInstall } from "./app-update/kind.ts";
 import { fileURLToPath } from "node:url";
@@ -501,7 +500,7 @@ const grantRig: GrantRig | null = env.WORKBENCH_GRANTS_RIG === "1" ? (() => {
 })() : null;
 
 // "내 MCP 서버와 훅 불러오기" per engine (설정 › AI 엔진): off unless the person switches it on.
-const enginePrefs = new EnginePrefs(dataDir);
+const enginePrefs = manager.enginePrefs;
 const claudeIdleMs = env.WORKBENCH_CLAUDE_IDLE_MS ? Number(env.WORKBENCH_CLAUDE_IDLE_MS) : undefined;
 // An idle engine of a conversation that is not on screen is closed after this (A11; default 2.5 min).
 const offScreenIdleMs = env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS ? Number(env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS) : undefined;

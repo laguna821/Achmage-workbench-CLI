@@ -35,6 +35,22 @@ describe("a new project from an approved proposal", () => {
     expect(restored.manager.view.sessions.get(legacy!.id)?.browser).toBe(true);
     expect(restored.manager.view.sessions.get(disabled!.id)?.browser).toBe(false);
   });
+  it("releases one member while preserving both conversations and allows deleting only the disbanded registration", async () => {
+    const r = rig(newDir());
+    const proposal = approved(r);
+    const operation = await r.provisions.start(proposal.id);
+    const team = r.provisions.team(operation.teamId!);
+    const [one, two] = team.members;
+    expect(() => r.provisions.forgetTeam(team.id)).toThrow();
+    const next = r.provisions.removeMember(team.id, one!.id, two!.id, team.revision);
+    expect(next.members[0]).toMatchObject({ state: "released", reassignedTo: two!.id });
+    await r.provisions.disband(team.id);
+    r.provisions.forgetTeam(team.id);
+    expect(r.manager.view.sessions.has(one!.sessionId!)).toBe(true);
+    expect(r.manager.view.sessions.has(two!.sessionId!)).toBe(true);
+    expect(() => r.provisions.team(team.id)).toThrow();
+  });
+
   it("makes one project in the default place, its note with the properties and the plan, one team, a conversation per member", async () => {
     const r = rig(newDir());
     const p = approved(r);

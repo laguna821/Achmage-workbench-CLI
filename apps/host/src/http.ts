@@ -872,6 +872,8 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       }
       if (parts[0] === "sessions" && parts[1]) {
         const sessionId = parts[1];
+        if (method === "GET" && parts.length === 3 && parts[2] === "removal") return sendJson(res, 200, manager.sessionRemoval(sessionId));
+        if (method === "DELETE" && parts.length === 2) return sendJson(res, 200, manager.deleteSession(sessionId));
         if (method === "GET" && parts[2] === "items") return sendJson(res, 200, manager.items(sessionId));
         if (method === "PATCH" && parts.length === 2) {
           const body = await readJson(req);
@@ -1138,10 +1140,11 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         const artifactId = parts[1];
         const revision = url.searchParams.get("revision") ? Number(url.searchParams.get("revision")) : undefined;
         // "삭제" (to the app's trash, or off the list for a file the app does not manage), restore, delete for good.
+        if (method === "DELETE" && parts.length === 3 && parts[2] === "registration") return sendJson(res, 200, manager.documents.forgetRegistration(artifactId));
         if (method === "GET" && parts[2] === "removal" && parts.length === 3) return sendJson(res, 200, manager.documentRemoval(artifactId));
         if (method === "POST" && parts[2] === "remove" && parts.length === 3) {
           const body = await readJson(req);
-          if (body.action !== "trash" && body.action !== "unlisted") throw new HttpError(400, "removal_action", "할 일(trash·unlisted)이 필요합니다.");
+          if (body.action !== "trash" && body.action !== "unlisted" && body.action !== "system-trash") throw new HttpError(400, "removal_action", "할 일(trash·unlisted)이 필요합니다.");
           return sendJson(res, 200, manager.removeDocument(artifactId, { action: body.action }));
         }
         if (method === "POST" && parts[2] === "restore" && parts.length === 3) return sendJson(res, 200, manager.restoreDocument(artifactId));
@@ -1440,8 +1443,8 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       }
       if (method === "POST" && path === "/api/providers/gemini/terminal") {
         const body = await readJson(req);
-        if (body.action !== "install" && body.action !== "login") throw new HttpError(400, "invalid_action", "설치 또는 로그인만 열 수 있습니다.");
-        return sendJson(res, 201, manager.geminiTerminal(body.action, typeof body.workId === "string" ? body.workId : null));
+        if (body.action !== "install" && body.action !== "login" && body.action !== "update") throw new HttpError(400, "invalid_action", "설치, 업데이트 또는 로그인을 선택해 주세요.");
+        return sendJson(res, 201, await manager.geminiTerminal(body.action, typeof body.workId === "string" ? body.workId : null));
       }
       if (method === "POST" && parts[0] === "providers" && (parts[1] === "claude" || parts[1] === "codex" || parts[1] === "gemini")) {
         const provider = parts[1] as Provider;
@@ -1490,10 +1493,16 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         options.enginePrefs.setPersonalTools(body.provider, body.on === true);
         return sendJson(res, 200, manager.personalToolsChanged(body.provider));
       }
+      if (method === "POST" && path === "/api/providers/model-default") {
+        const { provider, choice } = await readJson(req);
+        if (provider !== "claude" && provider !== "codex" && provider !== "gemini") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
+        if (choice !== null && (!choice || typeof choice !== "object" || !("model" in choice) || typeof choice.model !== "string" || !choice.model.trim() || choice.model.length > 200 || !("effort" in choice) || (choice.effort !== null && (typeof choice.effort !== "string" || choice.effort.length > 40)))) throw new HttpError(400, "invalid_model", "저장할 모델과 강도를 확인해 주세요.");
+        return sendJson(res, 200, manager.setModelDefault(provider, choice === null ? null : { model: (choice.model as string).trim(), effort: choice.effort as string | null }));
+      }
       if (method === "POST" && path === "/api/providers/refresh") {
         const provider = url.searchParams.get("provider");
         if (provider && provider !== "claude" && provider !== "codex" && provider !== "gemini") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
-        return sendJson(res, 200, await manager.refreshProviders(provider === "codex" || provider === "claude" || provider === "gemini" ? provider : undefined));
+        return sendJson(res, 200, await manager.refreshProviders(provider === "codex" || provider === "claude" || provider === "gemini" ? provider : undefined, !!provider && url.searchParams.get("catalog") === "live"));
       }
       throw new HttpError(404, "not_found", `${method} ${path}`);
     } catch (error) {

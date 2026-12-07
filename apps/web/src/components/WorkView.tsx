@@ -10,7 +10,7 @@ import { Composer } from "./Composer.tsx";
 import { readDraft } from "../draft.ts";
 import { useKeepAwake } from "../tab-sleep.ts";
 import { ChangeChip } from "./project/ChangeChip.tsx";
-import { ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
+import { modelInheritance, ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
 import { AgentProfilePicker } from "./AgentProfilePicker.tsx";
 import { Icon } from "./Icon.tsx";
 import { MenuItem, Popover } from "./Popover.tsx";
@@ -553,7 +553,7 @@ export function WorkView({
   const docs = useDocs();
   const docsHere = useMemo(() => ({ state: docs.state, actions: { ...docs.actions, openArtifact: actions.openBeside } }), [docs.state, docs.actions, actions.openBeside]);
 
-  const inherited = profile ? { name: profile.name, model: profile.model, effort: profile.effort } : undefined;
+  const inherited = modelInheritance(profile, active ? active.modelDefault : state.providers[pickerProvider]?.modelDefault);
   const noteMenu = useNoteMenu({ api, state, work, session: active, actions, cwd, pickFile, onToast, onRename: () => active && setTitleEdit(active.id), docModes });
   // The state in the one vocabulary (glyph + word); the live line ("응답 작성 중") is its tooltip.
   const headState = active ? <span className="note-prop note-prop-status" title={statusText(active)}><StateWord state={rowState(active, { onScreen: true })} /></span> : null;
@@ -730,7 +730,7 @@ export function WorkView({
           }
           tools={
             <>
-              {active ? <AgentProfilePicker key={active.id} api={api} session={active} models={{ claude: state.providers.claude?.models, codex: state.providers.codex?.models, ...(state.providers.gemini?.installed ? { gemini: state.providers.gemini.models } : {}) }} onRefreshModels={provider => api.refreshProviders(provider)} onResolved={resolveProfile} onNotice={onToast} /> : null}
+              {active ? <AgentProfilePicker key={active.id} api={api} session={active} models={{ claude: state.providers.claude?.models, codex: state.providers.codex?.models, ...(state.providers.gemini?.installed ? { gemini: state.providers.gemini.models } : {}) }} onRefreshModels={provider => api.refreshProviders(provider, true)} onResolved={resolveProfile} onNotice={onToast} /> : null}
               {!handoffTo ? <PlanToggle on={planFirst} onChange={setPlanFirst} /> : null}
               <DrawPill state={state} work={work} session={active} provider={pickerProvider} value={draw} onChange={changeDraw} />
               <BrowserPill
@@ -876,9 +876,9 @@ export function WorkView({
             <>
             <ModelPicker
               models={models}
-              onRefresh={() => api.refreshProviders(pickerProvider)}
+              status={state.providers[pickerProvider]} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(pickerProvider, choice)} onRefresh={live => api.refreshProviders(pickerProvider, live)}
               value={active ? { model: active.model, effort: active.effort } : draftChoice}
-              inherited={profile ? { name: profile.name, model: profile.model, effort: profile.effort } : undefined}
+              inherited={inherited}
               onChange={(choice) => (active ? actions.setModel(active, choice) : setDraftChoice(choice))}
             />
             </>

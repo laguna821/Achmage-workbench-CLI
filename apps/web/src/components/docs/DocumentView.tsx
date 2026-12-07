@@ -14,7 +14,7 @@ import { rowState } from "../../row-state.ts";
 import { StateMark } from "../StateMark.tsx";
 import { isBusy, turnRunning, type State } from "../../state.ts";
 import { Composer } from "../Composer.tsx";
-import { ModelPicker, type ModelChoice } from "../ModelPicker.tsx";
+import { modelInheritance, ModelPicker, type ModelChoice } from "../ModelPicker.tsx";
 import { PendingFiles, usePendingFiles } from "../Attachments.tsx";
 import { DocContext, FormatBadge, removedLine } from "../DocCards.tsx";
 import { LegacyConvert } from "./LegacyConvert.tsx";
@@ -1632,7 +1632,7 @@ export default function DocumentView({
           toolsOn={[...(effectiveMode === "review" && includeDoc && !handoffTo ? ["검토만"] : []), ...(others.length ? [`참조 ${others.length}`] : [])]}
           target={session ? (
             <span className="composer-group" inert={agentChanging || Boolean(handoffTo)}>
-              <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} onChange={changeModel} onRefresh={() => rootApi.refreshProviders(session.provider)} />
+              <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} onChange={changeModel} status={state.providers[session.provider]} inherited={modelInheritance(null, session.modelDefault)} onSaveDefault={rootApi.isRemote ? undefined : choice => rootApi.setModelDefault(session.provider, choice)} onRefresh={live => rootApi.refreshProviders(session.provider, live)} />
             </span>
           ) : undefined}
           tools={

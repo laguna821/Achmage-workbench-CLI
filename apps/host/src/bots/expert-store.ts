@@ -23,6 +23,7 @@ export class ExpertStore {
       CREATE TABLE IF NOT EXISTS experts (
         id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, profile_id TEXT NOT NULL, json TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS expert_file_cleanup (id TEXT PRIMARY KEY, slug TEXT NOT NULL, hash TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS expert_creations (
         id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, profile_id TEXT NOT NULL UNIQUE, json TEXT NOT NULL
       );
@@ -79,6 +80,21 @@ export class ExpertStore {
 
   byProfile(profileId: string): Expert | null {
     return this.row(this.db.prepare("SELECT json, files FROM experts WHERE profile_id = ?").get(profileId) as Row | undefined)?.expert ?? null;
+  }
+
+  pendingMemoryFiles() {
+    return this.db.prepare("SELECT id, slug, hash FROM expert_file_cleanup").all() as { id: string; slug: string; hash: string }[];
+  }
+  finishMemoryFile(id: string) { this.db.prepare("DELETE FROM expert_file_cleanup WHERE id = ?").run(id); }
+
+  forget(id: string, slug: string, memoryHash: string | null) {
+    if (memoryHash) this.db.prepare("INSERT INTO expert_file_cleanup(id, slug, hash) VALUES (?, ?, ?)").run(id, slug, memoryHash);
+    this.db.prepare("DELETE FROM mission_runs WHERE mission_id IN (SELECT id FROM missions WHERE expert_id = ?)").run(id);
+    this.db.prepare("DELETE FROM talk_messages WHERE topic_id IN (SELECT id FROM talk_topics WHERE expert_id = ?)").run(id);
+    this.db.prepare("DELETE FROM talk_requests WHERE talk_id IN (SELECT id FROM talks WHERE expert_id = ?)").run(id);
+    for (const table of ["expert_memory_candidates", "expert_memory_changes", "missions", "talk_settings", "talk_threads", "talk_after", "talks", "talk_topics"])
+      this.db.prepare("DELETE FROM " + table + " WHERE expert_id = ?").run(id);
+    this.db.prepare("DELETE FROM experts WHERE id = ?").run(id);
   }
 
   put(expert: Expert, files: ExpertFiles) {

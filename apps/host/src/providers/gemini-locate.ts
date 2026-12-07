@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { homedir, platform } from "node:os";
 import { win32, posix } from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { engineEnv } from "../engine-env.ts";
 import { commandNames, envValue, launchFor, pathDirs, realFs, type EngineLaunch, type LocateContext } from "../engine-locate.ts";
 
@@ -61,26 +61,35 @@ export function agyCandidates(ctx: Pick<LocateContext, "platform" | "env" | "hom
   if (ctx.platform === "win32") {
     const local = envValue(ctx.env, "LOCALAPPDATA", "win32") ?? p.join(ctx.home, "AppData", "Local");
     take(p.join(local, "agy", "bin", "agy.exe"), "native");
+    take(p.join(local, "agy", "workbench", "agy.exe"), "native");
   } else {
     take(p.join(ctx.home, ".local", "bin", "agy"), "native");
+    take(p.join(ctx.home, ".local", "share", "agy-workbench", "agy"), "native");
   }
   return out;
 }
 
-/** The first agy found that answers `--version` (or the first found at all, with no version). */
+export async function agySupports(binary: AgyBinary, command: "models" | "update", env: NodeJS.ProcessEnv) {
+  try {
+    const result = await run(binary.command, [...binary.args, "--help"], { env: agyEnv({ base: env, launch: binary }), timeout: 8000, windowsHide: true });
+    return stripVTControlCharacters(result.stdout + result.stderr).split(/\r?\n/).some(line => line.trim().split(/\s+/)[0] === command);
+  } catch { return false; }
+}
+
+/** Prefer the newest detected installation. An explicit override has no other candidates. */
 export async function resolveAgy(env: NodeJS.ProcessEnv = process.env): Promise<AgyBinary | null> {
   const candidates = agyCandidates({ platform: platform(), env, home: homedir(), fs: realFs, node: process.execPath });
-  let first: AgyBinary | null = null;
+  let best: AgyBinary | null = null;
   for (const launch of candidates) {
     let version: string | null = null;
     try {
       const { stdout } = await run(launch.command, [...launch.args, "--version"], { timeout: 15_000, windowsHide: true, env: agyEnv({ base: env, launch }) });
       version = /\b\d+\.\d+\.\d+[\w.-]*/.exec(stdout)?.[0] ?? null;
     } catch { /* not runnable: try the next */ }
-    if (version) return { ...launch, version };
-    first ??= { ...launch, version: null };
+    // A stale PATH entry must not hide a newer official install. Equal versions keep PATH precedence.
+    if (!best || (version && (!best.version || !agyVersionOk(best.version, version)))) best = { ...launch, version };
   }
-  return first;
+  return best;
 }
 
 /**
@@ -110,14 +119,18 @@ export function agyEnv(options: { base?: NodeJS.ProcessEnv; launch?: Pick<Engine
  * terminal tab by the person's press (never silently). `WORKBENCH_AGY_INSTALLER` (checks only) runs a
  * local stand-in instead, so no check ever reaches Google.
  */
-export function agyInstallCommand(os: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { shell: string; args: string[]; shown: string } {
+export function agyInstallCommand(os: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, alternate = false): { shell: string; args: string[]; shown: string } {
   const standIn = env.WORKBENCH_AGY_INSTALLER;
   if (standIn) return { shell: process.execPath, args: [standIn], shown: `node ${standIn}` };
   if (os === "win32") {
-    const shown = "irm https://antigravity.google/cli/install.ps1 | iex";
+    const shown = alternate
+      ? "& ([scriptblock]::Create((Invoke-RestMethod https://antigravity.google/cli/install.ps1))) --dir (Join-Path $env:LOCALAPPDATA 'agy/workbench')"
+      : "irm https://antigravity.google/cli/install.ps1 | iex";
     return { shell: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", shown], shown };
   }
-  const shown = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+  const shown = alternate
+    ? 'curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "$HOME/.local/share/agy-workbench"'
+    : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
   return { shell: "/bin/sh", args: ["-c", shown], shown };
 }
 

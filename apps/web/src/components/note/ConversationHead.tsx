@@ -225,7 +225,7 @@ export function ConversationHead({ state, work, session, actions, cwd, raw, onRa
   const models = session ? state.providers[session.provider]?.models ?? [] : [];
   const next = session ? nextModel(models, { model: session.model, effort: session.effort }, inherited) : null;
   // The same plain name the input shows (a default is marked in the menu, not here).
-  const modelLabel = next ? `${plainModelLabel(next.selected.label)}${next.fromRole ? " · 역할" : ""}` : null;
+  const modelLabel = next ? `${plainModelLabel(next.selected.label)}${next.fromRole ? (inherited?.personal ? " · 내 기본" : " · 역할") : ""}` : null;
   // The last answer came from another model than the next request will use: say which is which.
   const changed = Boolean(session?.engineModel && next && session.engineModel !== next.selected.id && session.engineModel !== next.selected.resolvedModel);
   const filed = folderPath(state, work.folderId).map((folder) => folder.name).join(" / ");

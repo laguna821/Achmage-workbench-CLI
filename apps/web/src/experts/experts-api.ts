@@ -12,6 +12,7 @@ const id = (value: string) => encodeURIComponent(value);
 export const expertsApi = (api: Api) => ({
   list: () => api.request<{ experts: Expert[] }>("GET", "/api/experts").then((answer) => answer.experts),
   view: (expertId: string) => api.request<ExpertView>("GET", `/api/experts/${id(expertId)}`),
+  remove: (expertId: string, expectedRevision: number) => api.request("DELETE", "/api/experts/" + id(expertId), { expectedRevision }),
   state: (expertId: string, action: "pause" | "retire" | "restore", expectedRevision: number) => api.request<ExpertView>("POST", `/api/experts/${id(expertId)}/${action}`, { expectedRevision }),
   writeRole: (expertId: string, text: string, expectedRevision: number) => api.request<ExpertView["role"]>("PUT", `/api/experts/${id(expertId)}/role`, { text, expectedRevision }),
   desk: (expertId: string) => api.request<{ session: Session }>("POST", `/api/experts/${id(expertId)}/desk`, {}),

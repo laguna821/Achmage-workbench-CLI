@@ -327,6 +327,8 @@ export class Api {
   exportMarkdown = (sessionId: string, request: ExportMarkdownRequest) => this.request<ExportMarkdownResult>("POST", `/api/sessions/${sessionId}/export`, request);
   createWork = (title: string, folderId: string | null, cwd: string | null) => this.request<Work>("POST", "/api/works", { title, folderId, cwd });
   updateWork = (workId: string, patch: UpdateWorkRequest) => this.request<Work>("PATCH", `/api/works/${workId}`, patch);
+  sessionRemoval = (id: string) => this.request<{ reason: string | null; busy: boolean; messages: number; schedules: number }>("GET", "/api/sessions/" + encodeURIComponent(id) + "/removal");
+  deleteSession = (id: string) => this.request("DELETE", "/api/sessions/" + encodeURIComponent(id));
   deleteWork = (workId: string) => this.request<{ ok: boolean; preservedPath: string }>("DELETE", `/api/works/${workId}`);
   createWorkspace = (workId: string, cwd: string, label?: string) => this.request<Workspace>("POST", `/api/works/${workId}/workspaces`, { cwd, label });
   updateWorkspace = (id: string, patch: UpdateWorkspaceRequest) => this.request<Workspace>("PATCH", `/api/workspaces/${id}`, patch);
@@ -527,7 +529,8 @@ export class Api {
   openExternal = (artifactId: string, target: "ieum" | "default" = "ieum") => this.request<{ app: string }>("POST", `/api/artifacts/${artifactId}/open-external`, { target });
   /** "삭제": to the app's trash (or off the list for a file the app does not manage). `stop`: its AI and proposals were named and may stop. */
   /** The action the person chose: "unlisted" (목록에서 빼기, file untouched) or "trash" (휴지통으로 옮기기). Done exactly, or refused. */
-  removeDocument = (artifactId: string, action: "trash" | "unlisted") => this.request<Artifact>("POST", `/api/artifacts/${artifactId}/remove`, { action });
+  forgetDocument = (id: string) => this.request("DELETE", "/api/artifacts/" + encodeURIComponent(id) + "/registration");
+  removeDocument = (artifactId: string, action: "trash" | "unlisted" | "system-trash") => this.request<Artifact>("POST", `/api/artifacts/${artifactId}/remove`, { action });
   /** What can be done with a document now, as the gateway decides it. */
   documentRemoval = (artifactId: string) => this.request<DocumentRemovalPlan>("GET", `/api/artifacts/${artifactId}/removal`);
   /** 이름 바꾸기: the file renamed inside its folder (same extension); refused with a plain line. Undo = renaming back. */
@@ -740,13 +743,26 @@ export class Api {
   logout = (provider: Provider) => this.request<ProviderStatus>("POST", `/api/providers/${provider}/logout`);
   /** "설치": the engine for this user; progress arrives as provider.status events. */
   installEngine = (provider: Provider) => this.request<ProviderStatus>("POST", `/api/providers/${provider}/install`);
-  refreshProviders = (provider?: Provider) => this.request("POST", `/api/providers/refresh${provider ? `?provider=${provider}` : ""}`);
+  onProviderStatus?: (status: ProviderStatus) => void;
+  refreshProviders = async (provider?: Provider, live = false) => {
+    const query = new URLSearchParams();
+    if (provider) query.set("provider", provider);
+    if (live && provider) query.set("catalog", "live");
+    const statuses = await this.request<ProviderStatus[]>("POST", "/api/providers/refresh?" + query);
+    for (const status of statuses) this.onProviderStatus?.(status);
+    return statuses;
+  };
+  setModelDefault = async (provider: Provider, choice: import("@workbench/contracts").ModelDefault | null) => {
+    const status = await this.request<ProviderStatus>("POST", "/api/providers/model-default", { provider, choice });
+    this.onProviderStatus?.(status);
+    return status;
+  };
   /** What the app uses now (the readout in the window's bottom line); the gateway reads at most once in 30 s. */
   memory = () => this.request<import("@workbench/contracts").AppMemory>("GET", "/api/memory");
   /** "내 MCP 서버와 훅 불러오기" for an engine (설정 › AI 엔진); the engine's status follows by event. */
   /** 설정 › AI 엔진 › Gemini (0.5.6; `unattended` 0.5.7). */
   setGemini = (patch: { googleOptIn?: boolean; unattended?: boolean }) => this.request<ProviderStatus | null>("POST", "/api/providers/gemini/settings", patch);
-  geminiTerminal = (action: "install" | "login", workId: string | null) => this.request<TerminalSession>("POST", "/api/providers/gemini/terminal", { action, workId });
+  geminiTerminal = (action: "install" | "update" | "login", workId: string | null) => this.request<TerminalSession>("POST", "/api/providers/gemini/terminal", { action, workId });
   setPersonalTools = (provider: Provider, on: boolean) => this.request<ProviderStatus | null>("POST", "/api/providers/personal-tools", { provider, on });
   /** "쉬는 엔진 지금 끄기" (B1): every idle engine closes now; how many. */
   closeIdleEngines = () => this.request<{ closed: number }>("POST", "/api/engines/close-idle");

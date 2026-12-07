@@ -155,6 +155,23 @@ describe("memory", () => {
     expect(item).toMatchObject({ runSettings: { expertId: expert.id, memoryRevision: taken.memory.revision } });
   });
 
+  it("deletes a retired desk and memory while preserving the project's lent conversation and role note", () => {
+    const f = setup();
+    const { expert } = make(f);
+    const desk = f.experts.desk(expert.id, "codex");
+    const work = f.manager.createWork({ title: "공동 작업" });
+    const loan = f.manager.createSession(work.id, { provider: "codex", profileId: expert.profileId });
+    f.manager.markTeamMember(loan.id, { teamId: "team-keep", memberId: "other" }, expert.id);
+    expect(() => f.experts.deleteRetired(expert.id, expert.revision)).toThrow();
+    f.experts.retire(expert.id, f.experts.get(expert.id).revision);
+    f.experts.deleteRetired(expert.id, f.experts.get(expert.id).revision);
+    expect(f.manager.view.sessions.get(desk.id)).toBeUndefined();
+    expect(f.manager.view.sessions.get(loan.id)?.teamMember?.memberId).toBe("other");
+    expect(f.manager.view.sessions.get(loan.id)?.expert).toBeUndefined();
+    expect(existsSync(f.experts.rolePath(expert))).toBe(true);
+    expect(existsSync(f.experts.memoryPath(expert))).toBe(false);
+  });
+
   it("drops, takes all, and refuses offers from a retired expert", () => {
     const f = setup();
     const { expert } = make(f);

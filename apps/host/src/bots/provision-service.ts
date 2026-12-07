@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { modelChoiceFor } from "@workbench/contracts";
 import type {
   AgentProfile, CreateSessionRequest, CreateWorkRequest, GrantDraft, GrantSubject, ProjectNote, ProjectWrite, ProposalRevision, ProposalRole,
   ProvisionOperation, ProvisionStepName, Provider, Schedule, Session, Team, TeamMember, Work, WorkbenchEvent,
@@ -30,6 +31,7 @@ export type ExpertSettings = { provider: Provider; profileId: string | null; mod
  * Every hook must be idempotent on its key: a restart may call it again for the same team and revision.
  */
 export type ProvisionHooks = {
+  reassignMember?: (team: Team, memberId: string, replacement: Team['members'][number] | undefined) => void;
   inspectMembers?: (team: Team, roles: ProposalRole[], memberId?: string) => Promise<import("@workbench/contracts").MemberToolReadiness[]>;
   /** Unit B2: the grant for the team; the same (subject, revisionHash) answers the same grant id. */
   createGrant?: (draft: GrantDraft, subject: GrantSubject, workId: string, revisionHash: string) => string | Promise<string>;
@@ -47,10 +49,11 @@ export type FaultPoint = "before" | "between" | "after";
 export class ProvisionFault extends Error {}
 
 export type ProvisionManager = {
+  enginePrefs?: Pick<import("../engine-prefs.ts").EnginePrefs, "modelDefault">;
   recheckTeamApprovals?(team: Team): Promise<void>;
   view: { works: ReadonlyMap<string, Work>; sessions: ReadonlyMap<string, Session> };
   createWork: (request: CreateWorkRequest, fixedId?: string) => Work;
-  createSession: (workId: string, request: CreateSessionRequest, activate: boolean) => Session;
+  createSession: (workId: string, request: CreateSessionRequest, activate: boolean, modelDefault?: import("@workbench/contracts").ModelDefault | null) => Session;
   /** `expertId` (0.5.7 D2): a lent expert's member — the conversation is also marked as that expert's (`Session.expert`). */
   markTeamMember: (sessionId: string, teamMember: { teamId: string; memberId: string }, expertId?: string) => Session;
   profiles: { get: (id: string, provider?: Provider) => AgentProfile; saveTeamProfile: (teamId: string, id: string, input: { name: string; instructions: string }) => AgentProfile };
@@ -197,7 +200,7 @@ export class ProvisionService {
       let profile: AgentProfile | null = null;
       const id = expert?.profileId ?? role.profileId;
       if (id) try { profile = this.options.manager.profiles.get(id, provider); } catch { /* missing profile falls back to the planned role */ }
-      return [role.name, { provider, model: expert?.model ?? profile?.model ?? null, effort: expert?.effort ?? profile?.effort ?? null }];
+      return [role.name, { provider, ...modelChoiceFor(expert ?? {}, profile, this.options.manager.enginePrefs?.modelDefault(provider)) }];
     }));
     return { ...catalog, defaults };
   }
@@ -494,7 +497,7 @@ export class ProvisionService {
       const current = team;
       const session = this.options.transaction(() => {
         if (!profileId) profileId = manager.profiles.saveTeamProfile(current.id, `team-${current.id}-${member.id}`, { name: `${role.name} · 팀원`, instructions: memberInstructions(role, work.title) }).id;
-        const created = manager.createSession(work.id, { provider, purpose: role.name.slice(0, 80), profileId, model, effort, access: "auto", ...(member.startSettings ? { browser: member.startSettings.browser } : {}) }, false);
+        const created = manager.createSession(work.id, { provider, purpose: role.name.slice(0, 80), profileId, model, effort, access: "auto", ...(member.startSettings ? { browser: member.startSettings.browser } : {}) }, false, member.startSettings ? null : manager.enginePrefs?.modelDefault(provider));
         const marked = manager.markTeamMember(created.id, { teamId: current.id, memberId: member.id }, lent);
         team = { ...current, members: current.members.map((entry) => (entry.id === member.id ? { ...entry, sessionId: marked.id, profileId, provider } : entry)), updatedAt: this.now() };
         this.store.saveTeam(team);
@@ -584,6 +587,34 @@ export class ProvisionService {
     const current = this.team(teamId);
     if (enabled) await this.options.manager.recheckTeamApprovals?.(current);
     return this.team(teamId);
+  }
+
+  removeMember(teamId: string, memberId: string, replacementId: string | null, revision: number) {
+    const team = this.team(teamId);
+    const member = team.members.find(entry => entry.id === memberId);
+    if (!member || team.revision !== revision || member.state !== "active" || !["active", "paused"].includes(team.state)) throw new HttpError(409, "team_changed", "팀 구성이 바뀌었습니다. 다시 열어 주세요.");
+    const replacement = team.members.find(entry => entry.id === replacementId && entry.id !== member.id && entry.state === "active");
+    if (replacementId && !replacement) throw new HttpError(409, "member_needed", "현재 팀의 다른 팀원을 골라 주세요.");
+    const session = member.sessionId ? this.options.manager.view.sessions.get(member.sessionId) : null;
+    if (session && !["idle", "error"].includes(session.status)) throw new HttpError(409, "member_running", "팀원 대화를 먼저 멈춰 주세요.");
+    if (!replacement && team.members.filter(entry => entry.state === "active").length < 2) throw new HttpError(409, "last_member", "마지막 팀원은 팀 해산으로 정리해 주세요.");
+    this.options.transaction(() => {
+      this.hooks.reassignMember?.(team, member.id, replacement);
+      const next = team.members.map(entry => entry.id === member.id ? { ...entry, state: "released" as const, reassignedTo: replacement?.id,
+        left: { at: this.now(), proposalId: team.proposalId, line: replacement ? "남은 단계 담당 · " + replacement.name : "팀에서 빠짐" } } : entry);
+      this.store.saveTeam({ ...team, members: next, revision: revision + 1, updatedAt: this.now() });
+      for (const schedule of this.options.manager.schedules.all()) if (schedule.enabled && schedule.sessionId === member.sessionId) this.options.manager.schedules.update(schedule.id, { enabled: false, offReason: "team_disbanded" });
+    });
+    this.changed(team.proposalId, team.workId, team.id);
+    return this.team(teamId);
+  }
+
+  forgetTeam(teamId: string) {
+    const team = this.team(teamId);
+    if (team.state !== "disbanded") throw new HttpError(409, "team_active", "팀을 먼저 해산해 주세요.");
+    this.store.forgetTeam(teamId);
+    this.changed(team.proposalId, team.workId, team.id);
+    return { ok: true };
   }
 
   async disband(teamId: string): Promise<Team> {

@@ -156,6 +156,10 @@ export class ProvisionStore {
     return (this.db.prepare(`SELECT * FROM provisions WHERE work_id = ? AND id != ? AND state IN ('running', 'needs_person')`).all(workId, except) as Row[]).map((row) => this.toOperation(row));
   }
 
+  forgetTeam(id: string) {
+    this.db.prepare("DELETE FROM teams WHERE id = ? AND state = 'disbanded'").run(id);
+  }
+
   addTeam(team: Team, provisionId: string) {
     this.db.prepare(`INSERT INTO teams (id, work_id, provision_id, proposal_id, revision, state, members, grant_id, created_at, updated_at, disbanded_at, local_access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(team.id, team.workId, provisionId, team.proposalId, team.revision, team.state, JSON.stringify(team.members), team.grantId, team.createdAt, team.updatedAt, team.disbandedAt, team.localAccess ? 1 : 0);

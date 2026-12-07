@@ -9,7 +9,7 @@ import { Composer } from "./Composer.tsx";
 import { HomeModes } from "./HomeModes.tsx";
 import { Icon } from "./Icon.tsx";
 import { MenuItem, Popover } from "./Popover.tsx";
-import { ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
+import { modelInheritance, ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
 import { engineChoices } from "../engines.ts";
 import { EngineMark } from "./EngineMark.tsx";
 import { ProjectChoice } from "./ProjectChoice.tsx";
@@ -245,7 +245,7 @@ export function StartView({
           />
         }
         toolsOn={[...(choice.model ? [choice.model] : []), ...(folderName ? [folderName] : []), ...(pick.kind === "work" && target ? [target.title] : [])]}
-        target={<ModelPicker models={state.providers[engine]?.models ?? []} value={choice} onChange={setChoice} onRefresh={() => api.refreshProviders(engine)} />}
+        target={<ModelPicker models={state.providers[engine]?.models ?? []} value={choice} onChange={setChoice} status={state.providers[engine]} inherited={modelInheritance(null, state.providers[engine]?.modelDefault)} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(engine, choice)} onRefresh={live => api.refreshProviders(engine, live)} />}
         tools={
           <>
             <FolderChoice

@@ -14,6 +14,7 @@ import type { Workspaces } from "./workspaces.ts";
 import { gatewayOnly } from "./gateway-env.ts";
 import { withEngineTools } from "./engine-env.ts";
 
+export const SETUP_WORKSPACE = "workbench-engine-setup";
 const MiB = 1024 * 1024;
 /**
  * Scrollback, one bounded copy per place (0.5.3, A6). The gateway's screen model keeps `gateway` lines: what a
@@ -144,7 +145,7 @@ export class Terminals {
   forgetWork(workId: string) {
     for (const [id, entry] of this.records) if (entry.workId === workId && !this.live.has(id)) { this.records.delete(id); this.stored.delete(id); }
   }
-  create(workspaceId: string, request: CreateTerminalRequest, internal: { cwd?: string; environment?: Record<string, string>; color?: string } = {}) {
+  create(workspaceId: string, request: CreateTerminalRequest, internal: { cwd?: string; environment?: Record<string, string>; color?: string; setupHost?: string } = {}) {
     if (!request || typeof request.requestId !== "string" || !/^[\w-]{1,100}$/.test(request.requestId)) throw new HttpError(400, "terminal_request", "터미널 요청 ID가 필요합니다.");
     if (request.shell !== undefined && (typeof request.shell !== "string" || !request.shell || request.shell.length > 4096 || request.shell.includes("\0"))) throw new HttpError(400, "terminal_shell", "실행할 셸 경로를 확인해 주세요.");
     if (request.args !== undefined && (!Array.isArray(request.args) || request.args.length > 64 || request.args.some((arg) => typeof arg !== "string" || arg.length > 8192 || arg.includes("\0")) || !request.shell)) throw new HttpError(400, "terminal_args", "사용자 셸의 인자를 확인해 주세요.");
@@ -155,7 +156,9 @@ export class Terminals {
       return existing;
     }
     if (this.stopping) throw new HttpError(409, "host_stopping", "앱이 종료 중입니다.");
-    const selected = this.spaces.get(workspaceId), space = this.spaces.requireActive(selected.id, selected.workId);
+    const space = internal.setupHost && workspaceId === SETUP_WORKSPACE && internal.cwd
+      ? { workId: SETUP_WORKSPACE, hostId: internal.setupHost, cwd: internal.cwd }
+      : this.spaces.requireActive(workspaceId, this.spaces.get(workspaceId).workId);
     if (!this.binary || !existsSync(this.binary)) throw new HttpError(503, "terminal_unavailable", "이 실행 환경에는 Rust 터미널 실행기가 없습니다. 데스크톱 앱에서 열어 주세요.");
     const refused = terminalAdmission(this.live.size, this.memory());
     if (refused) throw new HttpError(429, "terminal_limit", refused);
@@ -258,7 +261,7 @@ export class Terminals {
   }
   private write(id: string, message: unknown) {
     const entry = this.get(id), running = this.live.get(id);
-    this.spaces.requireActive(entry.workspaceId, entry.workId);
+    if (entry.workspaceId !== SETUP_WORKSPACE) this.spaces.requireActive(entry.workspaceId, entry.workId);
     if (!running || entry.status !== "running") throw new HttpError(409, "terminal_not_running", "실행 중인 터미널이 아닙니다. 이전 출력은 그대로 보존합니다.");
     if (running.child.stdin.writableLength > 1024 * 1024) throw new HttpError(429, "terminal_input_busy", "터미널이 입력을 처리 중입니다. 잠시 뒤 다시 시도해 주세요.");
     running.child.stdin.write(JSON.stringify(message) + "\n");
@@ -272,7 +275,7 @@ export class Terminals {
     if (!Number.isInteger(cols) || !Number.isInteger(rows) || Number(cols) < 2 || Number(cols) > 1000 || Number(rows) < 2 || Number(rows) > 1000) throw new HttpError(400, "terminal_size", "터미널 크기를 확인해 주세요.");
     if (!owner) { this.write(id, { type: "resize", cols, rows }); return { ok: true }; }
     if (!/^[\w:-]{1,160}$/.test(owner.ownerId) || !["claim", "update"].includes(owner.intent)) throw new HttpError(400, "terminal_size_owner", "터미널 화면 식별자를 확인해 주세요.");
-    const entry = this.get(id); this.spaces.requireActive(entry.workspaceId, entry.workId);
+    const entry = this.get(id); if (entry.workspaceId !== SETUP_WORKSPACE) this.spaces.requireActive(entry.workspaceId, entry.workId);
     if (!this.live.has(id) || entry.status !== "running") throw new HttpError(409, "terminal_not_running", "실행 중인 터미널이 아닙니다.");
     let port = this.sizePorts.get(id);
     if (!port) { port = { getSize: () => this.get(id), send: message => this.write(id, message) }; this.sizePorts.set(id, port); }

@@ -735,6 +735,20 @@ export class Store {
     });
   }
 
+  sessionItemCount(id: string): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM items WHERE session_id = ?").get(id)?.n ?? 0);
+  }
+
+  deleteSession(id: string) {
+    this.transaction(() => {
+      this.search.removeSession(id);
+      for (const table of ["items", "requests", "queued_prompts"]) this.db.prepare("DELETE FROM " + table + " WHERE session_id = ?").run(id);
+      for (const handoff of this.handoffs()) if (handoff.sourceSessionId === id || handoff.targetSessionId === id) this.db.prepare("DELETE FROM handoffs WHERE id = ?").run(handoff.id);
+      for (const link of this.links()) if (link.participants.includes(id)) this.db.prepare("DELETE FROM links WHERE id = ?").run(link.id);
+      this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+    });
+  }
+
   saveWork(work: Work) {
     this.db.prepare("INSERT OR REPLACE INTO works (id, json) VALUES (?, ?)").run(work.id, JSON.stringify(work));
     this.indexSafely(() => this.search.put(workEntry(work, this.workExtras?.(work.id) ?? null)));

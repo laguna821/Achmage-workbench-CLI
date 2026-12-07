@@ -10,7 +10,7 @@ import { IconButton } from "./ui/Hig.tsx";
 import { Popover, MenuItem } from "./Popover.tsx";
 import { BrowseStart } from "./BrowseStart.tsx";
 import { EngineTabs } from "./StartView.tsx";
-import { ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
+import { modelInheritance, ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
 export { BrowserSearch } from "./BrowseStart.tsx";
 import { Composer } from "./Composer.tsx";
 import { readDraft, writeDraft } from "../draft.ts";
@@ -281,7 +281,7 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
           let opened = false; await run(async () => { await humanAction({ kind: "navigate", url: browserUrl(input) }); opened = true; }); return opened;
         }}>
           <EngineTabs value={askEngine} onChange={provider => { setAskEngine(provider); setAskChoice({ model: null, effort: null }); }} />
-          <Composer provider={askEngine} draftKey={`browser-start:${pageId}`} placeholder="새 작업의 첫 요청을 입력하세요" busy={false} disabled={!onStart || busy || !!pending} autoFocus onSend={(text) => onStart ? onStart(text, askEngine, askChoice) : Promise.resolve(false)} target={<ModelPicker models={state.providers[askEngine]?.models ?? []} value={askChoice} onChange={setAskChoice} onRefresh={() => api.refreshProviders(askEngine)} />} />
+          <Composer provider={askEngine} draftKey={`browser-start:${pageId}`} placeholder="새 작업의 첫 요청을 입력하세요" busy={false} disabled={!onStart || busy || !!pending} autoFocus onSend={(text) => onStart ? onStart(text, askEngine, askChoice) : Promise.resolve(false)} target={<ModelPicker models={state.providers[askEngine]?.models ?? []} value={askChoice} onChange={setAskChoice} status={state.providers[askEngine]} inherited={modelInheritance(null, state.providers[askEngine]?.modelDefault)} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(askEngine, choice)} onRefresh={live => api.refreshProviders(askEngine, live)} />} />
         </BrowseStart></div> : null}
         {!ready ? <div className="browser-unavailable" role="status"><h2>{connecting || !data.connected ? "웹 탭을 다시 연결하고 있습니다" : "웹 탭을 연결하지 못했습니다"}</h2><p>{page?.url && page.url !== "about:blank" ? page.url : "저장된 페이지를 불러옵니다."}</p>{!connecting && data.connected ? <button type="button" className="button" onClick={() => void reconnect()}>다시 연결</button> : null}</div> : null}
       </div>
@@ -313,7 +313,7 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
       }} />
       <Composer provider={session.provider} draftKey={`browser:${pageId}:${session.id}`} voiceScope={{ workId: session.workId, sessionId: session.id }} voiceReply={transcript?.items.filter(item => item.kind === "assistant" && !item.streaming).map(item => item.kind === "assistant" ? item.text : "").at(-1)} placeholder="이 웹 페이지에서 할 일을 입력하세요" busy={isBusy(session)} waiting={turnRunning(session)} disabled={blocked} steerable={session.provider === "codex"} onSend={send} onStop={() => actions.interrupt(session)}
         target={<span className="composer-group" inert={blocked}>
-          <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} onRefresh={() => api.refreshProviders(session.provider)}
+          <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} status={state.providers[session.provider]} inherited={modelInheritance(null, session.modelDefault)} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(session.provider, choice)} onRefresh={live => api.refreshProviders(session.provider, live)}
             onChange={choice => void run(async () => { setCreatedSession(await api.updateSession(session.id, choice)); })} />
           <Select className="plain agent-engine" label="이 대화의 AI 엔진" value={session.provider} disabled={isBusy(session) || session.queued.length > 0} side="top"
             icon={<EngineMark provider={session.provider} size={14} />} options={ENGINES}

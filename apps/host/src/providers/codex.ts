@@ -484,7 +484,16 @@ export class CodexAdapter implements ProviderAdapter {
     this.userMessages.clear();
   }
 
-  async refreshStatus(): Promise<ProviderStatus> {
+  async refreshStatus(forceCatalog = false): Promise<ProviderStatus> {
+    if (forceCatalog && this.rpc?.running && this.engineIdle()) {
+      const previous = this.rpc, next = await resolveCodex();
+      if (next && previous === this.rpc && this.engineIdle() && (next.path !== this.binary?.path || next.version !== this.binary.version)) {
+        this.cancelIdleStop();
+        this.rpc = null;
+        this.ready = null;
+        previous.stop();
+      }
+    }
     if (!this.rpc?.running) {
       // Explicit refresh: start briefly to read account and usage.
       await this.ensureRunning().catch(() => undefined);
@@ -498,7 +507,7 @@ export class CodexAdapter implements ProviderAdapter {
       const account = await rpc.request<GetAccountResponse>("account/read", { refreshToken: false });
       const login = codexAccountInfo(account);
       const loggedIn = Boolean(login?.signedIn);
-      if (!login?.signedIn || login.account !== this.current.account || login.method !== this.current.loginMethod) this.publish({ models: [] });
+      if (!login?.signedIn || login.account !== this.current.account || login.method !== this.current.loginMethod) this.publish({ models: [], catalog: null });
       this.publish(
         login?.signedIn
           ? { loggedIn, loginMethod: login.method, account: login.account ?? (login.method === "metered" ? "API 키" : null), plan: login.plan }
@@ -515,7 +524,7 @@ export class CodexAdapter implements ProviderAdapter {
         // Refresh even when an earlier catalog exists. Usage lookup failures must
         // not hide a newly available model or prevent this account's model lookup.
         const models = await currentModels(rpc);
-        this.publish({ models: modelsFromList(models, { model: config?.config.model ?? null, effort: config?.config.model_reasoning_effort ?? null }), error: null });
+        this.publish({ models: modelsFromList(models, { model: config?.config.model ?? null, effort: config?.config.model_reasoning_effort ?? null }), catalog: { source: "Codex model/list", checkedAt: Date.now() }, error: null });
         const limits = await rpc.request<GetAccountRateLimitsResponse>("account/rateLimits/read", undefined).catch(() => null);
         if (limits) this.publish({ usage: usageFromSnapshot(limits.rateLimits), usageObservedAt: Date.now() });
       }

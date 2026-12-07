@@ -33,7 +33,7 @@ describe("보관함 documents", () => {
     // The unlisted one: its file was never the app's; only 되돌리기. No 다른 곳에 저장 for a live project.
     const unlisted = screen.getByText("b.md").closest("li")!;
     expect(unlisted.textContent).toContain("목록에서 뺌 · 파일은 그대로");
-    expect([...unlisted.querySelectorAll("button")].map((button) => button.textContent?.trim())).toEqual(["되돌리기"]);
+    expect([...unlisted.querySelectorAll("button")].map((button) => button.textContent?.trim())).toEqual(["되돌리기", "등록 기록 삭제…"]);
     expect(screen.queryByRole("button", { name: "다른 곳에 저장…" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "영구 삭제…" }));
     expect(onPurgeDoc).not.toHaveBeenCalled();

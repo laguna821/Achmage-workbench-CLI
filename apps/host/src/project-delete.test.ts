@@ -15,6 +15,24 @@ function fixture() {
   return { dir, store, manager, work, session, file, artifact, close: async () => { await manager.shutdown(); store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+it("deletes one conversation while keeping the other conversation and project files across restart", async () => {
+  const f = fixture();
+  try {
+    const keep = f.manager.createSession(f.work.id, { provider: "claude" });
+    f.manager.sink.upsertItem(f.session.id, { kind: "user", id: "one", text: "삭제할 기록", at: 5 });
+    f.manager.deleteSession(f.session.id);
+    expect(f.store.search.cached().some(entry => entry.sessionId === f.session.id)).toBe(false);
+    f.manager.sink.upsertItem(f.session.id, { kind: "assistant", id: "late", text: "too late", streaming: false, at: 6 });
+    const reopened = new Store(join(f.dir, "state.sqlite"));
+    try {
+      expect(reopened.sessions().map(s => s.id)).toEqual([keep.id]);
+      expect(reopened.items(f.session.id)).toEqual([]);
+      expect(reopened.artifacts().some(doc => doc.id === f.artifact.id)).toBe(true);
+    } finally { reopened.close(); }
+    expect(readFileSync(f.file, "utf8")).toBe("보존할 문서 원문");
+  } finally { await f.close(); }
+});
+
 it("removes the project's records and search results across restart, preserving files and another project", async () => {
   const f = fixture();
   try {

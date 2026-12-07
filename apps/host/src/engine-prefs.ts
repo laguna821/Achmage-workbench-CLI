@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Provider } from "@workbench/contracts";
+import type { Provider, ModelDefault } from "@workbench/contracts";
 import { writeAtomic } from "./atomic-write.ts";
 
 /**
@@ -11,13 +11,19 @@ import { writeAtomic } from "./atomic-write.ts";
  */
 export class EnginePrefs {
   private readonly file: string;
-  private value: { personalTools: Partial<Record<Provider, boolean>>; gemini?: GeminiSettings };
+  private value: { personalTools: Partial<Record<Provider, boolean>>; gemini?: GeminiSettings; modelDefaults?: Partial<Record<Provider, ModelDefault>> };
   constructor(dataDir: string) {
     this.file = join(dataDir, "engine-prefs.json");
     this.value = { personalTools: {} };
     try {
-      const read = JSON.parse(readFileSync(this.file, "utf8")) as { personalTools?: Record<string, unknown>; gemini?: Record<string, unknown> };
+      const read = JSON.parse(readFileSync(this.file, "utf8")) as { personalTools?: Record<string, unknown>; gemini?: Record<string, unknown>; modelDefaults?: Record<string, ModelDefault> };
       for (const provider of ["claude", "codex"] as const) if (read.personalTools?.[provider] === true) this.value.personalTools[provider] = true;
+      for (const provider of ["claude", "codex", "gemini"] as const) {
+        const value = read.modelDefaults?.[provider];
+        if (value && typeof value.model === "string" && value.model && (value.effort === null || typeof value.effort === "string")) {
+          (this.value.modelDefaults ??= {})[provider] = { model: value.model, effort: value.effort };
+        }
+      }
       if (read.gemini && typeof read.gemini === "object") this.value.gemini = parseGemini(read.gemini);
     } catch { /* Not set yet: every switch off. */ }
   }
@@ -27,6 +33,15 @@ export class EnginePrefs {
     this.value = { ...this.value, gemini: parseGemini({ ...this.gemini(), ...patch }) };
     writeAtomic(this.file, JSON.stringify(this.value, null, 2));
     return this.gemini();
+  }
+  modelDefault(provider: Provider): ModelDefault | null { return this.value.modelDefaults?.[provider] ?? null; }
+  setModelDefault(provider: Provider, choice: ModelDefault | null) {
+    const modelDefaults = { ...this.value.modelDefaults };
+    if (choice) modelDefaults[provider] = choice;
+    else delete modelDefaults[provider];
+    const next = { ...this.value, modelDefaults };
+    writeAtomic(this.file, JSON.stringify(next, null, 2));
+    this.value = next;
   }
   personalTools(provider: Provider) { return this.value.personalTools[provider] === true; }
   setPersonalTools(provider: Provider, on: boolean) {

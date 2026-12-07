@@ -82,6 +82,7 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
   const { view } = data;
   const expert = view.expert;
   const calls = expertsApi(api);
+  const [deleting, setDeleting] = useState(false);
   const [confirm, setConfirm] = useState<"pause" | "retire" | null>(null);
   const [line, setLine] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -117,6 +118,11 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
                   {expert.state !== "retired" ? <button type="button" className="button primary" disabled={phone || Boolean(busy)} title={phone ? PC_ONLY : "책상 대화: 이 전문가와 이어서 이야기하는 대화"} onClick={openDesk}>{busy === "desk" ? "여는 중…" : "책상 대화 열기"}</button> : null}
                   {!phone && expert.state === "active" ? <button type="button" className="button" disabled={Boolean(busy)} onClick={() => setConfirm("pause")}>일시 멈춤</button> : null}
                   {!phone && expert.state !== "active" ? <button type="button" className="button" disabled={Boolean(busy)} onClick={() => run("restore", () => calls.state(expert.id, "restore", expert.revision), expert.state === "retired" ? "다시 불렀습니다. 꺼진 예약은 상시 임무에서 직접 켭니다." : "다시 켰습니다.")}>{expert.state === "retired" ? "다시 부르기" : "다시 켜기"}</button> : null}
+                  {!phone && expert.state === "retired" && <button className="text-button danger" onClick={() => setDeleting(true)}>전문가 삭제…</button>}
+                  {deleting && <ConfirmDialog title={"「" + expert.name + "」 전문가를 삭제할까요?"} lines={[
+                    "전용 대화 " + Object.values(state.sessions).filter(s => s.workId === expert.homeWorkId).length + "개와 임무, Workbench 기억 " + view.memory.lines.length + "줄 및 판 기록을 삭제합니다.",
+                    "다른 프로젝트에 연결된 대화 " + Object.values(state.sessions).filter(s => s.expert?.expertId === expert.id && s.workId !== expert.homeWorkId).length + "개의 전문가 연결을 해제합니다. 프로젝트 결과물과 역할 노트는 보존됩니다."
+                  ]} confirmLabel="연결 해제하고 삭제" onConfirm={() => calls.remove(expert.id, expert.revision).then(() => { onToast?.("전문가를 삭제했습니다."); onChanged(); })} onClose={() => setDeleting(false)} />}
                   {!phone && expert.state !== "retired" ? <button type="button" className="text-button" disabled={Boolean(busy)} onClick={() => setConfirm("retire")}>퇴역</button> : null}
                 </>
               } />

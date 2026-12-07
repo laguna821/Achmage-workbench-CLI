@@ -27,8 +27,12 @@ export function reviewedDraft(base: ProposalRevision, raw: unknown, options: Tea
     if (value.source !== null && (!source || sources.has(source.name))) return invalid("기준 판에 있는 팀원을 확인해 주세요.");
     if (source) sources.add(source.name);
     const provider = providerOf(value.provider);
-    const model = value.model === null ? null : text(value.model, 200, "모델", true);
-    const effort = value.effort === null ? null : text(value.effort, 40, "추론 강도", true);
+    const engine = options.engines.find(entry => entry.provider === provider);
+    const inherited = source ? options.defaults[source.name] : undefined;
+    const defaultModel = (inherited?.provider === provider ? inherited.model : null) ?? engine?.modelDefault?.model;
+    const model = value.model === null ? defaultModel ?? null : text(value.model, 200, "모델", true);
+    const defaultEffort = (inherited?.provider === provider && inherited.model === model ? inherited.effort : null) ?? (engine?.modelDefault?.model === model ? engine?.modelDefault?.effort : null);
+    const effort = value.effort === null ? defaultEffort ?? null : text(value.effort, 40, "추론 강도", true);
     const listed = options.engines.find(engine => engine.provider === provider)?.models.find(entry => entry.id === model);
     if (checkModels && model && !listed) return invalid(`「${name}」의 모델을 이 엔진에서 다시 골라 주세요.`);
     if (effort && (!model || (checkModels && !listed?.efforts.includes(effort)))) return invalid(`「${name}」 모델의 추론 강도를 확인해 주세요.`);

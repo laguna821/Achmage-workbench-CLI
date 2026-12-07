@@ -7,6 +7,7 @@ import { createOnboardingModel, type OnboardingStepId } from "../../../../vendor
 import { isImeComposingKeyboardEvent } from "../../../../vendor/paseo/mobile-web/keyboard-ime.ts";
 import { PALETTES, PALETTE_CREDIT } from "./AppearanceSheet.tsx";
 import { EngineCard, type EngineActions } from "./EngineSetup.tsx";
+import { GeminiCard, type GeminiActions } from "./GeminiSetup.tsx";
 import { Icon } from "./Icon.tsx";
 import { restoreSurfaceFocus } from "./controls/menu-navigation.ts";
 import { usePkm } from "./pkm/PkmContext.tsx";
@@ -45,6 +46,7 @@ const MESSENGERS: { id: ChannelKind; label: string; hint: string }[] = [
 const ready = (status: ProviderStatus | undefined) => Boolean(status?.installed && status.loggedIn);
 
 export type OnboardingProps = {
+  gemini?: GeminiActions;
   providers: Partial<Record<Provider, ProviderStatus>>;
   tools: DocumentTools | null;
   engineActions: EngineActions;
@@ -65,7 +67,7 @@ export type OnboardingProps = {
 };
 
 /** Original Paseo visit fencing and completion model; Workbench owns the existing settings/actions. */
-export function Onboarding({ providers, engineActions, onRefresh, onDone, api, hostLabel = "현재 PC", suspended = false, themePref = "system", onTheme, palette = DEFAULT_SET, onPalette, onOpenMessenger }: OnboardingProps) {
+export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone, api, hostLabel = "현재 PC", suspended = false, themePref = "system", onTheme, palette = DEFAULT_SET, onPalette, onOpenMessenger }: OnboardingProps) {
   const pkm = usePkm();
   const effectiveSuspended = suspended || Boolean(pkm.dialog);
   const done = useRef(onDone); done.current = onDone;
@@ -148,7 +150,7 @@ export function Onboarding({ providers, engineActions, onRefresh, onDone, api, h
   const next = () => last ? model.next(flow.visit) : show(steps[index + 1]!);
   const back = () => show(steps[index - 1]!);
   const finish = () => void model.complete();
-  const anyEngine = ready(providers.claude) || ready(providers.codex);
+  const anyEngine = ready(providers.claude) || ready(providers.codex) || ready(providers.gemini);
   // One filled key per step (I2): with no engine ready the engine rows' keys are the way on, so 'AI 없이 계속' is quiet.
   const quietNext = step === "providers" && !anyEngine;
 
@@ -203,9 +205,10 @@ export function Onboarding({ providers, engineActions, onRefresh, onDone, api, h
           </> : null}
           {step === "providers" ? <>
             <h2 id="onboarding-title" ref={heading} tabIndex={-1}>AI 엔진에 로그인하세요</h2>
-            <p className="onboarding-lead">이 앱은 Claude나 Codex에게 일을 맡깁니다. 하나만 연결해도 됩니다.</p>
+            <p className="onboarding-lead">Claude, Codex, Gemini 중 사용할 엔진을 연결하세요. 하나만 연결해도 됩니다.</p>
             <div className="onboarding-engines">
               {(["claude", "codex"] as const).map(provider => <EngineCard key={provider} provider={provider} status={providers[provider]} actions={engineActions} />)}
+              {gemini ? <GeminiCard status={providers.gemini} actions={gemini} /> : null}
             </div>
             <p className="onboarding-note">로그인은 각 엔진의 로그인 페이지에서 하며, 암호를 이 앱에 넣지 않습니다. <button type="button" className="text-button" onClick={onRefresh}>다시 확인</button></p>
           </> : null}
