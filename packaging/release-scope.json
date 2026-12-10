@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "applicationVersion": "0.6.1",
+  "applicationVersion": "0.6.2",
   "channel": "stable",
-  "label": "0.6.1 · AI 엔진 설정과 프로젝트 정리",
+  "label": "0.6.2 · 연결 한곳과 기본 켜짐",
   "implemented": [
+    "설정 → 연결과 열쇠 버튼(엔진 로그인·내 MCP 서버·Claude 계정 커넥터·기기 상태와 다시 연결), 처음 한 번 묻는 내 도구 불러오기와 서버별 고르기, 새로 연결(서비스 목록·MCP 주소로 추가), 대화 속 다시 로그인 카드, 모든 대화의 브라우저 기본 켜짐과 웹 탭 대기, 말로 부탁하는 그림(Claude·Gemini), 외부 앱 창 고르기 카드, 폴더 안 새 프로젝트, 정확한 실패 표시와 대화 테두리 수정",
     "첫 설정의 공식 Antigravity CLI 설치·업데이트·로그인, 엔진별 모델 새로고침과 기본 강도, 대화·문서·팀·전문가의 개별 정리",
     "Fast Find 사용자 프롬프트·AI 대화 원문 우선 검색, 원문 위치 이동",
     "Apple HIG 기반 공통 컴포넌트·Pretendard Variable·프로젝트/세션/문서 구분·직접 YAML 개요·1/2/4/9분할과 작업 전달",
