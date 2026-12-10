@@ -1,4 +1,5 @@
-import { handshakeFromHeader, protocolHeader, PROTOCOL_HEADER, requireProtocolWrite } from "@workbench/contracts";
+import { handshakeFromHeader, protocolHeader, PROTOCOL_HEADER, requireProtocolWrite, SHELF_REASON_LABEL, type DocSortScope, type ShelfReason
+} from "@workbench/contracts";
 import { HWP_SAVE_BODY_MAX } from "./hwp-codec.ts";
 import { handleDesktopHttp } from "./desktop-http.ts";
 import { restoreLegacyVault, vaultStatus } from "./office-vault.ts";
@@ -838,6 +839,37 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         return sendJson(res, 202, await manager.images.draw(parts[1], parseDrawRequest(await readJson(req))));
       }
       if (parts[0] === "images" && parts[1] && method === "GET" && parts.length === 2) return sendJson(res, 200, manager.images.get(decodeURIComponent(parts[1])));
+      // (0.6.3 D) 문서 / AI 작업 산출물: the person moves documents, clears work files at once, and sorts piled-up documents.
+      if (path === "/api/shelf" && method === "POST") {
+        const body = await readJson(req);
+        if (body.place !== "docs" && body.place !== "work") throw new HttpError(400, "invalid_place", "문서나 AI 작업 산출물 가운데 하나를 골라 주세요.");
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string").slice(0, 5000) : [];
+        return sendJson(res, 200, { artifacts: manager.setShelf(ids, body.place) });
+      }
+      if (path === "/api/shelf/clear" && method === "POST") {
+        const body = await readJson(req);
+        if (typeof body.workId !== "string" || (body.action !== "unlisted" && body.action !== "trash")) throw new HttpError(400, "invalid_clear", "프로젝트와 할 일(목록에서 빼기·휴지통)을 주세요.");
+        const days = typeof body.olderThanDays === "number" && Number.isFinite(body.olderThanDays) && body.olderThanDays > 0 ? Math.floor(body.olderThanDays) : null;
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string").slice(0, 5000) : null;
+        return sendJson(res, 200, manager.clearWorkFiles(body.workId, body.action, { olderThanDays: days, ids }));
+      }
+      if (parts[0] === "doc-sort") {
+        const scopeOf = (value: unknown): DocSortScope => {
+          const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+          if (raw.kind === "all") return { kind: "all" };
+          if ((raw.kind === "folder" || raw.kind === "work") && typeof raw.id === "string" && raw.id) return { kind: raw.kind, id: raw.id };
+          throw new HttpError(400, "invalid_scope", "정리할 범위(전체·폴더·프로젝트)를 주세요.");
+        };
+        if (method === "POST" && parts[1] === "preview" && parts.length === 2) return sendJson(res, 200, manager.docSortPreview(scopeOf((await readJson(req)).scope)));
+        if (method === "POST" && parts[1] === "apply" && parts.length === 2) {
+          const body = await readJson(req);
+          const flip = Array.isArray(body.flip) ? body.flip.filter((reason): reason is ShelfReason => typeof reason === "string" && reason in SHELF_REASON_LABEL) : [];
+          return sendJson(res, 200, manager.docSortApply(scopeOf(body.scope), flip));
+        }
+        if (method === "POST" && parts[1] === "undo" && parts.length === 2) return sendJson(res, 200, manager.docSortUndo());
+        if (method === "GET" && parts[1] === "hint" && parts.length === 2) return sendJson(res, 200, manager.docSortHint());
+        if (method === "POST" && parts[1] === "hint" && parts[2] === "dismiss" && parts.length === 3) return sendJson(res, 200, manager.dismissDocSortHint());
+      }
       // (0.6.3 G3) The engine picked on a card that asked; 설정 › AI 엔진 › 그림을 그릴 엔진 (with agy's remaining quota).
       if (parts[0] === "images" && parts[1] && parts[2] === "engine" && method === "POST" && parts.length === 3) {
         const body = await readJson(req);

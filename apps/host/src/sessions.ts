@@ -1,12 +1,17 @@
 import { systemTrash } from "./system-trash.ts";
 import { drawEngines, type DrawEngines } from "./draw-engines.ts";
 import { answerNames, inWorkFolder, shelfOf, type ShelfEvidence } from "./doc-shelf.ts";
+import { sortPlan, sortPreview } from "./doc-sort.ts";
+
+/** (0.6.3 D) Meta keys: the last 문서 정리's undo record, and whether the after-update line was dealt with. */
+const SORT_UNDO_KEY = "docSort.undo";
+const SORT_HINT_KEY = "docSort.hint";
 import { EnginePrefs } from "./engine-prefs.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { copyOfficeStyleSelection } from "./office-styles.ts";
 import { blankOfficeBytes } from "./office-new.mjs";
-import { BLANK_OFFICE_DOCUMENTS, PROVIDER_LABEL, type NewOfficeDocument, type DrawEngineView, type GeminiQuota, type ShelfPlace, type StepOutput
+import { BLANK_OFFICE_DOCUMENTS, PROVIDER_LABEL, type NewOfficeDocument, type DrawEngineView, type GeminiQuota, type ShelfPlace, type StepOutput, shelfPlace, type DocShelf, type DocSortPreview, type DocSortScope, type ShelfReason, type WorkFilesCleared
 } from "@workbench/contracts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -3425,6 +3430,125 @@ export class SessionManager {
       changed.push(this.documents.setShelf(id, { place, by: "person", reason: "person", at, sessionId: artifact.shelf?.sessionId ?? null }));
     }
     return changed;
+  }
+
+  /** (0.6.3 D) The documents 「문서 정리…」 looks at: every project's, a folder's (with its subfolders) or one project's. */
+  private sortScope(scope: DocSortScope): Artifact[] {
+    let works: Set<string>;
+    if (scope.kind === "work") {
+      this.requireWork(scope.id);
+      works = new Set([scope.id]);
+    } else if (scope.kind === "folder") {
+      if (!this.folders.has(scope.id)) throw new HttpError(404, "folder_not_found", "폴더를 찾지 못했습니다.");
+      const inside = new Set([scope.id]);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const folder of this.folders.values()) if (folder.parentId && inside.has(folder.parentId) && !inside.has(folder.id)) { inside.add(folder.id); grew = true; }
+      }
+      works = new Set([...this.works.values()].filter((work) => work.folderId && inside.has(work.folderId)).map((work) => work.id));
+    } else works = new Set([...this.works.values()].filter((work) => !work.archivedAt).map((work) => work.id));
+    return this.documents.list().filter((artifact) => works.has(artifact.workId) && !artifact.removed && artifact.role !== "project-note");
+  }
+
+  /** (0.6.3 D) What 「문서 정리…」 would do (doc-sort.ts): the same records always give the same preview. */
+  docSortPreview(scope: DocSortScope): DocSortPreview {
+    const cache = { names: new Map<string, Map<string, number>>(), outputs: new Map<string, StepOutput[]>(), answers: new Map<string, string | null>() };
+    return sortPreview(this.sortScope(scope), (artifact) => this.shelfEvidence(artifact, cache).evidence, (workId) => this.works.get(workId)?.title ?? "");
+  }
+
+  /**
+   * (0.6.3 D) Apply 「문서 정리…」: each document to the place its rule says (the groups in `flip` to the other place),
+   * marked as the sort's; a person's placement is untouched. One undo record keeps what each changed document showed.
+   */
+  docSortApply(scope: DocSortScope, flip: ShelfReason[]): { changed: number } {
+    const cache = { names: new Map<string, Map<string, number>>(), outputs: new Map<string, StepOutput[]>(), answers: new Map<string, string | null>() };
+    const { decided } = sortPlan(this.sortScope(scope), (artifact) => this.shelfEvidence(artifact, cache).evidence);
+    const before: { id: string; shelf: DocShelf | null }[] = [];
+    const at = Date.now();
+    for (const { artifact, place: ruled, reason } of decided) {
+      const place: ShelfPlace = flip.includes(reason) ? (ruled === "docs" ? "work" : "docs") : ruled;
+      const now = artifact.shelf;
+      if (now && now.place === place && now.reason === reason && now.by === "sort") continue;
+      if (!now && place === "docs" && reason === "no-evidence") continue;
+      before.push({ id: artifact.id, shelf: now ?? null });
+      this.documents.setShelf(artifact.id, { place, by: "sort", reason, at, sessionId: now?.sessionId ?? this.documents.revisions(artifact.id)[0]?.sessionId ?? null });
+    }
+    if (before.length) this.store.setMeta(SORT_UNDO_KEY, JSON.stringify({ at, before }));
+    this.store.setMeta(SORT_HINT_KEY, "done");
+    this.sortHint = null;
+    return { changed: before.length };
+  }
+
+  /** (0.6.3 D) 「되돌리기」: every document the last 문서 정리 changed shows as it did right before (unless the person moved it since). */
+  docSortUndo(): { restored: number } {
+    let saved: { before?: { id: string; shelf: DocShelf | null }[] } | null = null;
+    try { saved = JSON.parse(this.store.getMeta(SORT_UNDO_KEY) ?? "null"); } catch { saved = null; }
+    let restored = 0;
+    for (const entry of saved?.before ?? []) {
+      const artifact = this.documents.find(entry.id);
+      if (!artifact || artifact.shelf?.by === "person") continue;
+      this.documents.setShelf(entry.id, entry.shelf);
+      restored += 1;
+    }
+    this.store.setMeta(SORT_UNDO_KEY, "null");
+    return { restored };
+  }
+
+  private sortHint: { at: number; value: { docs: number; work: number; show: boolean } } | null = null;
+
+  /**
+   * (0.6.3 D) The one line after the update: "문서 N개 가운데 AI가 만든 중간 파일이 M개 있습니다" — documents no rule has placed
+   * yet (made before 0.6.3) that 문서 정리 would send to AI 작업 산출물. Shown until dismissed or 문서 정리 is applied.
+   */
+  docSortHint(): { docs: number; work: number; show: boolean } {
+    if (this.store.getMeta(SORT_HINT_KEY) === "done") return { docs: 0, work: 0, show: false };
+    if (this.sortHint && Date.now() - this.sortHint.at < 10 * 60_000) return this.sortHint.value;
+    const cache = { names: new Map<string, Map<string, number>>(), outputs: new Map<string, StepOutput[]>(), answers: new Map<string, string | null>() };
+    const all = this.sortScope({ kind: "all" });
+    const unplaced = all.filter((artifact) => !artifact.shelf);
+    const { decided } = sortPlan(unplaced, (artifact) => this.shelfEvidence(artifact, cache).evidence);
+    const work = decided.filter((entry) => entry.place === "work").length;
+    const value = { docs: all.filter((artifact) => shelfPlace(artifact) === "docs").length, work, show: work > 0 };
+    this.sortHint = { at: Date.now(), value };
+    return value;
+  }
+
+  dismissDocSortHint() {
+    this.store.setMeta(SORT_HINT_KEY, "done");
+    this.sortHint = null;
+    return { docs: 0, work: 0, show: false };
+  }
+
+  /**
+   * (0.6.3 D) Clear a project's AI work files at once (or the chosen ones, or those older than N days): off the list, or
+   * to the trash (the system trash where the document's own rules offer it, else the app's). Files open in a tab or used
+   * by a running request are left and counted; documents in 문서 are never touched. One by one through 0.6.1's removal.
+   */
+  clearWorkFiles(workId: string, action: "unlisted" | "trash", options: { olderThanDays?: number | null; ids?: string[] | null } = {}): WorkFilesCleared {
+    this.requireWork(workId);
+    const chosen = options.ids ? new Set(options.ids) : null;
+    const before = options.olderThanDays && options.olderThanDays > 0 ? Date.now() - options.olderThanDays * 86_400_000 : null;
+    const open = new Set(this.documents.registry.list().map((view) => view.artifactId));
+    const writing = new Set([...this.turnDocs.values()].flatMap((ids) => [...ids]));
+    const result: WorkFilesCleared = { done: 0, skipped: { open: 0, busy: 0, refused: 0 } };
+    for (const artifact of this.documents.list()) {
+      if (artifact.workId !== workId || artifact.removed || artifact.role === "project-note" || shelfPlace(artifact) !== "work") continue;
+      if (chosen && !chosen.has(artifact.id)) continue;
+      if (before !== null && artifact.updatedAt >= before) continue;
+      if (open.has(artifact.id)) { result.skipped.open += 1; continue; }
+      if (writing.has(artifact.id)) { result.skipped.busy += 1; continue; }
+      const plan = this.documentRemoval(artifact.id);
+      if (plan.running.length || plan.proposals) { result.skipped.busy += 1; continue; }
+      const how = action === "unlisted" ? (plan.actions.includes("unlisted") ? "unlisted" : null) : plan.actions.includes("system-trash") ? "system-trash" : plan.actions.includes("trash") ? "trash" : null;
+      if (!how) { result.skipped.refused += 1; continue; }
+      try {
+        this.removeDocument(artifact.id, { action: how });
+        result.done += 1;
+      } catch {
+        result.skipped.refused += 1;
+      }
+    }
+    return result;
   }
 
   /** A turn ended: working copies become proposals, and answered handoffs go back to their source. */
