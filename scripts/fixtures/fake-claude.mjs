@@ -33,6 +33,8 @@
 //   "고쳐"  appends to the working copy the request names
 //   "[[hold:<name>]]"  the turn lasts until the file <name> exists in $FAKE_ENGINE_HOLD_DIR (or a stop)
 //   "[[tool <Name> <json>]]"  a tool use decided as Claude Code would (hooks, mode, can_use_tool) — grant checks
+//   "[[marks]]"  steps as Claude Code reports them, nothing run: an MCP call refused with its reason, a search with
+//          no match (not an error), workbench-team saying its step waits and a real error ("Exit code N" last)
 //   "실패해"  the turn fails without an answer, as Claude Code reports an API error (is_error result)
 // Vault notes attached to a request are named back ("받은 노트 사본: …").
 //   In a messenger's own conversation (the remote's rules in the request): "<이름> 프로젝트에서 <일>" and the
@@ -384,6 +386,20 @@ async function runTurn(text) {
     const full = pagePng(300, 260, [31, 158, 117]);
     writeFileSync(join(folder, `full-${stamp}.png`), full);
     step("Read", { file_path: join(folder, `full-${stamp}.png`) }, [{ type: "image", source: { type: "base64", media_type: "image/png", data: full.toString("base64") } }]);
+  }
+  if (text.includes("[[marks]]")) {
+    // Steps as Claude Code reports them (0.6.2 A3/A4), nothing run: an MCP call refused with its reason; a search with
+    // no match (its exit code 1 is not an error to Claude Code); a team tool saying its step waits and a real error,
+    // both failed Bash calls whose output ends with "Exit code N".
+    const step = (name, input, content, failed) => {
+      const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+      send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name, input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+      send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content, is_error: failed }] }, parent_tool_use_id: null, ...base() });
+    };
+    step("mcp__achmage__research_record", { spec: { tags: ["근거"] } }, [{ type: "text", text: "Unknown research request fields: tags" }], true);
+    step("Bash", { command: "rg -n '없는 말' .", description: "찾기" }, "", false);
+    step("Bash", { command: "workbench-team done --note 초안", description: "단계 끝내기" }, "workbench-team: 이 단계는 지금 기다리는 중입니다. 답이나 회신이 오면 Workbench가 요청을 보냅니다.\nExit code 1", true);
+    step("Bash", { command: "rg -n '(' .", description: "찾기" }, "rg: regex parse error:\n    (?:()\n       ^\nerror: unclosed group\nExit code 2", true);
   }
   let browserLine = null;
   if (text.includes("브라우저")) {

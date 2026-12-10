@@ -49,6 +49,8 @@
 //          folders unless excluded, anything with full access) and only inside the temporary folder.
 //   "견본"  a realistic turn for design screenshots: reasoning, a plan, a command with output, a new
 //          file, then an answer with a heading, a list, a table, code and a quote (sample-reply.mjs)
+//   "[[marks]]"  steps that end failed as Codex reports them, nothing run: an MCP call refused with its reason,
+//          a search with no match (exit 1, no output), workbench-team saying its step waits, a real error (exit 2)
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -441,6 +443,15 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
     const ok = answer?.action === "accept";
     const id = `mcp_${++counter}`;
     notify("item/completed", { threadId, turnId, item: { type: "mcpToolCall", id, server: "achmage", tool: "search", status: ok ? "completed" : "failed", arguments: { query: "근거" }, result: null, error: null, durationMs: 5 } });
+  }
+  if (text.includes("[[marks]]")) {
+    // Steps that end "failed" as real Codex reports them (0.6.2 A3/A4), nothing run: an MCP call refused with its
+    // reason, a search that found nothing, a team tool saying its step waits, and a real error.
+    notify("item/completed", { threadId, turnId, item: { type: "mcpToolCall", id: `mcp_${++counter}`, server: "achmage", tool: "research_record", status: "failed", arguments: { spec: { tags: ["근거"] } }, result: { content: [{ type: "text", text: "Unknown research request fields: tags" }], structuredContent: null, _meta: null, isError: true }, error: null, durationMs: 4 } });
+    const step = (line, exitCode, output) => notify("item/completed", { threadId, turnId, item: { type: "commandExecution", id: `cmd_${++counter}`, command: line, cwd: thread.cwd, processId: null, source: "agent", status: "failed", commandActions: [], aggregatedOutput: output, exitCode, durationMs: 9 } });
+    step("/bin/bash -lc \"rg -n '없는 말' .\"", 1, "");
+    step("/bin/bash -lc 'workbench-team done --note 초안'", 1, "workbench-team: 이 단계는 지금 기다리는 중입니다. 답이나 회신이 오면 Workbench가 요청을 보냅니다.\n");
+    step("/bin/bash -lc \"rg -n '(' .\"", 2, "rg: regex parse error:\n    (?:()\n       ^\nerror: unclosed group\n");
   }
   let browserLine = null;
   if (text.includes("브라우저")) {
