@@ -1,3 +1,4 @@
+import { DocSortHint } from "./DocSortHint.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type MutableRefObject } from "react";
 import { ItemIcon } from "../ItemIcon.tsx";
 import type { Folder, NavSortKey, Work } from "@workbench/contracts";
@@ -508,6 +509,7 @@ export function ProjectsLevel({ shared, local, docCount, onChoose, onFolderNew, 
         </div>
       ) : null}
       <div className="nav-scroll side-scroll" ref={scroller}>
+        <DocSortHint shared={shared} />
         <ShortcutsSection shared={shared} />
         <section className="side-section nav-projects" aria-label="프로젝트" ref={lists}>
           {/* The messengers' own places, apart from the person's projects and folders (absent when there is none). */}

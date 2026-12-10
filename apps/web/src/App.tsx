@@ -1,4 +1,5 @@
-import { withParticle } from "@workbench/contracts";
+import { withParticle, shelfPlace, type DocSortScope
+} from "@workbench/contracts";
 import { recentFramesFor, warmTabsFor } from "./editor-pool.ts";
 import { DesktopTargetPicker } from "./components/DesktopTargetPicker.tsx";
 import { DesktopPickContext } from "./components/DesktopPickCard.tsx";
@@ -66,6 +67,8 @@ import { DoneSoundSettings } from "./components/DoneSoundSettings.tsx";
 import { SIDE_WIDTH, readNavigator, type RailDest } from "./components/nav/model.ts";
 import { STARTS_AT_NOW, litPlace, placePrefix, useListFollows, useNavPlace } from "./components/nav/place.ts";
 import { renameFirst } from "./components/nav/menu-order.ts";
+import { DocSortDialog } from "./components/DocSortDialog.tsx";
+import { docsSplit } from "./shelf.ts";
 import { homeMenu } from "./messenger-home.ts";
 import { RightSidebar, sideNoteOf, useRightSidebar } from "./components/right/RightSidebar.tsx";
 import { requestNavigatorFocus } from "./components/nav/focus.ts";
@@ -1475,6 +1478,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         return true;
       } } : {}),
       renameDocument: (artifactId) => setRenamingDoc(stateRef.current.artifacts[artifactId] ?? null),
+      ...(api ? { setShelf: (ids: string[], place: "docs" | "work") => { void api.setShelf(ids, place).then(() => setToast(place === "docs" ? "문서로 올렸습니다." : "AI 작업 산출물로 내렸습니다."), fail); } } : {}),
       ...(sharedBrowser.available ? { openWeb: (url: string, workId?: string) => { void openBrowserRef.current(layoutRef.current.focus, { url, ...(workId ? { workId } : {}) }); } } : {}),
       resendHandoff: async (handoff) => {
         if (!api) return;
@@ -2005,6 +2009,9 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     } catch (error) { fail(error); }
   };
   const [deletingWork, setDeletingWork] = useState<Work | null>(null);
+  // 0.6.3 D: 「문서 정리…」 (every project, a folder's or one project's).
+  const [docSort, setDocSort] = useState<DocSortScope | null>(null);
+  const docSortTitle = (scope: DocSortScope) => scope.kind === "all" ? "모든 프로젝트" : scope.kind === "folder" ? `「${stateRef.current.folders[scope.id]?.name ?? "폴더"}」 폴더` : `「${stateRef.current.works[scope.id]?.title ?? "프로젝트"}」`;
   /** A document AI being renamed (it has no sidebar row to rename in place). */
   const [renamingSession, setRenamingSession] = useState<Session | null>(null);
   const [renamingDoc, setRenamingDoc] = useState<Artifact | null>(null);
@@ -2218,6 +2225,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       { kind: "submenu", label: "새 문서", icon: "file", items: commands.filter(action => action.kind === "document").map(entry) },
       ...commands.filter(action => action.kind === "session" || action.kind === "browser").map(entry), { kind: "separator" },
       ...commands.filter(action => action.kind === "directory" || action.kind === "folder" || (action.kind === "project" && !newProject)).map(entry),
+      // 0.6.3 D: sort the documents of every project here (or of the folder under the pointer).
+      ...(newProject && !api?.isRemote ? [{ kind: "separator" as const }, { kind: "item" as const, label: "문서 정리…", icon: "sort" as const, hint: folder ? `「${folder.name}」` : "모든 프로젝트", onSelect: () => setDocSort(folder ? { kind: "folder", id: folder.id } : { kind: "all" }) }] : []),
     ] };
   }, [creationTarget, runCreateAction, api]);
   openCreate.current = anchor => {
@@ -2359,6 +2368,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           ...(inDesktop ? [{ kind: "item" as const, label: "작업 폴더 열기", icon: "folderOpen" as const, onSelect: () => void openPath(owner.cwd) }] : []),
           { kind: "item", label: "작업 폴더 경로 복사", icon: "copy", onSelect: copy(owner.cwd, "경로를 복사했습니다.") },
           { kind: "separator" },
+          // 0.6.3 D: this project's documents into 문서 and AI 작업 산출물, from its records.
+          ...(api.isRemote ? [] : [{ kind: "item" as const, label: "문서 정리…", icon: "sort" as const, onSelect: () => setDocSort({ kind: "work", id: owner.id }) }, { kind: "separator" as const }]),
           { kind: "item", label: "보관", icon: "archive", hint: "Delete", disabled: busy, disabledReason: "진행 중인 대화가 끝나면 보관할 수 있습니다.", onSelect: () => archive({ kind: "work", id: owner.id }) },
           // Deleting a project (and, on the PC, its folder's files to the trash) is the PC's: shown on a phone with the one line why.
           api.isRemote
@@ -2377,6 +2388,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           { kind: "item", label: "이 폴더에 새 작업", icon: "plus", onSelect: () => startNew(folder.id) },
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "폴더 노트 템플릿…", icon: "page" as const, onSelect: () => setFolderTemplateId(folder.id) }]),
           { kind: "item", label: "하위 정리 폴더 만들기", icon: "folder", onSelect: () => setSidebarPending({ createIn: folder.id }) },
+          // 0.6.3 D: the documents of the projects in this folder (and its subfolders).
+          ...(api.isRemote ? [] : [{ kind: "item" as const, label: "문서 정리…", icon: "sort" as const, onSelect: () => setDocSort({ kind: "folder", id: folder.id }) }]),
           { kind: "item", label: "이름 바꾸기", icon: "edit", hint: "F2", onSelect: () => setSidebarPending({ rename: folder.id }) },
           // Archiving a folder with what is in it (other projects too) stays on the PC.
           ...(api.isRemote ? [] : [{ kind: "separator" as const }, { kind: "item" as const, label: "보관 (안의 것 포함)", icon: "archive" as const, hint: "Delete", onSelect: () => archive({ kind: "folder", id: folder.id }) }]),
@@ -2409,6 +2422,10 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "다른 앱으로 열기", icon: "arrowRight" as const, onSelect: () => void api.openExternal(artifact.id).catch(fail) }]),
           ...(inDesktop ? [{ kind: "item" as const, label: "폴더에서 보기", icon: "folderOpen" as const, onSelect: () => void openPath(artifact.path, true) }] : []),
           { kind: "item", label: "경로 복사", icon: "copy", onSelect: copy(artifact.path, "경로를 복사했습니다.") },
+          // 0.6.3 D: between 문서 and AI 작업 산출물 (kept from then on; the file stays where it is).
+          ...(docsSplit() && artifact.role !== "project-note" ? [{ kind: "separator" as const }, shelfPlace(artifact) === "work"
+            ? { kind: "item" as const, label: "문서로 올리기", icon: "chevronUp" as const, onSelect: () => void api.setShelf([artifact.id], "docs").then(() => setToast("문서로 올렸습니다."), fail) }
+            : { kind: "item" as const, label: "작업 산출물로 내리기", icon: "chevronDown" as const, hint: "AI 작업 산출물", onSelect: () => void api.setShelf([artifact.id], "work").then(() => setToast("AI 작업 산출물로 내렸습니다."), fail) }] : []),
           { kind: "separator" },
           // What the gateway says can be done with this file, asked as the menu opened. Each item
           // sends exactly its own action; 목록에서 빼기 never touches the file.
@@ -2608,6 +2625,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       else startNew(folderId ?? null);
     },
     creationMenu: (owner, x, y, folderId, options) => setContextMenu(creationMenu(layoutRef.current.focus, owner, x, y, folderId, options?.leadProject === true)),
+    ...(api && !api.isRemote ? { docSort: (scope: DocSortScope) => setDocSort(scope) } : {}),
     createFolder: async (name, parentId) => {
       await api?.createFolder(name, parentId).catch(fail);
     },
@@ -3844,6 +3862,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       {sessionDelete && api ? <FromMenu><ConfirmDialog title={"「" + sessionDelete.session.purpose + "」 대화를 삭제할까요?"}
         lines={["Workbench 대화 기록 " + sessionDelete.messages + "개와 예약 " + sessionDelete.schedules + "개를 삭제합니다.", "프로젝트 파일과 엔진 자체 대화 기록은 보존됩니다."]} confirmLabel="대화 삭제" busyLabel="삭제 중…"
         onConfirm={() => api.deleteSession(sessionDelete.session.id)} onClose={() => setSessionDelete(null)} /></FromMenu> : null}
+      {docSort && api ? <DocSortDialog api={api} scope={docSort} title={docSortTitle(docSort)} workOf={(id) => stateRef.current.artifacts[id]?.workId} onClose={() => setDocSort(null)} onToast={setToast} /> : null}
       {deletingWork ? <ProjectDeleteDialog work={deletingWork} sessions={Object.values(state.sessions).filter(session => session.workId === deletingWork.id).length}
         trashedDocuments={Object.values(state.removedArtifacts).filter(artifact => artifact.workId === deletingWork.id && artifact.removed?.kind === "trash").length} onDelete={() => deleteProject(deletingWork)} onClose={() => setDeletingWork(null)} /> : null}
       {newDocument && api ? <NewDocumentDialog api={api} state={state} request={newDocument} onClose={() => setNewDocument(null)} onOpen={artifact => setViewOf(newDocument.paneId, { kind: "document", artifactId: artifact.id, proposalId: null }, artifact)} /> : null}

@@ -1,3 +1,4 @@
+import { docsSplit } from "../shelf.ts";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import { REMARK_BASE } from "../markdown/plugins.ts";
@@ -30,6 +31,8 @@ export type DocActions = {
   renameDocument?: (artifactId: string) => void;
   /** A file link in an answer, on a phone joined to the PC (remote-links.ts): true when it was handled here. */
   openLink?: (href: string) => boolean;
+  /** (0.6.3 D) Move documents between 문서 and AI 작업 산출물 (the conversation's file card: 「문서로 올리기」). */
+  setShelf?: (ids: string[], place: "docs" | "work") => void;
   /** (0.6.3 G4) A web page in an app web tab (Flow from a picture card); absent where web tabs cannot open. */
   openWeb?: (url: string, workId?: string) => void;
 };
@@ -106,8 +109,10 @@ export function FileCard({ artifact, revision, change }: { artifact: Artifact; r
   const newer = artifact.revision > revision;
   const preview = artifact.format === "design" ? <DesignCardThumb artifactId={artifact.id} revision={revision} />
     : isOfficeFormat(artifact.format) ? <OfficeCardThumb artifactId={artifact.id} revision={revision} /> : null;
+  // 0.6.3 D: the conversation shows every file its AI made; one in AI 작업 산출물 says so and can go to 문서 from here.
+  const work = artifact.shelf?.place === "work" && docsSplit();
   // The entry folded to one row (작업 칸, .entry-file): the file and its facts as ruled cells.
-  return (
+  const card = (
     <button type="button" className={`doc-card entry-file${preview ? " with-thumb" : ""}`} data-kind="file" onClick={() => actions.openArtifact(artifact.id)} title={`${artifact.path} 열기`}>
       {preview ?? <FormatBadge format={artifact.format} />}
       <span className="doc-card-name">{artifact.name}</span>
@@ -116,9 +121,17 @@ export function FileCard({ artifact, revision, change }: { artifact: Artifact; r
         <span className="entry-cell">{revision}판</span>
         {newer ? <span className="entry-cell now">지금 {artifact.revision}판</span> : null}
         {artifact.diskState !== "same" ? <span className="entry-cell problem">디스크와 다름</span> : null}
+        {work ? <span className="entry-cell">AI 작업 산출물</span> : null}
       </span>
       <Icon name="arrowRight" size={14} className="doc-card-open" />
     </button>
+  );
+  if (!work || !actions.setShelf) return card;
+  return (
+    <div className="doc-card-row">
+      {card}
+      <button type="button" className="text-button doc-card-promote" title="이 파일을 프로젝트의 「문서」에 보이게 합니다(파일은 그대로)" onClick={() => actions.setShelf!([artifact.id], "docs")}>문서로 올리기</button>
+    </div>
   );
 }
 

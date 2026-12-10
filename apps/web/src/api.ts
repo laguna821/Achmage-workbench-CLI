@@ -506,6 +506,14 @@ export class Api {
   cancelQueued = (sessionId: string, queuedId: string) => this.request<Session>("DELETE", `/api/sessions/${sessionId}/queue/${encodeURIComponent(queuedId)}`);
   /** "그림": draw with GPT Image through Codex; the picture comes back as a card in this conversation. */
   draw = (sessionId: string, request: DrawRequest) => this.request<DrawResult>("POST", `/api/sessions/${sessionId}/images`, request);
+  // 0.6.3 D: 문서 / AI 작업 산출물 — the person moves documents, clears work files at once, sorts piled-up documents.
+  setShelf = (ids: string[], place: import("@workbench/contracts").ShelfPlace) => this.request<{ artifacts: import("@workbench/contracts").Artifact[] }>("POST", "/api/shelf", { ids, place });
+  clearWorkFiles = (body: { workId: string; action: "unlisted" | "trash"; olderThanDays?: number | null; ids?: string[] | null }) => this.request<import("@workbench/contracts").WorkFilesCleared>("POST", "/api/shelf/clear", body);
+  docSortPreview = (scope: import("@workbench/contracts").DocSortScope) => this.request<import("@workbench/contracts").DocSortPreview>("POST", "/api/doc-sort/preview", { scope });
+  docSortApply = (scope: import("@workbench/contracts").DocSortScope, flip: import("@workbench/contracts").ShelfReason[]) => this.request<{ changed: number }>("POST", "/api/doc-sort/apply", { scope, flip });
+  docSortUndo = () => this.request<{ restored: number }>("POST", "/api/doc-sort/undo");
+  docSortHint = () => this.request<{ docs: number; work: number; show: boolean }>("GET", "/api/doc-sort/hint");
+  dismissDocSortHint = () => this.request<{ docs: number; work: number; show: boolean }>("POST", "/api/doc-sort/hint/dismiss");
   handoff = (request: { requestId: string; sourceSessionId: string; targetSessionId: string; text: string; refs: DocRef[]; attachments?: Attachment[] }) =>
     this.request<Handoff>("POST", "/api/handoffs", request);
   /** "다시 보내기": a request the other session did not answer, sent again as a new one. */

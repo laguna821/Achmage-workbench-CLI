@@ -14,6 +14,8 @@ import { ListEmpty } from "./Lists.tsx";
 import { LIST_STOP, typeAhead } from "./focus.ts";
 import { WebRows } from "./WebRows.tsx";
 import { InsideSection } from "./InsideSection.tsx";
+import { WorkFilesSection } from "./WorkFilesSection.tsx";
+import { useDocsSplit } from "../../shelf.ts";
 import { TeamSection } from "../../team/TeamSection.tsx";
 import { LIST_SHOWN, MoreRows, capRows } from "./Lists.tsx";
 
@@ -37,7 +39,9 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
   const field = useRef<HTMLInputElement>(null);
   const [fieldOpen, setFieldOpen] = useState(false);
   const showField = fieldOpen || Boolean(query);
-  const sections = useMemo(() => insideSections(state, work), [state, work]);
+  const split = useDocsSplit();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sections = useMemo(() => insideSections(state, work), [state, work, split]);
   const text = query.trim().toLocaleLowerCase("ko");
   const match = (row: Row) => !text || rowLabel(row).toLocaleLowerCase("ko").includes(text);
   const path = folderPath(state.folders, work.folderId);
@@ -168,6 +172,8 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
         {!sections.chats.length && !sections.docs.length && !(web ? workPages(state, work.id, web).length : sections.web.length) && !text ? <ListEmpty line="이 프로젝트에는 아직 대화도 문서도 없습니다." action="새 대화" onAction={() => actions.newSession({ work })} /> : null}
         {section("chats", "대화", sections.chats, () => actions.newSession({ work }), "이 프로젝트에 새 대화")}
         {section("docs", "문서", sections.docs, creation, "이 프로젝트에 새 문서")}
+        {/* 0.6.3 D: what its AI made while working, apart (folded at first; cleared at once from its menu). */}
+        {split ? <WorkFilesSection shared={shared} work={work} ctx={ctx} match={match} {...(actions.docSort ? { onSort: () => actions.docSort!({ kind: "work", id: work.id }) } : {})} /> : null}
         {web ? <WebRows shared={shared} work={work} web={web} text={text} tabId={ctx.tabId} onKey={(event) => onKey(event, null)} /> : sections.web.length ? section("web", "웹", sections.web, creation, "이 프로젝트에 새 웹 페이지") : null}
         <LinkLines tree={list} />
       </div>

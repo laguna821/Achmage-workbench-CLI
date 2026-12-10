@@ -1,3 +1,4 @@
+import { inShown, type DocsShown } from "./shelf.ts";
 import type { Artifact, BrowserPage, Folder, Session, Work } from "@workbench/contracts";
 import type { State } from "./state.ts";
 import { nestDocs } from "./pages.ts";
@@ -75,11 +76,11 @@ export function workSessions(state: State, workId: string): Session[] {
     .sort((a, b) => a.sort - b.sort || a.createdAt - b.createdAt);
 }
 
-/** Documents of a work, newest change first. */
-export function workDocs(state: State, workId: string): Artifact[] {
+/** Documents of a work, newest change first. (0.6.3 D) 문서 by default; AI 작업 산출물 or both when asked (shelf.ts). */
+export function workDocs(state: State, workId: string, shown: DocsShown = "docs"): Artifact[] {
   return Object.values(state.artifacts)
     // The project's own note is shown on its project page, not among its documents.
-    .filter((artifact) => artifact.workId === workId && artifact.role !== "project-note")
+    .filter((artifact) => artifact.workId === workId && artifact.role !== "project-note" && inShown(artifact, shown))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 

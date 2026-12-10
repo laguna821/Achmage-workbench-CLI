@@ -8,6 +8,7 @@ import { capital, EngineCard, usageWords, type EngineActions } from "./EngineSet
 import { ModelPicker, modelInheritance, type ModelChoice } from "./ModelPicker.tsx";
 import { GeminiCard, type GeminiActions } from "./GeminiSetup.tsx";
 import { DrawEngineRows } from "./DrawEngineSetting.tsx";
+import { setDocsSplit, useDocsSplit } from "../shelf.ts";
 import { PathDetail, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsSheet.tsx";
 import { Segmented } from "./ui/Hig.tsx";
 import { MESSENGER_NEEDS } from "./phone-words.ts";
@@ -206,6 +207,13 @@ export function EditorAiRow({ api }: { api: Api }) {
 }
 
 /** 문서를 열 때: 쪽 보기 first (the default since doc-default) or the editor at once. */
+/** 0.6.3 D: 보기 — documents and AI work files apart (on), or everything as 문서 (the earlier view). */
+export function DocsSplitRow() {
+  const split = useDocsSplit();
+  return <SettingsRow label="AI 작업 산출물 나누기" hint="켜 두면 AI가 일하며 만든 중간 파일을 프로젝트의 「AI 작업 산출물」에 따로 모읍니다. 끄면 나누지 않고 모두 문서로 봅니다. 파일은 어느 쪽이든 그대로입니다."
+    control={<SettingsSwitch label="AI 작업 산출물 나누기" checked={split} onChange={(next) => setDocsSplit(next)} />} />;
+}
+
 export function DocOpenRow() {
   const [choice, setChoice] = useDocOpen();
   const usual = defaultDocOpen();
@@ -257,6 +265,7 @@ export function DocumentsSection({ tools, onInstallIeum, onRefreshTools, onOffic
           detail={<>{row.status.message ? <p className="settings-note">{row.status.message}</p> : null}<PathDetail value={row.status.path ? [row.status.path, row.status.version ? `판 ${row.status.version}` : ""].filter(Boolean).join("\n") : null} label="자세히" /></>} />;
       })}
       <DocOpenRow />
+      <DocsSplitRow />
       <EditorPoolRow />
       {onOfficeSettings ? <SettingsRow label="문서 AI" hint="문서 편집기 안의 AI가 쓰는 엔진과 고치는 방식을 정합니다." control={key("문서 AI 설정…", onOfficeSettings, { haspopup: true })} /> : null}
       {editorAi}

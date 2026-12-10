@@ -9,7 +9,7 @@ import { StateMark } from "../StateMark.tsx";
  * markup for every section, so 웹's rows (WebRows, unit B) and the others (ProjectLevel, unit A) cannot
  * drift apart.
  */
-export function InsideSection({ id, label, count, folded, here, lead, onFold, addLabel, addMenu, onAdd, empty, children, tools, onFiles }: {
+export function InsideSection({ id, label, count, folded, here, lead, onFold, addLabel, addMenu, onAdd, empty, children, tools, onFiles, onMenu }: {
   id: string;
   label: string;
   count: number;
@@ -31,6 +31,8 @@ export function InsideSection({ id, label, count, folded, here, lead, onFold, ad
   tools?: ReactNode;
   /** Files dropped from the computer onto the section (문서: 불러오기). Row drags inside the app are not files. */
   onFiles?: (files: File[]) => void;
+  /** (0.6.3) The section's own menu on a right-click outside its rows (AI 작업 산출물: clearing at once). */
+  onMenu?: (x: number, y: number) => void;
 }) {
   const [over, setOver] = useState(false);
   const files = (event: DragEvent) => Boolean(onFiles) && Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -40,7 +42,13 @@ export function InsideSection({ id, label, count, folded, here, lead, onFold, ad
     onDrop: (event: DragEvent) => { if (!files(event)) return; event.preventDefault(); setOver(false); const list = Array.from(event.dataTransfer.files); if (list.length) onFiles!(list); },
   } : {};
   return (
-    <section className={`nav-inside-section nav-inside-${id}${over ? " hconv-drop" : ""}`} aria-label={`${label} ${count}`} {...drop}>
+    <section className={`nav-inside-section nav-inside-${id}${over ? " hconv-drop" : ""}`} aria-label={`${label} ${count}`} {...drop}
+      onContextMenu={onMenu ? (event) => {
+        if ((event.target as HTMLElement).closest("[data-row-id], input")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onMenu(event.clientX, event.clientY);
+      } : undefined}>
       <div className="nav-inside-head">
         <button type="button" className={`nav-fold${here ? " here" : ""}`} aria-expanded={!folded} aria-current={here ? "location" : undefined} title={folded ? `${label} 펼치기` : `${label} 접기`} onClick={onFold}>
           <Icon name={folded ? "chevronRight" : "chevronDown"} size={13} />

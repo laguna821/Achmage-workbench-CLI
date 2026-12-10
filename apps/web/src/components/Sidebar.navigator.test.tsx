@@ -1012,7 +1012,8 @@ describe("a new project in a folder: a right-click on the list's empty space", (
     const gapUnder = (id: string) => 100 + rows.findIndex((element) => element.dataset.rowId === id) * 32 + 30;
     for (const [id, expected] of [["빈 폴더", "빈 폴더"], ["강의 준비", "수업"], ["과제 채점", "2026-2"], ["논문 메모", null]] as const) {
       fireEvent.contextMenu(tree, { clientX: 40, clientY: gapUnder(id) });
-      expect(creationMenu.mock.calls.at(-1)!.slice(3), id).toEqual([expected]);
+      // 0.6.3 (the owner): on the list of projects, 새 프로젝트 만들기 leads that menu.
+      expect(creationMenu.mock.calls.at(-1)!.slice(3), id).toEqual([expected, { leadProject: true }]);
     }
   });
 });

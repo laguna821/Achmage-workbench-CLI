@@ -572,3 +572,29 @@
     transition: none;
   }
 }
+
+/* 0.6.3 D: 문서 / AI 작업 산출물 — the after-update line, choosing several, the file card's promote key, the search mark. */
+.nav-doc-sort-hint {
+  display: grid;
+  gap: 6px;
+  margin: 6px 8px 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-well, 8px);
+  background: color-mix(in oklab, var(--accent) 10%, transparent);
+  font-size: 12.5px;
+}
+.nav-doc-sort-hint-keys { display: flex; gap: 8px; align-items: center; }
+.nav-pick-row { display: grid; grid-template-columns: 20px 1fr; align-items: center; }
+.nav-pick-row > input { margin: 0 0 0 6px; }
+.nav-pick-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; font-size: 12.5px; }
+.doc-card-row { display: flex; align-items: center; gap: 8px; }
+.doc-card-row > .doc-card { flex: 1 1 auto; min-width: 0; }
+.doc-card-promote { flex: 0 0 auto; white-space: nowrap; }
+.search-work-file { color: var(--muted); }
+.nav-docs-shown { padding: 4px 8px 6px; }
+.doc-sort-dialog { max-width: 560px; }
+.doc-sort-groups { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
+.doc-sort-groups li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.doc-sort-place { color: var(--muted); }
+.doc-sort-works { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 6px 0; }
+.doc-sort-works th, .doc-sort-works td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line, #e4e7ec); }

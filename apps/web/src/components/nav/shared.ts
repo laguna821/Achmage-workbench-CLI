@@ -38,6 +38,8 @@ export type SidebarActions = {
   openMenu: (request: MenuRequest) => void;
   /** Blank documents/designs and parallel sessions in this project, also from empty space. */
   creationMenu?: (work: Work | null, x: number, y: number, folderId?: string | null, options?: { leadProject?: boolean }) => void;
+  /** (0.6.3 D) 「문서 정리…」 for every project, a folder's or one project's (the app's dialog). */
+  docSort?: (scope: import("@workbench/contracts").DocSortScope) => void;
   archive: (target: { kind: "folder" | "work" | "session"; id: string }) => void;
   openSearch: () => void;
   openArchive: () => void;

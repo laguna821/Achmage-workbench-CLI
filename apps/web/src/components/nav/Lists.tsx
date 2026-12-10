@@ -1,3 +1,5 @@
+import { DOCS_SHOWN_OPTIONS, inShown, useDocsSplit, type DocsShown } from "../../shelf.ts";
+import { Segmented } from "../ui/Hig.tsx";
 import { flushSync } from "react-dom";
 import { ItemIcon, artifactKind } from "../ItemIcon.tsx";
 import { memo, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -143,19 +145,22 @@ export function DocsList({ shared }: { shared: NavShared }) {
   const [query, setQuery] = useState("");
   const [fieldOpen, setFieldOpen] = useState(false);
   const [all, setAll] = useState(false);
+  // 0.6.3 D: 문서 first; AI 작업 산출물 or both on the person's pick.
+  const [shownDocs, setShownDocs] = useState<DocsShown>("docs");
+  const split = useDocsSplit();
   const showField = fieldOpen || Boolean(query);
   // Recomputed only when the documents or the projects change (a streamed reply changes sessions only).
   const docs = useMemo(() => {
     const out: { artifact: Artifact; work: Work }[] = [];
     for (const artifact of Object.values(state.artifacts)) {
-      if (artifact.role === "project-note") continue;
+      if (artifact.role === "project-note" || !inShown(artifact, shownDocs, split)) continue;
       const work = state.works[artifact.workId];
       if (!work || workHidden(state, work)) continue;
       out.push({ artifact, work });
     }
     return out.sort((a, b) => b.artifact.updatedAt - a.artifact.updatedAt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.artifacts, state.works, state.folders]);
+  }, [state.artifacts, state.works, state.folders, shownDocs, split]);
   // The documents' AIs, once per change of the sessions (not one scan of every session per row).
   const agents = useMemo(() => {
     const map = new Map<string, Session[]>();
@@ -193,6 +198,7 @@ export function DocsList({ shared }: { shared: NavShared }) {
         <input autoFocus={fieldOpen} value={query} placeholder="문서·프로젝트 이름 찾기" aria-label="문서 찾기" spellCheck={false} onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (query) setQuery(""); else setFieldOpen(false); } else if (event.key === "ArrowDown") { event.preventDefault(); event.currentTarget.closest(".nav-level")?.querySelector<HTMLElement>("[data-list-row]")?.focus(); } }} />
       </label> : null}
+      {split ? <div className="nav-docs-shown"><Segmented<DocsShown> label="보이는 문서" className="small" value={shownDocs} onChange={(value) => { setShownDocs(value); setAll(false); }} options={DOCS_SHOWN_OPTIONS} /></div> : null}
       <div className="nav-scroll side-scroll" role="list" aria-label="모든 프로젝트의 문서">
         {byDate(shown, (entry) => entry.artifact.updatedAt).map((group) => (
           <div key={group.key} role="none">

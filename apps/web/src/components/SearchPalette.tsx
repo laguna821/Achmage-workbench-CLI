@@ -1,3 +1,4 @@
+import { docsSplit } from "../shelf.ts";
 import { searchNeedle, SEARCH_STYLE_LABEL, withParticle } from "@workbench/contracts";
 import { useSearchStyle } from "../search-style.ts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -577,6 +578,8 @@ export function SearchPalette({
             <span className="muted">
               {" "}
               · {hit.kind === "document" && artifact ? `${FORMAT_LABEL[artifact.format]} r${hit.revision ?? artifact.revision}` : SEARCH_KIND_LABEL[hit.kind]}
+              {/* 0.6.3 D: found in both; an AI work file says so. */}
+              {hit.kind === "document" && artifact?.shelf?.place === "work" && docsSplit() ? <span className="search-work-file"> · AI 작업 산출물</span> : null}
             </span>
           </div>
           {hit.snippet ? (

@@ -1,3 +1,4 @@
+import { inShown, type DocsShown } from "./shelf.ts";
 import type { Artifact, Session, Work } from "@workbench/contracts";
 import type { State } from "./state.ts";
 import { folderHidden, sessionHidden, workDocs, workHidden, workSessions } from "./tree.ts";
@@ -173,8 +174,8 @@ export function mindmapSource(state: State, sections: MapSection[], limits = { s
 
 export type DocEntry = { artifact: Artifact; work: Work; pending: number; running: number };
 
-/** "문서": every document of the visible works, the latest change first, with its waiting proposals. */
-export function docEntries(state: State): DocEntry[] {
+/** "문서": every document of the visible works, the latest change first, with its waiting proposals. (0.6.3 D) 문서 by default. */
+export function docEntries(state: State, shown: DocsShown = "docs"): DocEntry[] {
   const pending = new Map<string, number>();
   const running = new Map<string, number>();
   for (const proposal of Object.values(state.proposals)) {
@@ -184,7 +185,7 @@ export function docEntries(state: State): DocEntry[] {
   return Object.values(state.artifacts)
     .flatMap((artifact) => {
       const work = state.works[artifact.workId];
-      return work && !workHidden(state, work) && artifact.role !== "project-note" ? [{ artifact, work, pending: pending.get(artifact.id) ?? 0, running: running.get(artifact.id) ?? 0 }] : [];
+      return work && !workHidden(state, work) && artifact.role !== "project-note" && inShown(artifact, shown) ? [{ artifact, work, pending: pending.get(artifact.id) ?? 0, running: running.get(artifact.id) ?? 0 }] : [];
     })
     .sort((a, b) => b.artifact.updatedAt - a.artifact.updatedAt);
 }

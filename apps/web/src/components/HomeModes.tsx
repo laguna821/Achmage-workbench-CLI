@@ -1,3 +1,4 @@
+import { DOCS_SHOWN_OPTIONS, useDocsSplit, type DocsShown } from "../shelf.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ItemIcon } from "./ItemIcon.tsx";
 import { NowCards } from "../cards/NowCards.tsx";
@@ -679,7 +680,10 @@ function DocsMode({ api, state, open, views, onViews }: { api: Api; state: State
   const keys = useMemo(() => docKeys(state), [state.folders, state.works]);
   const sorts = useMemo(() => docSorts(), []);
   const passes = useProjectFilter(api, state, view.filter);
-  const entries = docEntries(state).filter((entry) => passes(entry.work, entry.artifact.name));
+  // 0.6.3 D: 문서 first; AI 작업 산출물 or both on the person's pick (a list option, not a saved view).
+  const [shownDocs, setShownDocs] = useState<DocsShown>("docs");
+  const split = useDocsSplit();
+  const entries = docEntries(state, split ? shownDocs : "docs").filter((entry) => passes(entry.work, entry.artifact.name));
   const sortRule = view.sort ?? ({ key: "modified", dir: "desc" } as const);
   const ordered = sortItems(entries, sorts.find((entry) => entry.key === sortRule.key) ?? null, sortRule.dir, (entry) => entry.artifact.name);
   const groupDef = keys.find((entry) => entry.key === view.group?.key) ?? null;
@@ -718,7 +722,8 @@ function DocsMode({ api, state, open, views, onViews }: { api: Api; state: State
         }
       />
       <div className="mode-head">
-        <span className="muted">문서 {entries.length}</span>
+        {split ? <Segmented<DocsShown> label="보이는 문서" className="small" value={shownDocs} onChange={setShownDocs} options={DOCS_SHOWN_OPTIONS} /> : null}
+        <span className="muted">{shownDocs === "work" && split ? "AI 작업 산출물" : "문서"} {entries.length}</span>
         {waiting ? <span className="muted">검토할 수정안 {waiting}</span> : null}
       </div>
       <GroupSections
