@@ -8,7 +8,11 @@
 // session draws; the card opens the picture full size, copies its path and puts it into the current
 // Markdown document; "여기에 그림 그리기" in a Markdown document draws and inserts the link where
 // the cursor was, saved as the document's next revision.
-// Usage: node scripts/imagegen-check.ts [outDir] [codex|claude]
+// (0.6.2 B3) "words": a Claude conversation asked "… 개념도 그려 줘" with the switch off — its engine (the stand-in,
+// fake-draw.mjs) runs workbench-draw by itself, without an approval card, the work's Codex drawing session draws, and
+// the card comes back into the Claude conversation with the saved path in Claude's answer; a drawing asked while the
+// drawing session draws waits its turn (no 409). Captured in both finishes, light and dark.
+// Usage: [HOST_ENTRY=apps/host/dist/host.mjs] node scripts/imagegen-check.ts [outDir] [codex|claude|words]
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +23,7 @@ import { chromium, type Page } from "playwright-core";
 import type { Artifact, ImageItem, Provider, Session, TranscriptItem, Work } from "@workbench/contracts";
 
 const outDir = process.argv[2] ?? join(tmpdir(), "wb-imagegen");
-const providers: Provider[] = process.argv[3] === "codex" || process.argv[3] === "claude" ? [process.argv[3]] : ["codex", "claude"];
+const flows: (Provider | "words")[] = process.argv[3] === "codex" || process.argv[3] === "claude" || process.argv[3] === "words" ? [process.argv[3]] : ["codex", "claude", "words"];
 mkdirSync(outDir, { recursive: true });
 const dataDir = mkdtempSync(join(tmpdir(), "workbench-imagegen-"));
 const worksDir = mkdtempSync(join(tmpdir(), "workbench-imagegen-works-"));
@@ -29,7 +33,8 @@ const check = (step: string, ok: boolean, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${step}${detail ? ` — ${detail}` : ""}`);
 };
 
-const child = spawn(process.execPath, ["apps/host/src/main.ts"], {
+// HOST_ENTRY: the built gateway (apps/host/dist/host.mjs), as browse-check.ts takes it.
+const child = spawn(process.execPath, [process.env.HOST_ENTRY ?? "apps/host/src/main.ts"], {
   env: {
     ...process.env,
     WORKBENCH_DATA_DIR: dataDir,
@@ -64,6 +69,12 @@ await api("PUT", "/api/prefs", { prefs: { onboarding: "done", startScreen: "last
 
 const browser = await chromium.launch();
 const logs: string[] = [];
+
+/** The composer's "도구" panel (where the 그림 pill sits since 0.6) open, or closed again. */
+async function toolsPanel(page: Page, open: boolean) {
+  const panel = page.locator(".work-view details.composer-tools:visible").first();
+  if ((await panel.evaluate((element) => (element as HTMLDetailsElement).open).catch(() => open)) !== open) await panel.locator("summary").click();
+}
 
 /** The picture in a card has loaded (a real image, not a broken one). */
 const pictureLoaded = (page: Page, selector: string) =>
@@ -100,7 +111,9 @@ async function flow(provider: Provider) {
     pass("'그림' 알약이 입력창 왼쪽 권한(·컨텍스트) 다음에 있음", order.length >= 2 && order[0]!.includes("access-select") && drawAt > 0, order.join(" | "));
 
     // ── pick a template: drawing turns on, the chip says how and by whom ─────────────────────
-    await page.locator(".draw-pill").click();
+    // (0.6) The pill sits in the composer's "도구" panel.
+    await toolsPanel(page, true);
+    await page.locator(".work-view .draw-pill").click();
     await page.waitForSelector(".draw-menu");
     await page.locator(".draw-menu .draw-template", { hasText: "인포그래픽" }).click();
     await page.locator(".draw-menu .draw-aspect button", { hasText: "가로" }).click();
@@ -109,10 +122,12 @@ async function flow(provider: Provider) {
     const menu = await page.locator(".draw-menu").innerText();
     const switched = await page.locator(".draw-menu .draw-switch input").isChecked();
     await page.keyboard.press("Escape");
+    await toolsPanel(page, false);
     const chip = await page.locator(".work-view .draw-chip").innerText().catch(() => "");
-    const pill = await page.locator(".draw-pill").innerText();
+    const pill = (await page.locator(".work-view .draw-pill").textContent()) ?? "";
     const placeholder = await page.locator(".work-view .composer-input").getAttribute("placeholder");
-    const claudeNote = menu.includes("Claude는 그림을 그리지 못해") && chip.includes("Codex 그림 세션이 그리고") && chip.includes("이 대화에 보입니다");
+    // (0.6.2) The UI says "대화" where it once said "세션" (drawerLabel): the check follows the words on screen.
+    const claudeNote = menu.includes("Claude는 그림을 그리지 못해") && chip.includes("Codex 그림 대화가 그리고") && chip.includes("이 대화에 보입니다");
     pass(
       "템플릿을 고르면 그림이 켜지고 칩·자리표시가 바뀜" + (provider === "claude" ? "(Codex가 그린다는 안내 포함)" : ""),
       switched && chip.includes("그림 · 인포그래픽 · 가로") && pill.includes("인포그래픽") && placeholder === "그릴 그림을 설명하세요" && menu.includes("GPT Image (Codex 전용)") && (provider === "codex" || claudeNote),
@@ -153,7 +168,7 @@ async function flow(provider: Provider) {
       const claudeRequests = (await items(engine.id)).filter((item) => item.kind === "user").length;
       pass(
         "Claude 대화: 이 작업의 Codex '그림' 세션이 그리고, 화면은 Claude 대화에 머묾",
-        Boolean(helper) && card?.image.drawSessionId === helper?.id && after.works.find((entry) => entry.id === work.id)?.activeSessionId === engine.id && claudeRequests === 0 && via.includes("「그림」 Codex 세션이 그림"),
+        Boolean(helper) && card?.image.drawSessionId === helper?.id && after.works.find((entry) => entry.id === work.id)?.activeSessionId === engine.id && claudeRequests === 0 && via.includes("「그림」 Codex 대화가 그림"),
         `helper=${helper?.purpose} active=${after.works.find((entry) => entry.id === work.id)?.activeSessionId === engine.id ? "Claude" : "다른 세션"} via="${via.replace(/\s+/g, " ")}"`,
       );
       pass(
@@ -163,7 +178,8 @@ async function flow(provider: Provider) {
       );
     } else {
       const tag = await page.locator(".turn-request .draw-tag").innerText().catch(() => "");
-      pass("Codex 대화: 이 세션이 그리고 요청에 '그림' 표시", drawers.length === 1 && card?.image.drawSessionId === engine.id && tag.includes("그림 · 인포그래픽"), `tag="${tag}"`);
+      // The tag reads "그림 인포그래픽" now (the separator is no longer a "·").
+      pass("Codex 대화: 이 세션이 그리고 요청에 '그림' 표시", drawers.length === 1 && card?.image.drawSessionId === engine.id && /그림\s*·?\s*인포그래픽/.test(tag), `tag="${tag}"`);
     }
     await idle(card?.image.drawSessionId ?? engine.id);
 
@@ -181,7 +197,8 @@ async function flow(provider: Provider) {
 
     // ── own templates and standing rules (kept in the gateway's data folder) ─────────────────────
     if (provider === "codex") {
-      await page.locator(".draw-pill").click();
+      await toolsPanel(page, true);
+      await page.locator(".work-view .draw-pill").click();
       await page.locator(".draw-menu .draw-label .link", { hasText: "관리" }).click();
       await page.locator(".draw-manager input[aria-label='템플릿 이름']").fill("수업 슬라이드");
       await page.locator(".draw-manager textarea[aria-label='템플릿 내용']").fill("16:9 slide illustration, calm colors");
@@ -194,6 +211,7 @@ async function flow(provider: Provider) {
       await page.locator(".draw-manager .text-button").first().click();
       const mine = await page.locator(".draw-menu .draw-template.mine").innerText().catch(() => "");
       await page.keyboard.press("Escape");
+      await toolsPanel(page, false);
       const stored = JSON.parse(readFileSync(join(dataDir, "image-templates.json"), "utf8")) as { templates: { name: string }[]; rules: string };
       pass("내 템플릿·항상 붙일 규칙이 게이트웨이 데이터 폴더에 저장되고 목록에 나옴", mine === "수업 슬라이드" && stored.templates[0]?.name === "수업 슬라이드" && stored.rules === "No text inside the image.", `${mine} · ${JSON.stringify(stored)}`);
     }
@@ -272,10 +290,12 @@ async function flow(provider: Provider) {
     await page.locator(".doc-header .doc-back").click();
     await page.waitForSelector(".work-view .image-card.status-done");
     await page.waitForTimeout(400);
-    await page.locator(".draw-pill").click();
+    await toolsPanel(page, true);
+    await page.locator(".work-view .draw-pill").click();
     await page.waitForSelector(".draw-menu");
     await shot("12-dark.png");
     await page.keyboard.press("Escape");
+    await toolsPanel(page, false);
     await api("PUT", "/api/prefs", { prefs: { onboarding: "done", startScreen: "last" } });
   } catch (error) {
     pass("실행", false, error instanceof Error ? error.message.split("\n")[0]! : String(error));
@@ -285,8 +305,130 @@ async function flow(provider: Provider) {
   }
 }
 
+/**
+ * (0.6.2 B3) A Claude conversation asked for a picture in words, the switch off: its engine draws with workbench-draw,
+ * the work's Codex drawing session draws, the card comes back here and Claude's answer names the saved file.
+ */
+async function words() {
+  const cwd = join(worksDir, "claude-words");
+  mkdirSync(cwd, { recursive: true });
+  const work = await api<Work>("POST", "/api/works", { title: "말로 그림", cwd });
+  const engine = await api<Session>("POST", `/api/works/${work.id}/sessions`, { provider: "claude", purpose: "수업 준비", access: "ask" });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page.on("console", (message) => message.type() === "error" && logs.push(`[말로 error] ${message.text().slice(0, 200)}`));
+  page.on("pageerror", (error) => logs.push(`[말로 pageerror] ${error.message.slice(0, 200)}`));
+  const shot = (name: string) => page.screenshot({ path: join(outDir, `words-${name}`) });
+  const pass = (step: string, ok: boolean, detail = "") => check(`[말로] ${step}`, ok, detail);
+  const prefs = (more: Record<string, unknown>) => api("PUT", "/api/prefs", { prefs: { onboarding: "done", startScreen: "last", ...more } });
+  try {
+    // Codex's status is known (installed, able to draw) before Claude starts: Claude is told of the tool then.
+    const codexReady = await until(async () => {
+      const codex = (await api<{ providers: { provider: string; installed: boolean; imageGeneration?: boolean | null }[] }>("GET", "/api/snapshot")).providers.find((entry) => entry.provider === "codex");
+      return Boolean(codex?.installed && codex.imageGeneration === true);
+    }, 30_000);
+    await page.addInitScript((id) => localStorage.setItem("workbench.lastWork", id), work.id);
+    await page.goto(`${ready.url}/?token=${ready.token}`);
+    await page.waitForSelector(".composer-input");
+    await page.waitForTimeout(400);
+
+    // The switch stays off; it says that asking in words draws too.
+    await toolsPanel(page, true);
+    const title = await page.locator(".work-view .draw-pill").getAttribute("title");
+    await page.locator(".work-view .draw-pill").click();
+    await page.waitForSelector(".draw-menu");
+    const hint = await page.locator(".draw-menu .draw-words").innerText().catch(() => "");
+    await page.waitForTimeout(150);
+    await shot("01-menu.png");
+    await page.keyboard.press("Escape");
+    await toolsPanel(page, false);
+    pass(
+      "그림 스위치는 꺼진 채이고, 말로 그려 달라고 해도 된다고 알려 줌(툴팁·메뉴)",
+      codexReady && !(await page.locator(".draw-pill.on").count()) && Boolean(title?.includes("말로 그려 달라고 해도 그립니다")) && hint.includes("말로 「그려 줘」라고 해도 그립니다"),
+      `title="${title}" hint="${hint}"`,
+    );
+
+    // Asked in words: Claude runs workbench-draw itself; the card comes back here.
+    const input = page.locator(".work-view .composer-input");
+    await input.fill("이 내용으로 개념도 그려 줘: 물의 순환(증발, 응결, 강수), 가로로");
+    await input.press("Enter");
+    const appeared = await page.waitForSelector(".work-view .image-card", { timeout: 30_000 }).then(() => true).catch(() => false);
+    await shot("02-drawing.png");
+    const drawn = await page.waitForSelector(".work-view .image-card.status-done", { timeout: 30_000 }).then(() => true).catch(() => false);
+    const loaded = await pictureLoaded(page, ".work-view .image-card.status-done .image-card-picture img");
+    const answered = await until(async () => (await snapshot()).sessions.find((entry) => entry.id === engine.id)?.status === "idle" && (await items(engine.id)).some((item) => item.kind === "assistant" && item.text.includes("그림 도구 안내")), 30_000);
+    await page.waitForTimeout(400);
+    await shot("03-card.png");
+    const transcript = await items(engine.id);
+    const answer = transcript.findLast((item): item is Extract<TranscriptItem, { kind: "assistant" }> => item.kind === "assistant")?.text ?? "";
+    const [image] = await images(engine.id);
+    const helper = (await snapshot()).sessions.find((entry) => entry.workId === work.id && entry.provider === "codex" && entry.purpose === "그림");
+    const ran = transcript.find((item) => item.kind === "tool" && item.title.includes("workbench-draw"));
+    const approvals = transcript.filter((item) => item.kind === "approval").length;
+    const switchOff = !(await page.locator(".draw-pill.on").count());
+    pass(
+      "스위치 없이: Claude가 workbench-draw를 스스로 실행(승인 카드 없음)하고 이 작업의 Codex '그림' 대화가 그림",
+      answered && Boolean(ran) && approvals === 0 && switchOff && Boolean(helper) && image?.image.drawSessionId === helper?.id && image.image.originSessionId === engine.id && answer.includes("그림 도구 안내: 받음"),
+      `도구="${ran?.kind === "tool" ? ran.title.slice(0, 90) : "없음"}" 승인=${approvals} helper=${helper?.purpose ?? "없음"}`,
+    );
+    const file = image?.image.path && existsSync(image.image.path) ? readFileSync(image.image.path) : null;
+    pass(
+      "그림 카드가 이 Claude 대화에 나오고(개념도·가로) 작업 폴더 images/에 PNG로 저장",
+      appeared && drawn && loaded && Boolean(file && file.readUInt32BE(0) === 0x89504e47) && image?.image.template === "개념도" && image.image.aspect === "landscape" && image.image.relPath?.startsWith("images/") === true,
+      `${image?.image.relPath} ${image?.image.width}×${image?.image.height} · ${image?.image.template}`,
+    );
+    pass("Claude의 답에 저장한 파일 경로가 있음", Boolean(image?.image.path && answer.includes(`그렸습니다: ${image.image.path}`)), answer.replace(/\s+/g, " ").slice(0, 160));
+    // The drawing session's end said nothing of its own: no bell, no "새 답" of the drawing session (Claude's end tells it).
+    const attention = (await api<{ attention?: { events: { taskRef: { sessionId: string } }[] } }>("GET", "/api/snapshot")).attention?.events ?? [];
+    const told = attention.filter((event) => event.taskRef.sessionId === helper?.id).length;
+    const own = attention.filter((event) => event.taskRef.sessionId === engine.id).length;
+    const topNotice = (await page.locator(".top-notice-text").allInnerTexts().catch(() => [])).join(" | ");
+    pass("그림 대화의 끝은 따로 알리지 않음(알림·'새 답' 없음, Claude 대화의 끝이 알림)", told === 0 && own >= 1 && !topNotice.includes("그림: 새 답"), `그림 대화 알림 ${told}건 · Claude 대화 알림 ${own}건`);
+
+    // The same card in the other looks: classic dark, HIG light and dark, and the menu in HIG dark.
+    await page.locator(".work-view .image-card.status-done").first().scrollIntoViewIfNeeded().catch(() => undefined);
+    for (const [name, look] of [["04-dark.png", { finish: "classic", theme: "dark" }], ["05-hig.png", { finish: "hig", theme: "light" }], ["06-hig-dark.png", { finish: "hig", theme: "dark" }]] as const) {
+      await prefs(look);
+      await page.waitForTimeout(600);
+      await shot(name);
+    }
+    await toolsPanel(page, true);
+    await page.locator(".work-view .draw-pill").click();
+    await page.waitForSelector(".draw-menu");
+    await page.waitForTimeout(200);
+    await shot("07-hig-dark-menu.png");
+    await page.keyboard.press("Escape");
+    await toolsPanel(page, false);
+    await prefs({ finish: "classic", theme: "light" });
+    await page.waitForTimeout(400);
+
+    // While the drawing session draws (slowly), the next drawing waits its turn: no 409, both drawn in order.
+    const slow = await fetch(`${ready.url}/api/sessions/${engine.id}/images`, { method: "POST", headers: { authorization: `Bearer ${ready.token}`, "content-type": "application/json" }, body: JSON.stringify({ requestId: "words-slow", brief: "천천히 그리는 첫 그림" }) });
+    const next = await fetch(`${ready.url}/api/sessions/${engine.id}/images`, { method: "POST", headers: { authorization: `Bearer ${ready.token}`, "content-type": "application/json" }, body: JSON.stringify({ requestId: "words-next", brief: "뒤따르는 둘째 그림" }) });
+    const waitingCard = await page.waitForSelector(".work-view .image-card[data-image-id='words-next'] .image-card-status", { timeout: 5_000 }).then((element) => element.innerText()).catch(() => "");
+    await page.locator(".work-view .image-card[data-image-id='words-next']").scrollIntoViewIfNeeded().catch(() => undefined);
+    await page.waitForTimeout(200);
+    await shot("08-waiting.png");
+    const stopShown = await page.locator(".work-view .image-card[data-image-id='words-next'] button", { hasText: "멈춤" }).count();
+    const both = await until(async () => {
+      const all = await images(engine.id);
+      return ["words-slow", "words-next"].every((id) => all.find((item) => item.image.id === id)?.image.status === "done");
+    }, 30_000);
+    const order = helper ? (await items(helper.id)).filter((item) => item.kind === "user").map((item) => (item.kind === "user" ? item.text : "")) : [];
+    pass(
+      "그림 대화가 그리는 동안 온 그림은 409 없이 '앞선 그림을 기다리는 중'으로 기다렸다가 차례로 그려짐",
+      slow.status === 202 && next.status === 202 && waitingCard.includes("앞선 그림을 기다리는 중") && stopShown === 0 && both && order.indexOf("천천히 그리는 첫 그림") < order.indexOf("뒤따르는 둘째 그림") && order.indexOf("천천히 그리는 첫 그림") >= 0,
+      `${slow.status}/${next.status} · "${waitingCard}" · 순서 ${order.slice(-2).join(" → ")}`,
+    );
+  } catch (error) {
+    pass("실행", false, error instanceof Error ? error.message.split("\n")[0]! : String(error));
+    await page.screenshot({ path: join(outDir, "words-99-failure.png") }).catch(() => undefined);
+  } finally {
+    await page.close();
+  }
+}
+
 try {
-  for (const provider of providers) await flow(provider);
+  for (const name of flows) await (name === "words" ? words() : flow(name));
 } finally {
   writeFileSync(join(outDir, "console.log"), logs.join("\n"));
   writeFileSync(join(outDir, "results.json"), JSON.stringify(results, null, 2));
