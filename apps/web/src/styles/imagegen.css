@@ -360,16 +360,16 @@
   place-items: center;
   gap: 2px;
   aspect-ratio: 1 / 1;
-  border: 1px dashed var(--line, #d0d5dd);
+  border: 1px dashed var(--line);
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   word-break: break-all;
   padding: 4px;
 }
 .image-card-note-line {
   margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--muted, #667085);
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 .image-card-layers-pick input[hidden] {
   display: none;
@@ -579,14 +579,14 @@
   gap: 6px;
   margin: 6px 8px 8px;
   padding: 8px 10px;
-  border-radius: var(--radius-well, 8px);
+  border-radius: var(--radius-well);
   background: color-mix(in oklab, var(--accent) 10%, transparent);
-  font-size: 12.5px;
+  font-size: var(--text-label);
 }
 .nav-doc-sort-hint-keys { display: flex; gap: 8px; align-items: center; }
 .nav-pick-row { display: grid; grid-template-columns: 20px 1fr; align-items: center; }
 .nav-pick-row > input { margin: 0 0 0 6px; }
-.nav-pick-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; font-size: 12.5px; }
+.nav-pick-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; font-size: var(--text-label); }
 .doc-card-row { display: flex; align-items: center; gap: 8px; }
 .doc-card-row > .doc-card { flex: 1 1 auto; min-width: 0; }
 .doc-card-promote { flex: 0 0 auto; white-space: nowrap; }
@@ -596,5 +596,5 @@
 .doc-sort-groups { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
 .doc-sort-groups li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .doc-sort-place { color: var(--muted); }
-.doc-sort-works { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 6px 0; }
-.doc-sort-works th, .doc-sort-works td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line, #e4e7ec); }
+.doc-sort-works { width: 100%; border-collapse: collapse; font-size: var(--text-label); margin: 6px 0; }
+.doc-sort-works th, .doc-sort-works td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); }
