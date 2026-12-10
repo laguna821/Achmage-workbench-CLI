@@ -579,7 +579,9 @@ export type TranscriptItem = (
        * 0.6.2 E2: the engine asked for an app window (workbench-desktop) before one was chosen for this conversation. `open`:
        * the card lets the person pick one here; `picked` once a window is connected; `closed` when it is no longer asked for.
        */
-      desktopPick?: "open" | "picked" | "closed" }
+      desktopPick?: "open" | "picked" | "closed"
+      /** 0.6.2 E1: a tool call failed because its server needs a sign-in — the card offers 다시 로그인. */
+      signIn?: import("./connections.ts").SignInNeed }
   /** A document this turn created or changed, opened in the central area. */
   | { kind: "artifact"; id: string; artifactId: string; revision: number; change: "created" | "modified"; at: number }
   | { kind: "proposal"; id: string; proposalId: string; at: number }
@@ -699,6 +701,8 @@ export type WorkbenchEvent =
   | { type: "attention.changed" }
   /** The messenger channel changed (pairing, a paired chat, a bot's connection): the screen fetches it again. */
   | { type: "channels.changed" }
+  /** 0.6.2 D: the person's tools — a choice, a status read or a sign-in — changed: 설정 › 연결 fetches it again. */
+  | { type: "connections.changed" }
   /** An expert changed (record, role note, memory, candidates; 0.5.7): the screen fetches it again (null: the list). */
   | { type: "experts.changed"; expertId: string | null; /** (C3) a mission of it changed (record, state, a run). */ missionId?: string; /** (0.5.8 52a) a topic or a talk of it changed; the attention count moved. */ topicId?: string; talkId?: string; attention?: boolean; /** (0.5.8 54a) a 원탁 changed. */ tableId?: string }
   /** The resource manager's line or limit changed (0.5.3). */
@@ -1238,6 +1242,7 @@ export * from "./bookmarks.ts";
 export * from "./recovery.ts";
 export * from "./search.ts";
 export * from "./setup.ts";
+export * from "./connections.ts";
 export * from "./calendar.ts";
 export * from "./home-views.ts";
 export * from "./navigator.ts";

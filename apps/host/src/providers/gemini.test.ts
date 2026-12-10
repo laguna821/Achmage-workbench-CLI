@@ -206,6 +206,35 @@ describe("Gemini ACP client — against the stand-in agy", () => {
     expect(adapter.status().models.map((model) => model.id)).toEqual(["standin-pro", "standin-flash"]);
   }, 60_000);
 
+  it("0.6.2 C: the person's stdio servers follow Workbench's own once they chose them for Gemini (env as configured, each name once); never under a grant or unattended", async () => {
+    const stdio: import("../personal-tools.ts").PersonalStdio[] = [
+      { name: "achmage", command: "achmage-mcp", args: ["serve"], env: { ACHMAGE_HOME: "/data/a" }, from: "claude" },
+      { name: "workbench-tools", command: "not-ours", args: [], env: {}, from: "codex" },
+      { name: "lightpanda", command: "lightpanda", args: ["mcp"], env: {}, from: "codex" },
+    ];
+    let choice = { on: false, hooks: false, off: ["lightpanda"] };
+    let concerned = false;
+    const policy = { governed: () => false, concerns: () => concerned, decide: () => ({ decision: "ask" as const }) };
+    const adapter = make({}, {}, { personalTools: () => choice, personalStdio: async () => stdio, policy });
+    const opened = () => log().filter((entry) => entry.method === "session/new").map((entry) => entry.params?.mcpServers as { name: string; command: string; env: { name: string; value: string }[] }[]);
+    await adapter.send(session({ id: "s1" }), work(), "안녕", "k1");
+    expect(await until(() => ended("s1").length === 1)).toBe(true);
+    // Not chosen (never answered, 나중에): Workbench's own only, as 0.6.1.
+    expect(opened()[0]!.map((server) => server.name)).toEqual(["workbench-tools"]);
+    choice = { on: true, hooks: false, off: ["lightpanda"] };
+    adapter.personalToolsChanged();
+    await adapter.send(session({ id: "s2" }), work(), "안녕", "k2");
+    expect(await until(() => ended("s2").length === 1)).toBe(true);
+    expect(opened()[1]!.map((server) => server.name)).toEqual(["workbench-tools", "achmage"]);
+    expect(opened()[1]![1]).toMatchObject({ command: "achmage-mcp", env: [{ name: "ACHMAGE_HOME", value: "/data/a" }] });
+    expect(adapter.memberMcp(session({ id: "s2" }))).toEqual([{ name: "workbench-tools", state: "supplied" }, { name: "achmage", state: "supplied" }]);
+    // A request nobody watches (or under a grant): Workbench's own only, whatever was chosen.
+    concerned = true;
+    await adapter.send(session({ id: "s3" }), work(), "안녕", "k3");
+    expect(await until(() => ended("s3").length === 1)).toBe(true);
+    expect(opened()[2]!.map((server) => server.name)).toEqual(["workbench-tools"]);
+  }, 90_000);
+
   it("묻기: a file edit asks with an approval card; accepted, it becomes a completed file change with its diff", async () => {
     const adapter = make();
     await adapter.send(session(), work(), "파일 고쳐 줘", "k1");

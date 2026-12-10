@@ -45,6 +45,7 @@ import { isImage, mentionFiles } from "../attachments.ts";
 import type { BrowserEngineHooks } from "../browse.ts";
 import { CodexChildren } from "./codex-children.ts";
 import { spawnEngine } from "../resources/engine-scope.ts";
+import { codexThreadOverrides, engineChoice, toolPlan } from "../personal-tools.ts";
 
 const CLIENT_VERSION = "0.1.0";
 
@@ -205,8 +206,11 @@ export class CodexAdapter implements ProviderAdapter {
   private readonly idleMs: number;
   /** The app-server stops after this when none of its conversations is on screen (A11). */
   private readonly offScreenIdleMs: number;
-  /** "내 MCP 서버와 훅 불러오기" (설정 › AI 엔진): off by default in the public build (owner, 2026-11-16). */
-  private readonly personalTools: () => boolean;
+  /**
+   * The person's own tools for Codex (0.6.2 C, engine-prefs.ts): off by default in the public build (owner,
+   * 2026-11-16); a boolean is 0.5.3's switch (tests).
+   */
+  private readonly personalTools: () => boolean | import("@workbench/contracts").PersonalEngineChoice;
   /** The conversations some window shows now. */
   private shown: ReadonlySet<string> = new Set();
   /** The idle stop after use (not the short one after a status read): when it started counting. */
@@ -230,10 +234,10 @@ export class CodexAdapter implements ProviderAdapter {
   /** sessionId -> its work folder (relative paths in an approval are taken against it). */
   private readonly sessionCwd = new Map<string, string>();
 
-  constructor(sink: AdapterSink, options?: { approvalPolicy?: string; sandbox?: string; idleMs?: number; offScreenIdleMs?: number; browser?: BrowserEngineHooks | null; launch?: CodexLaunch; personalTools?: () => boolean; policy?: PolicyHook | null }) {
+  constructor(sink: AdapterSink, options?: { approvalPolicy?: string; sandbox?: string; idleMs?: number; offScreenIdleMs?: number; browser?: BrowserEngineHooks | null; launch?: CodexLaunch; personalTools?: () => boolean | import("@workbench/contracts").PersonalEngineChoice; policy?: PolicyHook | null }) {
     this.sink = sink;
     this.personalTools = options?.personalTools ?? (() => false);
-    this.current = { ...this.current, personalTools: this.personalTools() };
+    this.current = { ...this.current, personalTools: engineChoice(this.personalTools()).on };
     this.children = new CodexChildren({ rpc: () => this.rpc, root: id => this.threads.get(id), request: id => this.turnRequests.get(id) ?? null, publish: (id, tasks, source) => this.sink.nativeTasks?.(id, tasks, source) });
     this.forced = { approvalPolicy: options?.approvalPolicy, sandbox: options?.sandbox };
     this.idleMs = options?.idleMs ?? 10 * 60_000;
@@ -270,26 +274,25 @@ export class CodexAdapter implements ProviderAdapter {
     return this.activeTurns.size === 0 && !this.children.hasActive() && this.approvals.size === 0 && !this.pendingLogin;
   }
 
-  /** The switch changed: the status says so; an idle app-server stops so threads are resumed with it. */
+  /** The choice changed: the status says so; an idle app-server stops so threads are resumed with it. */
   personalToolsChanged() {
-    this.publish({ personalTools: this.personalTools() });
+    this.publish({ personalTools: engineChoice(this.personalTools()).on });
     this.closeIdleEngines();
   }
 
   /**
-   * A thread's config overrides: with the switch off, each MCP server the effective config names (the
-   * person's config.toml and the project's) is turned off for the thread, and hooks too. Null: nothing to pass.
+   * A thread's config overrides (0.6.2 C: personal-tools.ts decides). Without the person's tools each MCP server the
+   * effective config names (the person's config.toml and the project's) is turned off for the thread, and hooks too;
+   * with them only the servers switched off, and hooks unless kept. Null: nothing to pass.
    */
   private async threadConfig(cwd: string, sessionId?: string): Promise<Record<string, boolean> | null> {
     // 0.5.7 B2 (fourth look F3): a thread started or resumed for a conversation under a grant (or unattended) leaves the
-    // person's own MCP servers and hooks off, whatever the setting says.
+    // person's own MCP servers and hooks off, whatever the setting says; a local team member keeps its servers (0.5.8).
     const local = Boolean(sessionId && this.policy?.localTools?.(sessionId));
-    if (!local && this.personalTools() && !(sessionId && this.policy?.concerns(sessionId))) return null;
+    const plan = toolPlan(this.personalTools(), { local, concerned: Boolean(sessionId && this.policy?.concerns(sessionId)) });
+    if (plan.personal && !local && plan.hooks && !plan.denied.length) return null;
     const config = await this.rpc?.request<ConfigReadResponse>("config/read", { cwd }).catch(() => null);
-    const servers = (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers;
-    const names = servers && typeof servers === "object" ? Object.keys(servers).filter((name) => /^[A-Za-z0-9_-]+$/.test(name)) : [];
-    const configured = servers as Record<string, { enabled?: boolean } | null> | undefined;
-    return { ...Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, local && configured?.[name]?.enabled !== false])), "features.codex_hooks": false };
+    return codexThreadOverrides(plan, local, (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers as Record<string, unknown> | undefined);
   }
 
   /** thread/start or thread/resume with the overrides; a Codex that refuses the hooks key is asked again without it. */

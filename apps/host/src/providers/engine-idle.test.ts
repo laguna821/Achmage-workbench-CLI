@@ -220,3 +220,49 @@ describe("the public default loads no personal MCP servers or hooks (owner 2026-
     expect(resumed.config).toBeNull();
   }, 30_000);
 });
+
+describe("0.6.2 C: 고르기 — the person's chosen servers only, hooks by their own box", () => {
+  const settingsOf = (args: string[]) => args.find((arg) => arg.startsWith("--settings="))?.slice(11) ?? args[args.indexOf("--settings") + 1]!;
+
+  it("Claude: non-strict with the unchecked names denied (a connector too) and hooks off; a changed choice replaces the idle process at the next message", async () => {
+    const { cwd, starts } = setup();
+    const { items, patches, sink } = recorder();
+    let choice = { on: true, hooks: false, off: ["lightpanda", "claude.ai Notion"] };
+    const adapter = new ClaudeAdapter(sink, { idleMs: 60_000, personalTools: () => choice });
+    adapters.push(adapter);
+    const s = session("s-pick", "claude");
+    await adapter.send(s, work(cwd), "안녕", "p-1");
+    expect(await until(() => turnEnds(items, s.id) === 1)).toBe(true);
+    const first = starts().filter((entry) => entry.session)[0]!.args!;
+    expect(first).not.toContain("--strict-mcp-config");
+    expect(JSON.parse(settingsOf(first))).toEqual({ disableAllHooks: true, deniedMcpServers: [{ serverName: "claude.ai Notion" }, { serverName: "lightpanda" }] });
+    expect(adapter.status().personalTools).toBe(true);
+    // Everything switched back on (예): the idle process is replaced, the conversation resumed with nothing passed.
+    choice = { on: true, hooks: true, off: [] };
+    const native = patches.find((entry) => entry.patch.nativeSessionId)?.patch.nativeSessionId;
+    await adapter.send({ ...s, nativeSessionId: native! }, work(cwd), "다시", "p-2");
+    expect(await until(() => turnEnds(items, s.id) === 2)).toBe(true);
+    const second = starts().filter((entry) => entry.session)[1]!.args!;
+    expect(second).not.toContain("--strict-mcp-config");
+    expect(second.some((arg) => arg.startsWith("--settings"))).toBe(false);
+    expect(second.some((arg, index) => arg === `--resume=${native}` || (arg === "--resume" && second[index + 1] === native))).toBe(true);
+  }, 30_000);
+
+  it("Codex: only the unchecked server is turned off for the thread; with hooks unchecked they are off too", async () => {
+    const { cwd, starts } = setup();
+    vi.stubEnv("FAKE_CODEX_MCP_SERVERS", "achmage,lightpanda");
+    const { items, sink } = recorder();
+    let choice = { on: true, hooks: true, off: ["lightpanda"] };
+    const adapter = new CodexAdapter(sink, { idleMs: 60_000, personalTools: () => choice });
+    adapters.push(adapter);
+    await adapter.send(session("s-cx-pick", "codex"), work(cwd), "안녕", "y-1");
+    expect(await until(() => turnEnds(items, "s-cx-pick") === 1)).toBe(true);
+    choice = { on: true, hooks: false, off: ["lightpanda"] };
+    await adapter.send(session("s-cx-pick-2", "codex"), work(cwd), "안녕", "y-2");
+    expect(await until(() => turnEnds(items, "s-cx-pick-2") === 1)).toBe(true);
+    expect(starts().filter((entry) => entry.engine === "codex" && entry.method).map((entry) => entry.config)).toEqual([
+      { "mcp_servers.lightpanda.enabled": false },
+      { "mcp_servers.lightpanda.enabled": false, "features.codex_hooks": false },
+    ]);
+  }, 30_000);
+});

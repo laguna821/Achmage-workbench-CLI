@@ -36,6 +36,7 @@ import type { BrowserEngineHooks } from "../browse.ts";
 import { MODEL_CACHE_TTL, modelCacheKey, readModelCache } from "./model-cache.ts";
 import { ClaudeChildren } from "./claude-children.ts";
 import { engineScope, spawnEngine } from "../resources/engine-scope.ts";
+import { claudeToolOptions, engineChoice, planKey, toolPlan, type ToolPlan } from "../personal-tools.ts";
 
 const run = promisify(execFile);
 
@@ -123,6 +124,8 @@ type Runtime = {
   planning: boolean;
   /** Started with the person's own MCP servers and hooks (never under a grant, B2). */
   personal: boolean;
+  /** 0.6.2 C: the whole plan it was started with (servers switched off, hooks): another plan replaces it when idle. */
+  tools: string;
 };
 
 /** What each access means to Claude Code. */
@@ -221,8 +224,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   private readonly idleMs: number;
   /** An idle engine of a conversation not on screen is closed after this (A11). */
   private readonly offScreenIdleMs: number;
-  /** "내 MCP 서버와 훅 불러오기" (설정 › AI 엔진): off by default in the public build (owner, 2026-11-16). */
-  private readonly personalTools: () => boolean;
+  /**
+   * The person's own tools for Claude (0.6.2 C, engine-prefs.ts): off by default in the public build (owner,
+   * 2026-11-16); a boolean is 0.5.3's switch (tests).
+   */
+  private readonly personalTools: () => boolean | import("@workbench/contracts").PersonalEngineChoice;
   /** The conversations some window shows now (the window says, `shownChanged`). */
   private shown: ReadonlySet<string> = new Set();
   private readonly usage = new Map<string, UsageWindow>();
@@ -245,11 +251,11 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   constructor(
     sink: AdapterSink,
-    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean; policy?: PolicyHook | null },
+    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean | import("@workbench/contracts").PersonalEngineChoice; policy?: PolicyHook | null },
   ) {
     this.sink = sink;
     this.personalTools = options?.personalTools ?? (() => false);
-    this.current = { ...this.current, personalTools: this.personalTools() };
+    this.current = { ...this.current, personalTools: engineChoice(this.personalTools()).on };
     this.idleMs = options?.idleMs ?? 10 * 60_000;
     this.offScreenIdleMs = Math.min(this.idleMs, options?.offScreenIdleMs ?? OFF_SCREEN_IDLE_MS);
     this.modelCache = options?.modelCacheFile ?? null;
@@ -624,7 +630,11 @@ export class ClaudeAdapter implements ProviderAdapter {
       idleSince: Date.now(),
       planning: Boolean(session.plan),
       personal: this.personalFor(session.id),
+      tools: "",
     };
+    // 0.6.2 C: the person's own tools for this conversation (personal-tools.ts decides; see `toolPlanFor`).
+    const tools = this.toolPlanFor(session.id);
+    runtime.tools = planKey(tools);
     runtime.children = new ClaudeChildren(session.nativeSessionId, {
       query: () => this.runtimes.get(session.id) === runtime ? runtime.query : null,
       publish: (tasks, source) => this.sink.nativeTasks?.(session.id, tasks, source),
@@ -733,9 +743,8 @@ export class ClaudeAdapter implements ProviderAdapter {
         // user settings themselves stay (permissions, model, env, CLAUDE.md, skills); Workbench's own hooks
         // (context card, vault guard) are SDK callbacks, not settings hooks, and keep running.
         // 0.5.7 B2 (fourth look F3): a conversation under a grant, or a request nobody watches, never loads the person's
-        // own MCP servers and hooks, whatever the setting says.
-        ...(!runtime.personal ? { strictMcpConfig: true } : {}),
-        ...(!runtime.personal || policy?.concerns(session.id) ? { settings: { disableAllHooks: true } } : {}),
+        // own MCP servers and hooks, whatever the setting says. 0.6.2 C: the servers switched off stay off (deny list).
+        ...claudeToolOptions(tools),
         // The context card (pkm.ts) and the agent browser's instructions, after Claude Code's own.
         systemPrompt: { type: "preset", preset: "claude_code", ...(extras?.append || browser || extraTools ? { append: [extras?.append, browser, extraTools].filter(Boolean).join("\n\n") } : {}) },
         // Never an API key or cloud route left in the gateway's environment: the user's login.
@@ -970,13 +979,23 @@ export class ClaudeAdapter implements ProviderAdapter {
     return [...this.runtimes.values()].map((runtime) => ({ provider: "claude" as const, sessionIds: [runtime.sessionId], pid: null, marker: runtime.sessionId, idle: this.idle(runtime) }));
   }
 
-  /** The switch changed: the status says so, and idle processes close so the next message starts with it. */
+  /** Whether this conversation's engine starts with the person's own servers at all (B2: never under a grant). */
   private personalFor(sessionId: string) {
-    return Boolean(this.policy?.localTools?.(sessionId) || (this.personalTools() && !this.policy?.concerns(sessionId)));
+    return this.toolPlanFor(sessionId).personal;
   }
 
+  /**
+   * 0.6.2 C: what this conversation's engine starts with of the person's own tools — the ONE place Claude decides it
+   * (personal-tools.ts `toolPlan`): a local team member under an active grant loads the servers without hooks (0.5.8),
+   * a conversation under a grant or unattended loads nothing (0.5.7), any other loads what the person chose.
+   */
+  private toolPlanFor(sessionId: string): ToolPlan {
+    return toolPlan(this.personalTools(), { local: Boolean(this.policy?.localTools?.(sessionId)), concerned: Boolean(this.policy?.concerns(sessionId)) });
+  }
+
+  /** The choice changed: the status says so, and idle processes close so the next message starts with it. */
   personalToolsChanged() {
-    this.publish({ personalTools: this.personalTools() });
+    this.publish({ personalTools: engineChoice(this.personalTools()).on });
     this.closeIdleEngines();
   }
 
@@ -1004,6 +1023,12 @@ export class ClaudeAdapter implements ProviderAdapter {
   async send(session: Session & { access: AccessMode; plan?: boolean }, work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
     await this.init();
     let current = this.runtimes.get(session.id);
+    // 0.6.2 C: the person's tool choice changed since this process started (a server switched off, hooks): an idle
+    // process is replaced, so the next message runs with the new choice; a busy one keeps its own until it is idle.
+    if (current && !current.turnActive && !current.children.hasActive() && current.personal === this.personalFor(session.id) && current.tools !== planKey(this.toolPlanFor(session.id))) {
+      this.closeRuntime(current);
+      current = undefined;
+    }
     // The browser was switched since this process started. Its instructions are part of the system
     // prompt, so a new process resumes the same session with the new ones.
     // A process started with the person's own MCP servers and hooks, now asked under a grant (or unattended): a new

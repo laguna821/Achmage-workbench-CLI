@@ -16,6 +16,7 @@ import {
 import { labelledHit } from "../pkm-guard.ts";
 import { geminiRequest } from "../bots/policy-request.ts";
 import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type ProviderAdapter } from "./types.ts";
+import { geminiServers, toolPlan } from "../personal-tools.ts";
 
 // Gemini as Workbench's third engine: an Agent Client Protocol client of the person's installed, unmodified
 // Antigravity CLI (`agy acp`), the way Zed connects to it. Design rules (ux/reports/gemini-engine-study.md
@@ -48,6 +49,10 @@ export type GeminiAdapterOptions = {
   settings: () => GeminiSettings;
   /** Workbench's own tool servers for a conversation (the same ones the other engines get), passed as ACP mcpServers. */
   mcpServers?: (session: Session) => AcpMcpServer[];
+  /** 0.6.2 C: the person's choice for Gemini (engine-prefs.ts): which of their own stdio servers agy is given. */
+  personalTools?: () => import("@workbench/contracts").PersonalEngineChoice;
+  /** 0.6.2 C: the person's own stdio servers (Claude's user config, then Codex's config), read only when needed. */
+  personalStdio?: () => Promise<import("../personal-tools.ts").PersonalStdio[]>;
   /** The vault guard (pkm.ts): only whether the work folder overlaps the vault; its context card is not sent to Gemini (§ H+). */
   launch?: CodexLaunch;
   /** Folders writes must never land in (the vault): an edit there is refused, the request asks first. */
@@ -216,6 +221,21 @@ export class GeminiAdapter implements ProviderAdapter {
   memberMcp(session: Session) {
     return this.runtimes.get(session.id)?.suppliedMcp?.map(name => ({ name, state: "supplied" as const })) ?? null;
   }
+
+  /**
+   * 0.6.2 C: Workbench's own servers, then the person's stdio servers they chose for Gemini (personal-tools.ts
+   * `toolPlan` and `geminiServers`). A conversation the broker has a say in (a grant, a request nobody watches — 0.5.7
+   * B2) gets Workbench's own only; so does every conversation until the person says yes. Gemini has no local-member rule.
+   */
+  private async withPersonalServers(session: Session, own: AcpMcpServer[]): Promise<AcpMcpServer[]> {
+    const concerned = Boolean(this.options.policy?.concerns(session.id) || this.options.policy?.governed(session.id));
+    const plan = toolPlan(this.options.personalTools?.() ?? false, { local: false, concerned });
+    if (!plan.personal || !this.options.personalStdio) return own;
+    return geminiServers(own, plan, await this.options.personalStdio().catch(() => []));
+  }
+
+  /** The person's tool choice changed: idle engines close so the next message opens with the new servers. */
+  personalToolsChanged() { this.closeIdleEngines(); }
 
   async init() {
     await this.locate();
@@ -474,7 +494,7 @@ export class GeminiAdapter implements ProviderAdapter {
       // The chosen role (역할 프로필) goes in the same place when agy offers it (0.5.7 A2): instructions, not request text.
       if (appendable) runtime.role = role;
       const instructions = [geminiInstructions((this.options.protectedRoots?.() ?? []).length > 0, Boolean(this.options.browser) && session.browser !== false), runtime.role].filter(Boolean).join("\n\n");
-      const mcpServers = this.options.mcpServers?.(session) ?? [];
+      const mcpServers = await this.withPersonalServers(session, this.options.mcpServers?.(session) ?? []);
       const meta = instructions && appendable ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {};
       let opened: SessionOpened;
       const caps = runtime.init.agentCapabilities ?? {};

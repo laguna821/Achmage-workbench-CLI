@@ -78,6 +78,16 @@ if (process.argv[2] === "login" && process.argv[3] === "status") {
   console.error(signedIn() ? "Logged in using ChatGPT" : "Not logged in");
   process.exit(signedIn() ? 0 : 1);
 }
+// `codex mcp list --json` (0.6.2 C): the servers FAKE_CODEX_MCP_SERVERS names, each a stdio entry (command
+// `fake-mcp`, never run by the checks) unless FAKE_CODEX_MCP_HTTP names it as a remote one.
+if (process.argv[2] === "mcp" && process.argv[3] === "list") {
+  const remote = new Set((process.env.FAKE_CODEX_MCP_HTTP ?? "").split(",").filter(Boolean));
+  const list = (process.env.FAKE_CODEX_MCP_SERVERS ?? "").split(",").filter(Boolean).map((name) => remote.has(name)
+    ? { name, enabled: true, transport: { type: "streamable_http", url: `https://mcp.example.test/${name}` } }
+    : { name, enabled: true, transport: { type: "stdio", command: "fake-mcp", args: [name], env: { FAKE_MCP_NAME: name } } });
+  console.log(JSON.stringify(list));
+  process.exit(0);
+}
 let loginServer = null;
 
 const CONTEXT_WINDOW = 258_400;

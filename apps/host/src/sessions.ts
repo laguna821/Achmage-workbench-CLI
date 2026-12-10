@@ -1065,6 +1065,11 @@ export class SessionManager {
     return this.adapters.get(provider)?.status() ?? null;
   }
 
+  /** 0.6.2 D: an engine's adapter, for the connections service (status reads and sign-ins); undefined when not registered. */
+  engineAdapter(provider: Provider): ProviderAdapter | undefined {
+    return this.adapters.get(provider);
+  }
+
   /** "쉬는 엔진 지금 끄기": every idle engine closes now (a running turn is never touched); how many closed. */
   closeIdleEngines() {
     let closed = 0;

@@ -17,6 +17,7 @@ import { createHttpServer } from "./http.ts";
 import { ClaudeAdapter } from "./providers/claude.ts";
 import { CodexAdapter } from "./providers/codex.ts";
 import { GeminiAdapter } from "./providers/gemini.ts";
+import { personalStdio } from "./personal-tools.ts";
 import { SessionManager } from "./sessions.ts";
 import { attachmentsDir } from "./attachments.ts";
 import { Store } from "./store.ts";
@@ -510,13 +511,14 @@ const grantRig: GrantRig | null = env.WORKBENCH_GRANTS_RIG === "1" ? (() => {
   };
 })() : null;
 
-// "내 MCP 서버와 훅 불러오기" per engine (설정 › AI 엔진): off unless the person switches it on.
+// The person's own MCP servers, connectors and hooks per engine (0.6.2 C, engine-prefs.ts): off until the person says
+// yes (the one-time question, 설정 › 연결 or 설정 › AI 엔진); personal-tools.ts turns the choice into engine options.
 const enginePrefs = manager.enginePrefs;
 const claudeIdleMs = env.WORKBENCH_CLAUDE_IDLE_MS ? Number(env.WORKBENCH_CLAUDE_IDLE_MS) : undefined;
 // An idle engine of a conversation that is not on screen is closed after this (A11; default 2.5 min).
 const offScreenIdleMs = env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS ? Number(env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS) : undefined;
 manager.registerAdapter(
-  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalTools("claude"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch, policy: grantBroker.hook }),
+  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalFor("claude"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch, policy: grantBroker.hook }),
 );
 manager.registerAdapter(
   new CodexAdapter(manager.sink, {
@@ -525,7 +527,7 @@ manager.registerAdapter(
     sandbox: env.WORKBENCH_CODEX_SANDBOX,
     idleMs: env.WORKBENCH_CODEX_IDLE_MS ? Number(env.WORKBENCH_CODEX_IDLE_MS) : undefined,
     offScreenIdleMs,
-    personalTools: () => enginePrefs.personalTools("codex"),
+    personalTools: () => enginePrefs.personalFor("codex"),
     browser: engineHooks,
     launch: pkm.codexLaunch,
     policy: grantBroker.hook,
@@ -545,6 +547,9 @@ manager.registerAdapter(
     protectedRoots: () => pkm.protectedRoots(),
     sessionRoots: (sessionId) => experts.sessionRoots(manager.view.sessions.get(sessionId)),
     policy: grantBroker.hook,
+    // 0.6.2 C: the person's own stdio servers (Claude's user config, Codex's config) when they chose them for Gemini.
+    personalTools: () => enginePrefs.personalFor("gemini"),
+    personalStdio: () => personalStdio(manager.engineAdapter("codex")?.cli?.() ?? null),
     browser: engineHooks,
     idleMs: env.WORKBENCH_GEMINI_IDLE_MS ? Number(env.WORKBENCH_GEMINI_IDLE_MS) : undefined,
     offScreenIdleMs,
