@@ -18,6 +18,9 @@
    composer share both edges at every width. */
 .work-view > .composer-area.column { max-width: calc(var(--chat-column, 768px) + var(--transcript-gutter, 0px)); padding-right: calc(var(--space-lg) + var(--transcript-gutter, 0px)); }
 .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A click inside the conversation (or its 원문) focuses it too; that focus draws no ring, even when a key or a return to
+   the window makes the browser count it as visible. Reached with Tab, the ring above (controls/pointer-focus.ts). */
+.transcript[data-pointer-focus]:focus-visible { outline: none; }
 .transcript .markdown { font-family: var(--e-font, var(--font-ui)); font-size: var(--e-size, 17px); font-weight: var(--e-weight, 400); line-height: var(--e-line, 1.75); color: var(--text); }
 .transcript .markdown :is(h1,h2,h3,h4) { line-height: 1.4; font-weight: 600; letter-spacing: normal; margin-block: var(--space-lg) var(--space-sm); }
 .transcript .markdown h1 { font-size: max(26px, 1.5em); color: var(--h1); }

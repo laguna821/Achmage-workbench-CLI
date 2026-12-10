@@ -32,6 +32,7 @@ import { TURN_STEP, drawFrom, earlierFrom, reachFrom, slideFrom } from "../conve
 import { WAKE_EVENTS, inUse, lightView, looksAsMarkup, registerWake, staticMarkup, staticTurnStats, turnKey, wakeTarget } from "../conversation/static-turns.ts";
 import { peerLine } from "../conversation/peer-line.ts";
 import { failureLook, reallyFailed } from "../conversation/tool-outcome.ts";
+import { useQuietPointerFocus } from "./controls/pointer-focus.ts";
 
 const DRAWN = diagramComponents();
 const STREAMING = diagramComponents(true);
@@ -826,6 +827,8 @@ export function Transcript({
   const docs = useDocs();
   const { state, actions: docActions } = docs;
   const scroller = useRef<HTMLDivElement>(null);
+  // Its focus ring is the keyboard's: a click inside it focuses it without one (0.6.2 A1, controls/pointer-focus.ts).
+  useQuietPointerFocus(scroller);
   // Follow the newest output only while the reader is at the bottom. Any move up (wheel, keys, the
   // scroll bar, touch) stops following at once; scrolling back down to the end resumes it.
   const pinned = useRef(position?.follow ?? true);

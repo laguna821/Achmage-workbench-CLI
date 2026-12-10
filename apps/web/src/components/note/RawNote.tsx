@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../../api.ts";
 import { nearTranscriptEnd } from "../../conversation/reading-anchor.ts";
+import { useQuietPointerFocus } from "../controls/pointer-focus.ts";
 
 /**
  * "원문": the conversation as the Markdown file it is — the very text "마크다운 복사" gives, front
@@ -10,6 +11,8 @@ export function RawNote({ api, sessionId, pulse, head, running = false }: { api:
   const [text, setText] = useState<{ sessionId: string; markdown: string } | null>(null);
   const [failed, setFailed] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  // As the conversation's own scroller: the focus ring is the keyboard's, not a click's (0.6.2 A1).
+  useQuietPointerFocus(scroller);
   // It opens at the front matter; a reader who went to the end follows the note as it grows.
   const atEnd = useRef(false);
   useEffect(() => {
