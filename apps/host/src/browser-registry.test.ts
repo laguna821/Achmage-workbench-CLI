@@ -19,11 +19,11 @@ it("opens an actual blank tab without admitting arbitrary about, data or script 
 });
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const native = (page: BrowserPage): NativeBrowserPage => ({ pageId: page.pageId, profileId: page.profileId, navigationRevision: 1, capabilities: ["observe", "navigate", "dom_actions"], url: page.url, title: "동일 주소", loading: false, control: { ...page.control }, popups: [], error: null });
-function fixture() {
+function fixture(options: { settleMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wb-pages-")), store = new Store(join(dir, "state.sqlite"));
   const interrupted = vi.fn(), sessions = new Map<string, Session>();
   const hooks = { workspace: (_id: string) => ({ workId: "work" }), session: (id: string) => sessions.get(id)!, interrupted };
-  const registry = new BrowserRegistry(store, hooks), driverId = randomUUID();
+  const registry = new BrowserRegistry(store, hooks, options), driverId = randomUUID();
   registry.poll({ driverId, pages: [], results: [] });
   cleanup.push(() => { registry.shutdown(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   const create = () => registry.create({ requestId: randomUUID(), driverId, profileId: "default", workspaceId: "workspace", url: "https://example.com" });
@@ -506,4 +506,105 @@ it("waking for an AI before its turn reads the page's control; a page that was l
   registry.poll({ driverId, pages: [native(other)], results: [] });
   registry.rest(other.pageId);
   expect(registry.close(other.pageId).restedAt).toBeUndefined();
+});
+
+// 0.6.2 B2: an AI's command waits (bounded, by the page's real state) for its page to open or reconnect, instead of
+// answering "아직 연결되지 않았습니다" / "다시 연결하고 있습니다" at once; a page lost or closed is still not waited for.
+const quiet = (registry: BrowserRegistry, driverId: string) => {
+  (registry as unknown as { drivers: Map<string, number> }).drivers.set(driverId, Date.now() - 20_000);
+  registry.list(); // the expiry the timer runs
+};
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function heldPage(f: ReturnType<typeof fixture>) {
+  const member = { id: "member", workId: "work", workspaceId: "workspace" } as Session;
+  f.sessions.set(member.id, member);
+  const page = f.create();
+  page.agentSessionId = member.id;
+  page.control = { owner: member.id, generation: 1 };
+  const state = native(page);
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [] });
+  return { member, page, state };
+}
+it("waits for a page that is being opened instead of answering that it is not connected yet", async () => {
+  const f = fixture();
+  const member = { id: "member", workId: "work", workspaceId: "workspace" } as Session;
+  f.sessions.set(member.id, member);
+  const page = f.create();
+  page.agentSessionId = member.id;
+  const asked = f.registry.agent(member.id, "while-opening", "snapshot", [], page.control);
+  await pause(150);
+  expect(f.registry.get(page.pageId).status).toBe("opening");
+  const state = native(page);
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [] });
+  await pause(150);
+  const job = f.registry.poll({ driverId: f.driverId, pages: [state], results: [] }).jobs[0]!;
+  expect(job.action.kind).toBe("snapshot");
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [{ id: job.id, pageId: page.pageId }] });
+  expect((await asked).error).toBeUndefined();
+});
+it("takes a page back when its desktop reports it again after going quiet: the waiting action goes on with its control and observation", async () => {
+  const f = fixture();
+  const { member, page, state } = heldPage(f);
+  const read = f.registry.agent(member.id, "read-1", "snapshot", [], page.control);
+  const readJob = f.registry.poll({ driverId: f.driverId, pages: [state], results: [] }).jobs[0]!;
+  const observation: BrowserObservation = { target: { pageId: page.pageId, profileId: "default", navigationRevision: 1, capabilities: [] }, documentNonce: "doc-1", observedAt: Date.now(), text: "[e1] button 보내기" };
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [{ id: readJob.id, pageId: page.pageId, observation }] });
+  await read;
+  quiet(f.registry, f.driverId);
+  expect(f.registry.get(page.pageId)).toMatchObject({ status: "interrupted", error: "웹 탭을 다시 연결하고 있습니다." });
+  const click = f.registry.agent(member.id, "click-1", "click", ["e1"], { owner: member.id, generation: 1 });
+  await pause(150);
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [] });
+  expect(f.registry.get(page.pageId)).toMatchObject({ status: "ready", error: null, control: { owner: member.id, generation: 1 } });
+  await pause(150);
+  const job = f.registry.poll({ driverId: f.driverId, pages: [state], results: [] }).jobs[0]!;
+  expect(job).toMatchObject({ action: { kind: "click", ref: "e1" }, expected: { documentNonce: "doc-1" } });
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [{ id: job.id, pageId: page.pageId }] });
+  expect((await click).error).toBeUndefined();
+  expect(f.interrupted).not.toHaveBeenCalled();
+});
+it("a person's input while the desktop was quiet keeps the page theirs, and an older AI action is refused", async () => {
+  const f = fixture();
+  const { member, page, state } = heldPage(f);
+  quiet(f.registry, f.driverId);
+  const moved = { ...state, control: { owner: "human", generation: 2 } };
+  f.registry.poll({ driverId: f.driverId, pages: [moved], results: [] });
+  expect(f.registry.get(page.pageId)).toMatchObject({ status: "ready", control: { owner: "human", generation: 2 } });
+  await expect(f.registry.agent(member.id, "late", "click", ["e1"], { owner: member.id, generation: 1 })).rejects.toMatchObject({ code: "CONTROL_REVOKED" });
+});
+it("waits only so long for a desktop that stays away, and not at all once it is back without the page", async () => {
+  const f = fixture({ settleMs: 300 });
+  const { member, page } = heldPage(f);
+  quiet(f.registry, f.driverId);
+  const started = Date.now();
+  await expect(f.registry.agent(member.id, "away", "snapshot", [], page.control)).rejects.toMatchObject({ code: "browser_interrupted" });
+  expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+  f.registry.poll({ driverId: f.driverId, pages: [], results: [] });
+  expect(f.registry.get(page.pageId)).toMatchObject({ status: "interrupted", error: expect.stringContaining("실제 웹 페이지가 닫혀") });
+  const again = Date.now();
+  await expect(f.registry.agent(member.id, "gone", "snapshot", [], page.control)).rejects.toThrow();
+  expect(Date.now() - again).toBeLessThan(250);
+  // An explicit restore is still the way back, as before.
+  expect(f.registry.restore(page.pageId, f.driverId)).toMatchObject({ status: "opening", control: { owner: "human" } });
+});
+it("uses a tab whose document is there but still loading after the wait; one that never got its document is still opening", async () => {
+  const f = fixture({ settleMs: 300 });
+  const member = { id: "member", workId: "work", workspaceId: "workspace" } as Session;
+  f.sessions.set(member.id, member);
+  const pending = f.registry.openAgentPage(member.id, "https://example.com");
+  const page = f.registry.list().pages[0]!, state = { ...native(page), loading: true };
+  f.registry.poll({ driverId: f.driverId, pages: [state], results: [] });
+  await vi.waitFor(() => {
+    const job = f.registry.poll({ driverId: f.driverId, pages: [state], results: [] }).jobs[0];
+    expect(job?.action.kind).toBe("control");
+    state.control = job!.control;
+    f.registry.poll({ driverId: f.driverId, pages: [state], results: [{ id: job!.id, pageId: page.pageId, page: state }] });
+  });
+  expect((await pending).pageId).toBe(page.pageId);
+  const g = fixture({ settleMs: 300 });
+  g.sessions.set(member.id, member);
+  const blank = g.registry.openAgentPage(member.id, "https://example.org");
+  const empty = g.registry.list().pages[0]!;
+  g.registry.poll({ driverId: g.driverId, pages: [{ ...native(empty), url: "about:blank" }], results: [] });
+  await expect(blank).rejects.toMatchObject({ code: "browser_page_loading" });
 });

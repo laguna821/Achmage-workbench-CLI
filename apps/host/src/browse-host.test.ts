@@ -109,6 +109,8 @@ function setup(access: AccessMode = "full", extra: { hostTimeoutMs?: number } = 
     updateSession: (_id, patch) => { state.session = { ...state.session, ...patch }; },
     publish: () => undefined,
   });
+  // Its engine was handed the browser: the conversation's spool is made (0.6.2 B1).
+  browser.engineHooks().sessionEnv(state.session);
   const name = browserSessionName(session.id);
   const cli = (args: string[]) => new Promise<{ code: number | null; out: string }>((done) => {
     const child = spawn("playwright-cli", args, { cwd, env: { ...process.env, PATH: `${browser.paths.bin}${delimiter}${process.env.PATH}` } });

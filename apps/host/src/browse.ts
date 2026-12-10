@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import {
   LOGIN_SITES,
   SHARED_BROWSER_HELP,
+  browserOn,
   browserSessionName,
   type AccessMode,
   type AgentBrowserStatus,
@@ -27,13 +28,16 @@ import {
   absoluteLinks,
   browserCommandKind,
   browserDecision,
+  browserGuide,
   browserInstructions,
   browserOffNote,
   describeBrowserCommand,
   describeRef,
   isPlainBrowserCommand,
+  pageErrorKind,
   parseCliArgs,
   targetUrl,
+  webTabRules,
 } from "./browse-policy.ts";
 import { projectPreviewControl, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
 import { cmdLauncherSource, launcherSource, wrapperSource } from "./browse-wrapper.ts";
@@ -173,6 +177,8 @@ export type BrowseHost = {
   projectTabs?(sessionId: string): { site: string; title: string }[];
   openPage?(sessionId: string, url: string, existing?: boolean): Promise<{ needsNavigation: boolean }>;
   pageCommand?(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl, preview?: BrowserDocument): Promise<BrowserJobResult>;
+  /** The conversation runs under a grant (허락 범위): the gateway adds no page read of its own (0.6.2 B2). */
+  governed?(sessionId: string): boolean;
 };
 
 /** What engine adapters ask of the agent browser (both engines the same way). */
@@ -222,6 +228,9 @@ type Request = { id: string; args: string[]; cwd: string };
 type CliResult = { code: number; stdout: string; stderr: string };
 
 const isBusy = (session: Session) => session.status !== "idle" && session.status !== "error";
+
+/** A web tab command that only reads the page (browser-registry.ts `agent`: answered without control). */
+const pageRead = (command: string, args: string[]) => ["snapshot", "read", "links"].includes(command) || (command === "open" && !args.length);
 
 const lastLine = (result: CliResult) => (result.stderr.trim() || result.stdout.trim()).split("\n").filter((line) => line.trim() && !/^\s+at /.test(line)).slice(-2).join(" ").slice(0, 300);
 
@@ -329,6 +338,13 @@ export class AgentBrowser {
   private signedIn: string[] = [];
   /** sessionId -> what the spool and thread map last reflected */
   private readonly known = new Map<string, { on: boolean; thread: string | null; name: string }>();
+  /**
+   * 0.6.2 B1: the sessions whose engine was handed the browser. The browser is on in every conversation, so a spool
+   * folder is made and looked at only for these (as the other tools' folders, spool-folders.ts A9), not for every session.
+   */
+  private readonly handed = new Set<string>();
+  /** Sessions told the web tab rules with their first tab-open (0.6.2 B1: no longer in every conversation's instructions). */
+  private readonly tabRulesTold = new Set<string>();
   private readonly byName = new Map<string, string>();
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly inFlight = new Set<string>();
@@ -421,6 +437,11 @@ export class AgentBrowser {
 
   bind(host: BrowseHost) {
     this.host = host;
+    // Folders of an earlier run: made again for a conversation once its engine is handed the browser (a wrapper still
+    // waiting in one of them sees it gone and stops).
+    try {
+      for (const entry of readdirSync(this.paths.spool)) if (/^wb-[a-z0-9]+$/.test(entry)) rmSync(join(this.paths.spool, entry), { recursive: true, force: true });
+    } catch { /* None yet. */ }
     for (const session of host.sessions()) this.sessionChanged(session);
     // Watchers can miss a file (or a folder made before them): a slow look as well.
     this.poll = setInterval(() => this.tick(), 1000);
@@ -474,7 +495,7 @@ export class AgentBrowser {
   /** A session changed (its browser switch, thread id, archive): keep its spool folder and the thread map right. */
   sessionChanged(session: Session) {
     const name = browserSessionName(session.id);
-    const on = Boolean(session.browser) && !session.archivedAt;
+    const on = browserOn(session) && !session.archivedAt;
     const thread = session.provider === "codex" ? session.nativeSessionId : null;
     const before = this.known.get(session.id);
     if (before && before.on === on && before.thread === thread) return;
@@ -482,8 +503,8 @@ export class AgentBrowser {
     this.byName.set(name, session.id);
     const dir = join(this.paths.spool, name);
     if (on) {
-      mkdirSync(dir, { recursive: true });
-      this.watchSpool(name);
+      // Switched on again for an engine that was handed the browser (Gemini keeps its process): its folder is back now.
+      if (this.handed.has(session.id)) this.openSpool(session.id);
     } else if (before?.on) {
       this.projectPreviews.close(session.id);
       this.watchers.get(name)?.close();
@@ -506,6 +527,15 @@ export class AgentBrowser {
     renameSync(`${this.paths.threads}.tmp`, this.paths.threads);
   }
 
+  /** The session's spool folder, made and looked at once its engine is handed the browser (and while it stays on). */
+  private openSpool(sessionId: string) {
+    const entry = this.known.get(sessionId);
+    if (!entry?.on) return;
+    this.handed.add(sessionId);
+    mkdirSync(join(this.paths.spool, entry.name), { recursive: true });
+    this.watchSpool(entry.name);
+  }
+
   private watchSpool(name: string) {
     if (this.watchers.has(name)) return;
     try {
@@ -521,8 +551,9 @@ export class AgentBrowser {
 
   private tick() {
     const now = Date.now();
-    for (const entry of this.known.values()) {
-      if (!entry.on) continue;
+    for (const sessionId of this.handed) {
+      const entry = this.known.get(sessionId);
+      if (!entry?.on) continue;
       const dir = join(this.paths.spool, entry.name);
       try {
         for (const file of readdirSync(dir)) {
@@ -569,7 +600,7 @@ export class AgentBrowser {
   private async handle(name: string, request: Request): Promise<CliResult> {
     const sessionId = this.byName.get(name);
     const entry = sessionId ? this.host?.lookup(sessionId) : null;
-    if (!sessionId || !entry || !entry.session.browser) throw new Refusal(`세션 ${name}의 Workbench 브라우저가 꺼져 있습니다. 사용자에게 입력창 아래 '브라우저'를 켜 달라고 하세요.`);
+    if (!sessionId || !entry || !browserOn(entry.session)) throw new Refusal(`세션 ${name}의 Workbench 브라우저가 꺼져 있습니다. 사용자에게 입력창 아래 '브라우저'를 켜 달라고 하세요.`);
     const parsed = parseCliArgs(request.args);
     const existingTab = parsed.command === "tab-use";
     const projectPreview = parsed.command === "project-preview";
@@ -583,7 +614,11 @@ export class AgentBrowser {
       const tabs = "Workbench 웹 탭 · project-tabs (이 프로젝트에서 연결 가능한 탭), tab-use <주소> (기존 탭 연결), tab-open <주소> (새 탭 열기), project-preview <상대 HTML 경로> (프로젝트 미리보기), screenshot [너비 높이] (미리보기의 실제 화면)";
       if (help.length > 1 && ["project-tabs", "tab-use", "tab-open", "project-preview"].includes(help[0]!)) return { code: 0, stdout: tabs, stderr: "" };
       const result = shared ? { code: 0, stdout: SHARED_BROWSER_HELP, stderr: "" } : this.engine === "lightpanda" ? { code: 0, stdout: LIGHTPANDA_HELP, stderr: "" } : await this.cli(name, help, this.paths.root);
-      return help.length === 1 && help[0] === "--help" ? { ...result, stdout: `${tabs}\n${result.stdout}` } : result;
+      if (!(help.length === 1 && help[0] === "--help")) return result;
+      // A web tab's own AI has the tab rules in its instructions. Any other conversation's short instructions (0.6.2 B1)
+      // send it here: the details first (browse-policy.ts `browserGuide`), the commands, then the web tab rules.
+      if (entry.session.pageAgent) return { ...result, stdout: `${tabs}\n${result.stdout}` };
+      return { ...result, stdout: `${browserGuide(name, this.engine)}\n\n${tabs}\n${shared ? webTabRules() : `${result.stdout}\n\n${webTabRules()}`}` };
     }
     if (shared && !tabOpen && !listProjectTabs && parsed.command !== "close") {
       const address = this.host?.pageUrl?.(sessionId);
@@ -669,13 +704,20 @@ export class AgentBrowser {
       }
       const command = observeOpenedTab ? "snapshot" : tabOpen ? "goto" : parsed.command;
       if (preview && (!sameBrowserDocument(preview, this.host.pageTarget?.(sessionId)) || !this.projectPreviews.owns(sessionId, preview.url))) throw new Refusal("프로젝트 미리보기의 문서나 읽기 권한이 바뀌어 이번 조작을 멈췄습니다.");
-      let result = await this.host.pageCommand(sessionId, request.id, command, observeOpenedTab ? [] : projectPreview ? [url!.href] : parsed.args, pageControl, preview);
+      const args = observeOpenedTab ? [] : projectPreview ? [url!.href] : parsed.args;
+      let read = pageRead(command, args);
+      let result = await this.pageStep(sessionId, request.id, command, args, pageControl, preview);
       if (projectPreview && !observeOpenedTab && !result.error) {
         await this.host.waitForPage?.(sessionId, url!.href);
-        result = await this.host.pageCommand(sessionId, "preview-" + request.id, "snapshot", [], pageControl);
+        result = await this.pageStep(sessionId, "preview-" + request.id, "snapshot", [], pageControl);
+        read = true;
       }
       if (!result.error && (result.observation || result.page)) observation?.executed();
-      return { code: result.error ? 1 : 0, stdout: result.error ? "" : result.observation?.text ?? `완료: ${parsed.command}\n${result.page?.url ?? ""}`, stderr: result.error ?? "" };
+      if (result.error) return this.pageFailure(sessionId, request.id, result.error, read);
+      // 0.6.2 B1: the web tab rules come with the conversation's first tab (no longer in every conversation's instructions).
+      const rules = tabOpen && !entry.session.pageAgent && !this.tabRulesTold.has(sessionId) ? `\n\n${webTabRules()}` : "";
+      if (rules) this.tabRulesTold.add(sessionId);
+      return { code: 0, stdout: `${result.observation?.text ?? `완료: ${parsed.command}\n${result.page?.url ?? ""}`}${rules}`, stderr: "" };
     }
     if (this.engine === "lightpanda") {
       this.setWindow({ kind: "agent", sessionId, url: url?.href ?? null, title: null, busy: true, at: Date.now() });
@@ -719,6 +761,69 @@ export class AgentBrowser {
     this.noteOutput(name, sessionId, result, agent.cwd);
     this.armIdle();
     return result;
+  }
+
+  /**
+   * One command on the session's Workbench web tab (0.6.2 B2). A read that met a navigation under way is read once more
+   * (the tab waits for the page first, browser-registry.ts `settle`); an action on an element the page marks disabled is
+   * tried again for a moment (a page still setting up enables it; nothing was done while it was disabled); the tab's own
+   * "no current snapshot" refusal comes back as the page's stale answer.
+   */
+  private async pageStep(sessionId: string, requestId: string, command: string, args: string[], control: BrowserControl, preview?: BrowserDocument): Promise<BrowserJobResult> {
+    const run = async (id: string): Promise<BrowserJobResult> => {
+      try {
+        return await this.host!.pageCommand!(sessionId, id, command, args, control, preview);
+      } catch (error) {
+        if (error instanceof HttpError && error.code === "STALE_DOCUMENT") return { id, pageId: "", error: `STALE_DOCUMENT: ${error.message}` };
+        throw error;
+      }
+    };
+    const reads = pageRead(command, args);
+    let result = await run(requestId);
+    const kind = result.error ? pageErrorKind(result.error) : null;
+    const retries = kind === "stale" && reads ? 1 : kind === "disabled" && !reads ? 2 : 0;
+    for (let attempt = 1; attempt <= retries && result.error && pageErrorKind(result.error) === kind; attempt += 1) {
+      await new Promise((done) => setTimeout(done, kind === "stale" ? 300 : 1000));
+      result = await run(`again${attempt}-${requestId}`);
+    }
+    return result;
+  }
+
+  /**
+   * 0.6.2 B2: a page action the tab did not carry out, answered so the engine goes on in one step: with a stale or
+   * disabled answer comes a fresh snapshot of the same tab and what to do with it. Nothing was done on the page.
+   */
+  private async pageFailure(sessionId: string, requestId: string, error: string, read = false): Promise<CliResult> {
+    const kind = pageErrorKind(error);
+    if (!kind) return { code: 1, stdout: "", stderr: error };
+    const hint = kind === "stale"
+      ? "페이지가 바뀌어 이 동작은 실행하지 않았습니다."
+      : "페이지가 이 요소를 비활성(disabled)으로 표시해 누르지 않았습니다. 페이지가 아직 준비 중이거나 먼저 골라야 할 항목이 있을 수 있습니다.";
+    const fresh = await this.freshLook(sessionId, requestId);
+    // A read that met the page changing twice: the fresh look is its answer.
+    if (fresh && read) return { code: 0, stdout: fresh, stderr: "" };
+    return fresh
+      ? { code: 1, stdout: `${hint} 아래는 방금 다시 읽은 snapshot입니다. 이 ref로 다시 시도하세요.\n\n${fresh}`, stderr: `${error}\n` }
+      : { code: 1, stdout: "", stderr: `${error}\n${hint} snapshot으로 다시 읽은 뒤 새 ref로 시도하세요.\n` };
+  }
+
+  /**
+   * A snapshot of the session's web tab taken by the gateway itself (B2), or null. A read, so only where reading runs
+   * without asking: not under '묻기', and not under a grant (허락 범위), whose broker sees every command of the engine.
+   */
+  private async freshLook(sessionId: string, requestId: string): Promise<string | null> {
+    const entry = this.host?.lookup(sessionId);
+    if (!entry || !this.host?.pageCommand || this.host.governed?.(sessionId) || browserDecision(entry.access, "read", false) !== "run") return null;
+    try {
+      const address = this.host.pageUrl?.(sessionId);
+      if (address && this.projectPreviews.isBound(sessionId, address) && !this.projectPreviews.owns(sessionId, address)) return null;
+      const control = this.host.pageControl?.(sessionId);
+      if (!control) return null;
+      const result = await this.host.pageCommand(sessionId, `fresh-${requestId}`, "snapshot", [], control);
+      return result.error ? null : result.observation?.text ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** The wrapper that sent a request still waits for it (it touches its .wait file every second). */
@@ -1094,7 +1199,7 @@ export class AgentBrowser {
    */
   hostPage(sessionId: string): HostPage | "browser_off" | "shared_tab" | "needs_chromium" | "browser_missing" | "paused" | "login_window" | "no_page" {
     const entry = this.host?.lookup(sessionId);
-    if (!entry?.session.browser) return "browser_off";
+    if (!entry || !browserOn(entry.session)) return "browser_off";
     if (entry.session.pageAgent || this.host?.hasPage?.(sessionId)) return "shared_tab";
     if (this.engine !== "chromium") return "needs_chromium";
     if (this.installer.state.state !== "ready") return "browser_missing";
@@ -1484,18 +1589,28 @@ export class AgentBrowser {
   // ---- engines --------------------------------------------------------------------------------------
 
   engineHooks(): BrowserEngineHooks {
+    // 0.6.2 B1: on in every conversation the person did not switch it off in (`browserOn`). Handing an engine the browser
+    // (its variables, its instructions or its writable folders) makes the conversation's spool folder.
+    const handed = (session: Session) => {
+      if (!browserOn(session) || session.archivedAt) return false;
+      this.openSpool(session.id);
+      return true;
+    };
     return {
       pathDirs: () => [this.paths.bin],
-      sessionEnv: (session): Record<string, string> => (session.browser ? { PLAYWRIGHT_CLI_SESSION: browserSessionName(session.id) } : {}),
+      sessionEnv: (session): Record<string, string> => (handed(session) ? { PLAYWRIGHT_CLI_SESSION: browserSessionName(session.id) } : {}),
       instructions: (session) => {
-        if (!session.browser) return null;
+        if (!handed(session)) return null;
         const name = browserSessionName(session.id);
-        if (session.pageAgent || this.host?.hasPage?.(session.id)) return `${SHARED_BROWSER_HELP}\nYour browser session: playwright-cli -s=${name}${session.pageAgent ? "" : "\nOn a new user request after human interaction, tab-open <current URL> resumes control of your existing tab. Snapshot first to confirm its current address."}`;
-        return `${browserInstructions(name, this.engine)}\nFor a visible Workbench web tab or a site the user signed into in Workbench, use playwright-cli tab-open <http(s) URL>. This uses the native default browser profile and routes subsequent snapshot/read/fill/click/navigation commands to that same page, not Lightpanda. Existing login state in that profile is used automatically; it does not import logins from other apps or profiles. Public background research may keep the default browser. Never silently switch browsers after an error.\nAfter tab-open, the shared-tab driver works as follows:\n${SHARED_BROWSER_HELP}`;
+        // A web tab's own AI (page AI) works on that tab only: its rules in full. Every other conversation gets the short
+        // block whether or not it holds a tab now (the tab rules come with its first tab-open), so taking a tab does not
+        // change what its engine was started with.
+        if (session.pageAgent) return `${SHARED_BROWSER_HELP}\nYour browser session: playwright-cli -s=${name}`;
+        return browserInstructions(name, this.engine);
       },
       offNote: (session) => browserOffNote(browserSessionName(session.id)),
-      allowsCommand: (sessionId, command) => Boolean(this.host?.lookup(sessionId)?.session.browser) && isPlainBrowserCommand(command),
-      writableRoots: (session) => (session.browser ? [join(this.paths.spool, browserSessionName(session.id))] : []),
+      allowsCommand: (sessionId, command) => browserOn(this.host?.lookup(sessionId)?.session) && isPlainBrowserCommand(command),
+      writableRoots: (session) => (handed(session) ? [join(this.paths.spool, browserSessionName(session.id))] : []),
       told: (sessionId) => this.told[sessionId] ?? null,
       setTold: (sessionId, on) => {
         this.told[sessionId] = on;

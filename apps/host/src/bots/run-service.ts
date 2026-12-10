@@ -9,7 +9,7 @@ import type {
   WorkbenchEvent, WorkflowRun, WorkflowStep,
 } from "@workbench/contracts";
 import { endsStep } from "./turn-owner.ts";
-import { memberAccess, AGAIN_NOTE_MAX, CARD_CHANGED, CARD_PLACE_LABEL, HAND_OUTPUTS_MAX, HAND_TEXT_MAX, STEP_STATE_LABEL, WHY_MAX, pauseLine } from "@workbench/contracts";
+import { browserOn, memberAccess, AGAIN_NOTE_MAX, CARD_CHANGED, CARD_PLACE_LABEL, HAND_OUTPUTS_MAX, HAND_TEXT_MAX, STEP_STATE_LABEL, WHY_MAX, pauseLine } from "@workbench/contracts";
 import { MemoryKept, safeName, sha256Of, writeInProject, type Kept } from "./hands-files.ts";
 import { HttpError } from "../errors.ts";
 import type { Span } from "../project-note.ts";
@@ -823,7 +823,7 @@ export class RunService {
     const requestId = sent === 1 ? commandId : `${commandId}.${sent}`;
     const body = text ?? stepRequest({
       projectTitle: work.title, runTitle: run.title, goal: run.goal, step: { ...step, attempt, sessionId }, stepsTotal: run.steps.length,
-      browser: this.options.sessions().get(sessionId)?.browser === true,
+      browser: browserOn(this.options.sessions().get(sessionId)),
       reviewedRole: member?.reviewedRole, commonInstructions: member?.commonInstructions, memberInstructions: member?.startSettings?.instructions,
       ...this.material(run, step), criteria: run.doneCriteria, scrub: (value) => this.scrub(value), use: run.use ?? null, personNote: fresh ? personNote?.text ?? null : null,
       request: run.request?.text ?? null, // 0.5.8 55b hook (E1)

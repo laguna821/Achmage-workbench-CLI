@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { LOGIN_SITES, type AccessMode, type AgentBrowserStatus, type Session } from "@workbench/contracts";
+import { LOGIN_SITES, browserOn, type AccessMode, type AgentBrowserStatus, type Session } from "@workbench/contracts";
 import { Icon } from "./Icon.tsx";
 import { Select, type SelectOption } from "./ui/Select.tsx";
 import { Popover } from "./Popover.tsx";
@@ -121,9 +121,9 @@ export function BrowserEngine({ status, actions }: { status: AgentBrowserStatus;
 }
 
 /**
- * "브라우저" under the input: lets this session's engine use the one visible browser window
- * (off by default). Opened, the switch, the window's state with "창 보기" and "멈춤", signing in,
- * and what the session's access means for browsing.
+ * "브라우저" under the input: lets this session's engine use the agent browser — on in every conversation
+ * unless the person switched it off there (0.6.2 B1, `browserOn`). Opened, the switch, the window's state
+ * with "창 보기" and "멈춤", signing in, and what the session's access means for browsing.
  */
 export function BrowserPill({
   session,
@@ -147,7 +147,7 @@ export function BrowserPill({
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   if (!status) return null;
-  const on = session ? Boolean(session.browser) : draft;
+  const on = session ? browserOn(session) : draft;
   const win = status.window;
   const mine = Boolean(session && win.kind === "agent" && win.sessionId === session.id);
   const paused = Boolean(session && status.paused.includes(session.id));

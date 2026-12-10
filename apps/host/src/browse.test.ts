@@ -11,6 +11,7 @@ import { Store } from "./store.ts";
 import { GrantBroker } from "./bots/grant-broker.ts";
 import { browserCommandKind } from "./browse-policy.ts";
 import { claudeSdkEnv, engineEnv } from "./engine-env.ts";
+import { HttpError } from "./errors.ts";
 
 // The agent browser in the gateway, with the stand-in CLI (no browser): the wrapper on an
 // engine's PATH, the spool, the access rules with approval cards, pause, blocked commands, the
@@ -24,12 +25,12 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(access: AccessMode = "full", provider: Session["provider"] = "claude", waitGraceMs?: number, cliPath = FAKE_CLI, host: Partial<BrowseHost> = {}) {
+function setup(access: AccessMode = "full", provider: Session["provider"] = "claude", waitGraceMs?: number, cliPath = FAKE_CLI, host: Partial<BrowseHost> = {}, over: Partial<Session> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "wb-browse-"));
   const cwd = mkdtempSync(join(tmpdir(), "wb-browse-work-"));
   dirs.push(dataDir, cwd);
   process.env.FAKE_PWCLI_DIR = join(dataDir, "fake");
-  const session = { id: "5a1e0c3d-aaaa-bbbb-cccc-ddddeeeeffff", workId: "w1", provider, status: "running", browser: true, nativeSessionId: provider === "codex" ? "thread-1" : null, archivedAt: null, purpose: "메일" } as unknown as Session;
+  const session = { id: "5a1e0c3d-aaaa-bbbb-cccc-ddddeeeeffff", workId: "w1", provider, status: "running", browser: true, nativeSessionId: provider === "codex" ? "thread-1" : null, archivedAt: null, purpose: "메일", ...over } as unknown as Session;
   const work = { id: "w1", cwd } as Work;
   const items: TranscriptItem[] = [];
   const statuses: AgentBrowserStatus[] = [];
@@ -50,6 +51,8 @@ function setup(access: AccessMode = "full", provider: Session["provider"] = "cla
     publish: (status) => statuses.push(status),
     ...host,
   });
+  // Its engine was handed the browser (the variables of its process): the conversation's spool is made (0.6.2 B1).
+  browser.engineHooks().sessionEnv(state.session);
   const name = browserSessionName(session.id);
   /** The wrapper as an engine's shell runs it: by name on PATH, in the work folder. */
   const cli = (args: string[], env: Record<string, string> = {}) =>
@@ -357,6 +360,39 @@ describe("what engines get", () => {
     expect(statSync(browser.paths.profile).mode & 0o777).toBe(0o700);
   });
 
+  // 0.6.2 B1: the browser is on in every conversation; only the person's switch turns it off.
+  it("gives a conversation with no browser value the browser, and the same instructions as one switched on", () => {
+    const { browser, state, name } = setup("full", "claude", undefined, FAKE_CLI, {}, { browser: undefined });
+    const hooks = browser.engineHooks();
+    expect(hooks.sessionEnv(state.session)).toMatchObject({ PLAYWRIGHT_CLI_SESSION: name });
+    expect(hooks.instructions(state.session)).toBe(hooks.instructions({ ...state.session, browser: true }));
+    expect(hooks.instructions(state.session)).toContain(`-s=${name}`);
+    expect(hooks.writableRoots(state.session)).toEqual([join(browser.paths.spool, name)]);
+    expect(hooks.allowsCommand(state.session.id, `playwright-cli -s=${name} snapshot`)).toBe(true);
+    expect(hooks.instructions({ ...state.session, browser: false })).toBeNull();
+    expect(hooks.sessionEnv({ ...state.session, browser: false })).toEqual({});
+  });
+
+  it("makes a spool folder only for a conversation whose engine was handed the browser", () => {
+    const { browser, state, name } = setup("full");
+    const other = { ...state.session, id: "6b2f1d4e-aaaa-bbbb-cccc-ddddeeeeffff" } as Session;
+    browser.sessionChanged(other);
+    expect(existsSync(join(browser.paths.spool, name))).toBe(true);
+    expect(existsSync(join(browser.paths.spool, browserSessionName(other.id)))).toBe(false);
+    browser.engineHooks().instructions(other);
+    expect(existsSync(join(browser.paths.spool, browserSessionName(other.id)))).toBe(true);
+  });
+
+  it("keeps the instructions the same when the conversation takes a web tab (no restart of its engine for that)", () => {
+    let page = false;
+    const { browser, state } = setup("full", "claude", undefined, FAKE_CLI, { hasPage: () => page });
+    const before = browser.engineHooks().instructions(state.session);
+    page = true;
+    expect(browser.engineHooks().instructions(state.session)).toBe(before);
+    // A web tab's own AI keeps its tab rules in full.
+    expect(browser.engineHooks().instructions({ ...state.session, pageAgent: { pageId: "p", parentSessionId: null } } as Session)).toContain("This session controls the user's actual Workbench web tab");
+  });
+
   it("remembers what each Codex thread was told across gateway restarts", async () => {
     const { browser, dataDir } = setup("full", "codex");
     const hooks = browser.engineHooks();
@@ -366,6 +402,100 @@ describe("what engines get", () => {
     const again = new AgentBrowser({ dataDir, cli: FAKE_CLI });
     browsers.push(again);
     expect(again.engineHooks().told("s1")).toBe(true);
+  });
+});
+
+// 0.6.2 B2: a Workbench web tab the conversation holds, answering the gateway (browser-registry.ts stands behind pageCommand).
+describe("a Workbench web tab's stale and disabled answers", () => {
+  type Answer = { error?: string; text?: string; throws?: Error };
+  function tab(access: AccessMode, answer: (command: string, attempt: number) => Answer, host: Partial<BrowseHost> = {}) {
+    const calls: { command: string; id: string }[] = [];
+    const f = setup(access, "claude", undefined, FAKE_CLI, {
+      hasPage: () => true,
+      pageUrl: () => "https://example.com/",
+      pageTarget: () => ({ pageId: "page", url: "https://example.com/", navigationRevision: 1 }),
+      pageControl: (id) => ({ generation: 1, owner: id }),
+      requestId: () => "turn",
+      pageCommand: async (_sessionId, id, command) => {
+        calls.push({ command, id });
+        const given = answer(command, calls.filter((call) => call.command === command).length);
+        if (given.throws) throw given.throws;
+        return given.error ? { id, pageId: "page", error: given.error }
+          : { id, pageId: "page", observation: { text: given.text ?? "", observedAt: 1, documentNonce: id, target: { pageId: "page", profileId: "default", navigationRevision: 1, capabilities: ["observe"] } } };
+      },
+      ...host,
+    });
+    return { ...f, calls };
+  }
+  const fresh = "URL: https://example.com/\nTitle: 새 페이지\n\nElements:\n[e7] button 보내기";
+
+  it("a click on a page that changed comes back with a fresh snapshot to go on from, in one step", async () => {
+    const f = tab("full", (command) => (command === "click" ? { error: "STALE_ELEMENT: snapshot을 다시 읽어 주세요." } : { text: fresh }));
+    const result = await f.cli([`-s=${f.name}`, "click", "e3"]);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("페이지가 바뀌어 이 동작은 실행하지 않았습니다");
+    expect(result.out).toContain("[e7] button 보내기");
+    expect(result.out).toContain("STALE_ELEMENT");
+    expect(f.calls.map((call) => call.command)).toEqual(["click", "snapshot"]);
+    expect(f.calls[1]!.id).toMatch(/^fresh-/);
+  });
+
+  it("the tab's own 'no current snapshot' refusal is answered the same way", async () => {
+    const f = tab("full", (command) => (command === "fill" ? { throws: new HttpError(409, "STALE_DOCUMENT", "먼저 snapshot으로 이 페이지의 현재 요소를 읽어 주세요.") } : { text: fresh }));
+    const result = await f.cli([`-s=${f.name}`, "fill", "e3", "안녕하세요"]);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("[e7] button 보내기");
+    expect(result.out).toContain("STALE_DOCUMENT: 먼저 snapshot으로");
+  });
+
+  it("reads nothing of its own where a read would ask (묻기) or under a grant", async () => {
+    const asked = tab("ask", (command) => (command === "click" ? { error: "STALE_DOCUMENT" } : { text: fresh }), { takeApproval: () => true });
+    const result = await asked.cli([`-s=${asked.name}`, "click", "e3"]);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("snapshot으로 다시 읽은 뒤 새 ref로 시도하세요");
+    expect(asked.calls.map((call) => call.command)).toEqual(["click"]);
+    const governed = tab("full", (command) => (command === "click" ? { error: "STALE_DOCUMENT" } : { text: fresh }), { governed: () => true });
+    expect((await governed.cli([`-s=${governed.name}`, "click", "e3"])).code).toBe(1);
+    expect(governed.calls.map((call) => call.command)).toEqual(["click"]);
+  });
+
+  it("a read that met a navigation under way is read once more", async () => {
+    const f = tab("full", (_command, attempt) => (attempt === 1 ? { error: "STALE_DOCUMENT" } : { text: fresh }));
+    const result = await f.cli([`-s=${f.name}`, "snapshot"]);
+    expect(result).toEqual({ code: 0, out: expect.stringContaining("[e7] button 보내기") });
+    expect(f.calls.map((call) => call.id.replace(/-.*/, ""))).toEqual([expect.any(String), "again1"]);
+  });
+
+  it("an element the page marks disabled is tried again for a moment, then answered with a fresh look", async () => {
+    const soon = tab("full", (command, attempt) => (command === "click" && attempt === 1 ? { error: "DISABLED_ELEMENT" } : { text: "" }));
+    expect((await soon.cli([`-s=${soon.name}`, "click", "e4"])).code).toBe(0);
+    expect(soon.calls.map((call) => call.command)).toEqual(["click", "click"]);
+    const never = tab("full", (command) => (command === "click" ? { error: "DISABLED_ELEMENT" } : { text: fresh }));
+    const result = await never.cli([`-s=${never.name}`, "click", "e4"]);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain("비활성(disabled)");
+    expect(result.out).toContain("[e7] button 보내기");
+    expect(never.calls.map((call) => call.command)).toEqual(["click", "click", "click", "snapshot"]);
+  }, 20_000);
+
+  it("tells a conversation the web tab rules with its first tab, once, and in the help", async () => {
+    let page = false;
+    const f = setup("full", "claude", undefined, FAKE_CLI, {
+      hasPage: () => page,
+      pageUrl: () => "https://example.com/",
+      pageControl: (id) => ({ generation: 1, owner: id }),
+      openPage: async () => { page = true; return { needsNavigation: false }; },
+      pageCommand: async (_sessionId, id) => ({ id, pageId: "page", observation: { text: fresh, observedAt: 1, documentNonce: id, target: { pageId: "page", profileId: "default", navigationRevision: 1, capabilities: ["observe"] } } }),
+    });
+    const help = await f.cli([`-s=${f.name}`, "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain("[Achmage Workbench · 브라우저 사용법]");
+    expect(help.out).toContain("[Workbench 웹 탭 규칙]");
+    const first = await f.cli([`-s=${f.name}`, "tab-open", "https://example.com/"]);
+    expect(first.out).toContain("[e7] button 보내기");
+    expect(first.out).toContain("[Workbench 웹 탭 규칙]");
+    const again = await f.cli([`-s=${f.name}`, "tab-open", "https://example.com/"]);
+    expect(again.out).not.toContain("[Workbench 웹 탭 규칙]");
   });
 });
 

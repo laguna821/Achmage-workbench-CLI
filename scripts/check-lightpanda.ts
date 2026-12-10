@@ -37,6 +37,8 @@ let access: "full" | "ask" = "full";
 const browser = new AgentBrowser({ dataDir: root, lightpanda: binary });
 const items: any[] = [];
 browser.bind({ lookup: id => { const session = sessions.find(s => s.id === id); return session ? { session, work: { id: "work", cwd: root } as Work, access } : null; }, sessions: () => sessions, upsertItem: (_id, item) => items.push(item), updateSession: () => {}, publish: () => {} });
+// Their engines were handed the browser: their spool folders are made (0.6.2 B1).
+for (const session of sessions) browser.engineHooks().sessionEnv(session);
 const cli = (id: string, args: string[]) => new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
   // The Windows .cmd launcher runs this same generated Node wrapper. Avoid re-quoting the
   // synthetic JSON/Unicode arguments through cmd in the test harness.

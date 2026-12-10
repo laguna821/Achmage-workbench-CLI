@@ -43,3 +43,11 @@ export const LOGIN_SITES: readonly { id: string; label: string; url: string }[] 
 export function browserSessionName(sessionId: string) {
   return `wb-${sessionId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12).toLowerCase()}`;
 }
+
+/**
+ * Whether a conversation may use the agent browser (0.6.2 B1): every conversation may, unless the person switched it
+ * off for that one (`browser: false`). No value is on.
+ */
+export function browserOn(session: { browser?: boolean } | null | undefined): boolean {
+  return Boolean(session) && session!.browser !== false;
+}

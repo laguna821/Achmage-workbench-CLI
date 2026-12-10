@@ -58,6 +58,8 @@ async function rig() {
     updateSession: () => undefined,
     publish: () => undefined,
   });
+  // Its engine was handed the browser: the conversation's spool is made (0.6.2 B1).
+  browser.engineHooks().sessionEnv(shown);
   const name = browserSessionName(sessionId);
   const cli = (args: string[]) => new Promise<{ code: number | null; out: string }>((done) => {
     const child = spawn("playwright-cli", [`-s=${name}`, ...args], { cwd, env: { ...process.env, PATH: `${browser.paths.bin}${delimiter}${process.env.PATH}` } });

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { BrowserAction, BrowserControl, BrowserDriverPoll, BrowserDriverReply, BrowserJob, BrowserJobResult, BrowserList, BrowserObservation, BrowserPage, BrowserPageCreate, BrowserProfile, Session } from "@workbench/contracts";
+import { browserOn, type BrowserAction, type BrowserControl, type BrowserDriverPoll, type BrowserDriverReply, type BrowserJob, type BrowserJobResult, type BrowserList, type BrowserObservation, type BrowserPage, type BrowserPageCreate, type BrowserProfile, type NativeBrowserPage, type Session } from "@workbench/contracts";
 import type { Store } from "./store.ts";
 import { HttpError } from "./errors.ts";
 import { isPageNavigationKey, isPreviewShortcut, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
@@ -37,6 +37,11 @@ export function pageAction(value: unknown): BrowserAction {
 }
 
 const CLOSED_KEPT_MS = 14 * 24 * 3600_000, CLOSED_KEPT_PER_WORK = 20;
+/** 0.6.2 B2: how long an AI's command waits for its page to open, reconnect or (a read) finish loading before answering. */
+const SETTLE_MS = 15_000;
+/** …and how long a read waits for the page to finish loading its parts (then it reads the page as it is). */
+const READ_LOAD_MS = 5_000;
+type Observed = { snapshot?: BrowserObservation; afterKey?: BrowserObservation };
 /** Host-owned identities and receipts. A renderer is a driver transport, never an AI execution lease. */
 export class BrowserRegistry {
   private readonly pages = new Map<string, BrowserPage>();
@@ -44,12 +49,18 @@ export class BrowserRegistry {
   private readonly drivers = new Map<string, number>();
   private readonly receipts = new Map<string, Receipt>();
   private readonly waiters = new Map<string, Waiter>();
-  private readonly observed = new Map<string, { snapshot?: BrowserObservation; afterKey?: BrowserObservation }>();
+  private readonly observed = new Map<string, Observed>();
+  /**
+   * 0.6.2 B2: pages interrupted only because their desktop stopped reporting for a while (`expire`), with their control
+   * and last observation then — taken back when that same desktop reports the page again (`resumed`).
+   */
+  private readonly gaps = new Map<string, { control: BrowserControl; observed?: Observed }>();
+  private readonly settleMs: number;
   private readonly timer: NodeJS.Timeout;
   private readonly store: Store;
   private readonly hooks: Hooks;
-  constructor(store: Store, hooks: Hooks) {
-    this.store = store; this.hooks = hooks;
+  constructor(store: Store, hooks: Hooks, options: { settleMs?: number } = {}) {
+    this.store = store; this.hooks = hooks; this.settleMs = options.settleMs ?? SETTLE_MS;
     const saved = store.getMeta(key);
     if (saved) {
       const records = JSON.parse(saved) as BrowserList;
@@ -131,6 +142,7 @@ export class BrowserRegistry {
     // Older builds closed pages on host switch but retained their open layout entries.
     // Only a requested, still-open layout tab takes this compatibility path.
     this.settlePage(pageId, "웹 탭을 다시 연결해 이전 동작을 종료했습니다.");
+    this.gaps.delete(pageId);
     page.driverId = driverId; page.status = "opening"; page.native = null; page.error = null;
     page.control = { generation: page.control.generation + 1, owner: "human" }; page.updatedAt = Date.now();
     if (forMember) page.nativeCreateGeneration = page.control.generation;
@@ -178,7 +190,7 @@ export class BrowserRegistry {
    * and this waits until it is there (as a page an agent opens is waited for). A page that was lost, or closed, is not
    * touched: only resting is undone without the person.
    */
-  private async awaken(page: BrowserPage): Promise<void> {
+  private async awaken(page: BrowserPage, until = Date.now() + this.settleMs): Promise<void> {
     if (page.status !== "interrupted" || page.restedAt === undefined) return;
     const live = (id: string) => (this.drivers.get(id) ?? 0) >= Date.now() - 15000;
     const driverId = live(page.driverId) ? page.driverId : [...this.drivers].sort((a, b) => b[1] - a[1]).find(([id]) => live(id))?.[0];
@@ -187,13 +199,33 @@ export class BrowserRegistry {
     page.driverId = driverId; page.status = "opening"; page.native = null; page.error = null;
     page.control = { generation: page.control.generation + 1, owner: "human" }; page.updatedAt = Date.now();
     this.observed.delete(page.pageId); this.save();
-    const until = Date.now() + 12000;
     while (page.status === "opening" && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
   }
-  /** Before an AI's turn reads its page's control: its page, if it rests, is opened again. */
+  /**
+   * 0.6.2 B2: a page on its way — being opened, or its desktop gone quiet for a moment (`gaps`) — is waited for before
+   * an AI's command is answered, up to `until` (`settleMs`, 15 s), by its real state; a document still loading its parts
+   * for `loadMs` more at most (a read then sees the page as it finished; a heavy page that never finishes is read as it
+   * is). A page lost, closed or resting is not waited for here (resting: `awaken`).
+   */
+  private async settle(page: BrowserPage, loadMs: number, until = Date.now() + this.settleMs): Promise<void> {
+    const loaded = Math.min(until, Date.now() + loadMs);
+    while (this.unsettled(page, loaded) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  /** The page is on its way (see `settle`): only then does a command wait — one that is there runs in the same step. */
+  private unsettled(page: BrowserPage, loaded: number): boolean {
+    return page.status === "opening" || (page.status === "interrupted" && this.gaps.has(page.pageId))
+      || (page.status === "ready" && Boolean(page.native?.loading) && Date.now() < loaded);
+  }
+  /**
+   * Before an AI's turn reads its page's control: its page, if it rests, is opened again; one being opened or
+   * reconnected is waited for (B2) instead of answering "not connected yet" at once.
+   */
   async wake(sessionId: string): Promise<void> {
     const page = this.agentPage(sessionId);
-    if (page) await this.awaken(page);
+    if (!page) return;
+    const until = Date.now() + this.settleMs;
+    await this.awaken(page, until);
+    if (this.unsettled(page, 0)) await this.settle(page, 0, until);
   }
   /** Skin 2 · B, "목록에서 지우기": the explicit, final removal from the 웹 list (closing it first if open). */
   forget(pageId: string): BrowserPage {
@@ -205,7 +237,7 @@ export class BrowserRegistry {
   close(pageId: string): BrowserPage {
     const page = this.get(pageId);
     if (page.status === "closed" && page.closedAt !== undefined) return page;
-    page.status = "closed"; page.closedAt = Date.now(); page.updatedAt = page.closedAt; page.error = null; page.native = null; delete page.restedAt;
+    page.status = "closed"; page.closedAt = Date.now(); page.updatedAt = page.closedAt; page.error = null; page.native = null; delete page.restedAt; this.gaps.delete(pageId);
     page.control = { generation: page.control.generation + 1, owner: "human" };
     this.observed.delete(pageId); this.settlePage(pageId, "웹 탭을 닫아 이전 동작을 종료했습니다.");
     this.save(); this.hooks.closed?.(pageId); return page;
@@ -242,7 +274,7 @@ export class BrowserRegistry {
     return [...this.pages.values()].reverse().find(page => page.agentSessionId === sessionId && page.workId === session.workId && page.workspaceId === session.workspaceId);
   }
   memberBrowser(sessionId: string): import("@workbench/contracts").MemberToolReadiness["browser"] {
-    if (!this.hooks.session(sessionId).browser) return "off";
+    if (!browserOn(this.hooks.session(sessionId))) return "off";
     const page = this.agentPage(sessionId);
     const cutoff = Date.now() - 15000;
     if (page?.status === "ready" && page.native && (this.drivers.get(page.driverId) ?? 0) > cutoff) return "connected";
@@ -321,12 +353,16 @@ export class BrowserRegistry {
     await this.waitForDocument(page, true, url);
   }
   private async waitForDocument(page: BrowserPage, expectWebPage = true, url?: string) {
-    const loading = () => page.status === "opening" || (page.status === "ready"
-      && (!page.native || page.native.loading || (url && page.native.url !== url) || (expectWebPage && page.native.url === "about:blank")));
-    const until = Date.now() + 12000;
+    // The document asked for is there: its address (not a blank page before it).
+    const there = () => Boolean(page.native) && !(url && page.native!.url !== url) && !(expectWebPage && page.native!.url === "about:blank");
+    const loading = () => page.status === "opening" || (page.status === "interrupted" && this.gaps.has(page.pageId))
+      || (page.status === "ready" && (!there() || Boolean(page.native?.loading)));
+    const until = Date.now() + this.settleMs;
     while (loading() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 50));
     this.requireReady(page);
-    if (loading()) throw fail("browser_page_loading", "웹 탭에서 문서를 여는 중입니다. 문서가 열린 뒤 다시 확인해 주세요.");
+    // 0.6.2 B2: a document that is there but still loading its parts after the wait is used as it is (a heavy page
+    // may never finish); only one that never came is "still opening".
+    if (!there()) throw fail("browser_page_loading", "웹 탭에서 문서를 여는 중입니다. 문서가 열린 뒤 다시 확인해 주세요.");
   }
   receipt(id: string) { const receipt = this.readReceipt(id); return receipt ? { status: receipt.status, result: receipt.result } : null; }
   async control(pageId: string, owner: unknown, expectedGeneration: unknown): Promise<BrowserPage> {
@@ -388,8 +424,11 @@ export class BrowserRegistry {
     else throw fail("browser_command_unsupported", `공유 웹 탭은 ${command} 명령을 지원하지 않습니다. playwright-cli --help에서 지원 명령을 확인하세요.`);
     const id = `${sessionId}-${requestId}`, prior = this.readReceipt(id);
     if (prior) return this.replay(prior, page, action);
-    // Only a resting page waits here: a page that is there is used in the same step, as before.
-    if (page.status === "interrupted" && page.restedAt !== undefined) await this.awaken(page);
+    // A resting page is opened again; one being opened or reconnected is waited for, and a read waits for the document
+    // to finish loading (B2) — all within one bound. A page that is there and loaded is used in the same step, as before.
+    const until = Date.now() + this.settleMs, loadMs = observationAction(action) ? READ_LOAD_MS : 0;
+    if (page.status === "interrupted" && page.restedAt !== undefined) await this.awaken(page, until);
+    if (this.unsettled(page, Date.now() + loadMs)) await this.settle(page, loadMs, until);
     this.requireReady(page);
     if (!observationAction(action) && (control.owner !== sessionId || !sameControl(control, page.control))) throw fail("CONTROL_REVOKED", "사용자가 페이지를 직접 조작해 이번 동작을 멈췄습니다. 다음 채팅 요청에서 이어가세요. 이 동작은 실행되지 않았습니다.");
     const seen = this.observed.get(page.pageId);
@@ -429,8 +468,10 @@ export class BrowserRegistry {
     let changed = false;
     for (const native of input.pages) {
       const page = this.pages.get(native.pageId);
-      if (!page || page.driverId !== input.driverId || page.profileId !== native.profileId || page.status === "closed" || page.status === "interrupted") continue;
+      if (!page || page.driverId !== input.driverId || page.profileId !== native.profileId || page.status === "closed") continue;
       if (!Number.isSafeInteger(native.navigationRevision) || !native.control || !Number.isSafeInteger(native.control.generation) || (native.control.owner !== "human" && native.control.owner !== page.sessionId && native.control.owner !== page.agentSessionId)) continue;
+      // 0.6.2 B2: a page its desktop went quiet on is taken back now (`resumed`); any other interrupted page waits for an explicit restore.
+      if (page.status === "interrupted" && !this.resumed(page, native)) continue;
       if (page.status === "opening" && page.nativeCreateGeneration !== undefined && native.control.generation < page.control.generation) continue;
       if (native.control.generation > page.control.generation) { page.control = { ...native.control }; this.observed.delete(page.pageId); }
       if (JSON.stringify(page.native) !== JSON.stringify(native) || page.status !== "ready") {
@@ -442,6 +483,12 @@ export class BrowserRegistry {
     const present = new Set(input.pages.map(page => page.pageId));
     const closed = new Set(input.results.filter(result => !result.error && this.receipts.get(result.id)?.job.action.kind === "close" && this.receipts.get(result.id)?.job.driverId === input.driverId).map(result => result.pageId));
     for (const page of this.pages.values()) if (page.driverId === input.driverId && page.status === "ready" && !present.has(page.pageId) && !closed.has(page.pageId)) { this.interrupt(page, "실제 웹 페이지가 닫혀 작업을 멈췄습니다. 다른 브라우저로 이동하지 않았습니다."); changed = true; }
+    // Its desktop is back: a page it went quiet on and was not taken back above waits no more (an explicit restore
+    // reconnects it), and one it no longer reports at all is lost.
+    for (const page of this.pages.values()) {
+      if (page.driverId !== input.driverId || page.status !== "interrupted" || !this.gaps.delete(page.pageId)) continue;
+      if (!present.has(page.pageId)) { page.error = "실제 웹 페이지가 닫혀 작업을 멈췄습니다. 다른 브라우저로 이동하지 않았습니다."; changed = true; }
+    }
     for (const result of input.results) {
       const receipt = this.receipts.get(result.id);
       if (!receipt || receipt.job.driverId !== input.driverId || receipt.job.pageId !== result.pageId || !["dispatched", "outcome_unknown"].includes(receipt.status)) continue;
@@ -483,8 +530,30 @@ export class BrowserRegistry {
   }
   private expire() {
     let changed = false;
-    for (const page of this.pages.values()) if ((page.status === "ready" || page.status === "opening") && (this.drivers.get(page.driverId) ?? 0) < Date.now() - 15000) { this.interrupt(page, "웹 탭을 다시 연결하고 있습니다."); changed = true; }
+    for (const page of this.pages.values()) if ((page.status === "ready" || page.status === "opening") && (this.drivers.get(page.driverId) ?? 0) < Date.now() - 15000) {
+      // 0.6.2 B2: a page that was there is kept to be taken back when its desktop reports it again (`resumed`).
+      if (page.status === "ready") this.gaps.set(page.pageId, { control: { ...page.control }, observed: this.observed.get(page.pageId) });
+      this.interrupt(page, "웹 탭을 다시 연결하고 있습니다."); changed = true;
+    }
     if (changed) this.save();
+  }
+  /**
+   * 0.6.2 B2: a page interrupted only because its desktop went quiet (`expire`) is the same page when that desktop reports
+   * it again. Nothing changed on it meanwhile (its control as it was): its control and last observation stand. A person's
+   * input meanwhile moved the page's control on (the page script raises it): that is taken, without the old observation.
+   * Anything else (an older document) waits for an explicit restore. True when the page is taken back.
+   */
+  private resumed(page: BrowserPage, native: NativeBrowserPage): boolean {
+    const gap = this.gaps.get(page.pageId);
+    if (!gap) return false;
+    this.gaps.delete(page.pageId);
+    if (sameControl(native.control, gap.control)) {
+      page.control = { ...gap.control };
+      if (gap.observed) this.observed.set(page.pageId, gap.observed);
+    } else if (Number.isSafeInteger(native.control?.generation) && native.control.generation > gap.control.generation) page.control = { ...native.control };
+    else return false;
+    page.status = "ready"; page.error = null; page.native = null;
+    return true;
   }
   shutdown() {
     clearInterval(this.timer);

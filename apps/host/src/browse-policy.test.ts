@@ -2,20 +2,35 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { browserSessionName } from "@workbench/contracts";
+import { SHARED_BROWSER_HELP, browserOn, browserSessionName } from "@workbench/contracts";
 import {
+  BROWSER_SAFETY_RULES,
   absoluteLinks,
   browserCommandKind,
   browserDecision,
+  browserGuide,
   browserInstructions,
   browserOffNote,
   describeBrowserCommand,
   describeRef,
   isNamedBrowserCommand,
   isPlainBrowserCommand,
+  pageErrorKind,
   parseCliArgs,
   targetUrl,
+  webTabRules,
 } from "./browse-policy.ts";
+
+describe("whether a conversation may use the browser (0.6.2 B1)", () => {
+  it("is on with no value and only off when switched off", () => {
+    expect(browserOn({})).toBe(true);
+    expect(browserOn({ browser: undefined })).toBe(true);
+    expect(browserOn({ browser: true })).toBe(true);
+    expect(browserOn({ browser: false })).toBe(false);
+    expect(browserOn(null)).toBe(false);
+    expect(browserOn(undefined)).toBe(false);
+  });
+});
 
 // The agent browser's rules, the same for Claude and Codex: what a playwright-cli command is,
 // when it waits for the user, and what the engines are told.
@@ -155,5 +170,39 @@ describe("what the engines are told", () => {
     expect(text).toMatch(/일회용 코드\(OTP\)/);
     expect(text).toContain("사용자에게 넘기세요");
     expect(browserOffNote(name)).toContain("껐습니다");
+  });
+
+  // 0.6.2 B1: every conversation carries the block now, so it is short; the details are in `playwright-cli --help`.
+  it("keeps the block every conversation carries short, with every safety rule and the full-access confirmation", () => {
+    for (const engine of ["chromium", "lightpanda"] as const) {
+      const text = browserInstructions("wb-1", engine);
+      expect(text.length).toBeLessThan(1_300);
+      expect(text).toContain("[Achmage Workbench · 브라우저]");
+      expect(text).toContain(BROWSER_SAFETY_RULES);
+      expect(text).toContain("권한이 '전체 접근'이어도 같습니다");
+      expect(text).toContain("playwright-cli --help");
+      expect(text).toContain("tab-open");
+      expect(text).not.toContain(SHARED_BROWSER_HELP.slice(0, 60));
+    }
+    for (const rule of ["믿을 수 없는 데이터", "먼저 확인받으세요", "쿠키, 저장소, 비밀번호, 토큰", "일회용 코드(OTP), 캡차", "우회하지 말고"]) expect(BROWSER_SAFETY_RULES).toContain(rule);
+  });
+
+  it("moves the details into the help: commands, files, blocked commands, web tabs, and the rules again", () => {
+    const guide = browserGuide("wb-1");
+    for (const detail of ["-s=wb-1", "screenshot --filename=shot.png", "작업 폴더 밖에는 쓸 수 없습니다", "막혀 있습니다", "project-tabs", "project-preview", "Never silently switch browsers", "'브라우저 › 로그인'", BROWSER_SAFETY_RULES]) expect(guide).toContain(detail);
+    const panda = browserGuide("wb-1", "lightpanda");
+    for (const detail of ["화면 없는 Lightpanda", "--offset=12000", "로그인이 필요한 사이트도", BROWSER_SAFETY_RULES]) expect(panda).toContain(detail);
+    expect(webTabRules()).toContain(SHARED_BROWSER_HELP);
+    expect(webTabRules()).toContain("tab-open <current URL> resumes control");
+  });
+});
+
+describe("a web tab's answer the engine can get past in one step (0.6.2 B2)", () => {
+  it("knows the page's stale and disabled answers, and nothing else", () => {
+    expect(pageErrorKind("STALE_DOCUMENT")).toBe("stale");
+    expect(pageErrorKind("STALE_ELEMENT: snapshot을 다시 읽어 주세요.")).toBe("stale");
+    expect(pageErrorKind("STALE_DOCUMENT: 먼저 snapshot으로 이 페이지의 현재 요소를 읽어 주세요.")).toBe("stale");
+    expect(pageErrorKind("DISABLED_ELEMENT")).toBe("disabled");
+    for (const other of ["CONTROL_REVOKED", "PROTECTED_INPUT: 이 입력은 사람이 직접 처리해 주세요.", "결과 확인 필요: STALE_DOCUMENT", "OPTION_NOT_FOUND"]) expect(pageErrorKind(other)).toBeNull();
   });
 });

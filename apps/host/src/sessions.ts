@@ -185,6 +185,8 @@ export type ManagerOptions = {
 };
 
 const DEFAULT_PURPOSE = /^대화 \d+$/;
+/** The data folder's sessions were read once as browser-on (0.6.2 B1, `browserDefaultOn`). */
+const BROWSER_DEFAULT_ON = "browser.defaultOn";
 
 /**
  * A request sent with more than its text: a drawing gives the engine its own instructions, marks
@@ -740,6 +742,7 @@ export class SessionManager {
         access: session.access ?? null,
         context: session.context ?? null,
       });
+    this.browserDefaultOn();
     this.backfillOverview();
     this.recoverAfterRestart();
     this.recoverCreations();
@@ -845,6 +848,27 @@ export class SessionManager {
       },
       projectTabs: id => this.sharedBrowser.projectTabs(id),
       pageCommand: (id, requestId, command, args, control, preview) => this.sharedBrowser.agent(id, requestId, command, args, control, preview),
+      governed: id => this.grantGate?.(id) ?? false,
+    });
+  }
+
+  /**
+   * 0.6.2 B1, once per data folder: the browser is on in every conversation unless the person switched it off there. Up
+   * to 0.6.1 a conversation made from the window stored `browser: false` whenever the switch had not been turned on
+   * (http.ts), so a stored false said nothing about the person: those are read as unset (on) once. From then on false
+   * is only ever the person's switch. A team member's false was always chosen (the team's start sheet, or switched off;
+   * members start on, `markTeamMember`): it stays.
+   */
+  private browserDefaultOn() {
+    if (this.store.getMeta(BROWSER_DEFAULT_ON)) return;
+    this.store.transaction(() => {
+      for (const session of this.sessions.values()) {
+        if (session.browser !== false || session.teamMember) continue;
+        const { browser: _legacy, ...rest } = session;
+        this.sessions.set(session.id, rest);
+        this.store.saveSession(rest);
+      }
+      this.store.setMeta(BROWSER_DEFAULT_ON, "0.6.2");
     });
   }
 

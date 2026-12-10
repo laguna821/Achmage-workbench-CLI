@@ -454,8 +454,8 @@ export function WorkView({
   ).length;
 
   const [draftChoice, setDraftChoice] = useState<ModelChoice>({ model: null, effort: null });
-  // The browser switch before this work's first session exists.
-  const [browserDraft, setBrowserDraft] = useState(false);
+  // The browser switch before this work's first session exists: on, as in every conversation (0.6.2 B1).
+  const [browserDraft, setBrowserDraft] = useState(true);
   const pickerProvider = active?.provider ?? engine;
   const models = state.providers[pickerProvider]?.models ?? [];
   const [resolvedRole, setResolvedRole] = useState<{ sessionId: string; profile: AgentProfile | null } | null>(null);
@@ -808,7 +808,7 @@ export function WorkView({
           onSend={async (text, mode) => {
             if (draw.on) {
               // A drawing goes by itself (attached documents wait for the next request).
-              const source: Session | null = active ?? (await actions.newSession(work, engine, draftChoice));
+              const source: Session | null = active ?? (await actions.newSession(work, engine, draftChoice, { browser: browserDraft }));
               if (!source) return false;
               const drawn = await actions.draw(source, text, draw);
               if (drawn) setDraw({ ...draw, on: false });

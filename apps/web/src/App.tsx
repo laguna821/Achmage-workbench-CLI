@@ -1308,7 +1308,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         if (!api) return null;
         try {
           const workspaceId = options?.workspaceId ?? (target.activeSessionId ? stateRef.current.sessions[target.activeSessionId]?.workspaceId : undefined);
-          const session = await api.createSession(target.id, provider, { workspaceId, model: choice?.model ?? null, effort: choice?.effort ?? null, ...(options?.browser ? { browser: true } : {}), ...(options?.worktree ? { worktree: true } : {}) });
+          // The browser is on unless switched off before the first message (0.6.2 B1: no value is on).
+          const session = await api.createSession(target.id, provider, { workspaceId, model: choice?.model ?? null, effort: choice?.effort ?? null, ...(typeof options?.browser === "boolean" ? { browser: options.browser } : {}), ...(options?.worktree ? { worktree: true } : {}) });
           dispatch({ type: "focus", work: target, session });
           updateLayout((current) => setPane(current, current.focus, { workId: target.id, sessionId: session.id }));
           return session;

@@ -819,7 +819,8 @@ export class CodexAdapter implements ProviderAdapter {
       await this.rpc!.request("thread/inject_items", { threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: extra }] }] });
       this.extraToolInstructions.set(threadId, extra);
     }
-    const want = Boolean(session.browser);
+    // 0.6.2 B1 (contracts `browserOn`): on unless the person switched it off for this conversation.
+    const want = session.browser !== false;
     const text = want ? this.browser.instructions(session) : this.browser.offNote(session);
     if (!text) return;
     if (this.browserInstructions.get(threadId) === text) return;

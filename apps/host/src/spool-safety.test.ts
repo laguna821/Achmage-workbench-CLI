@@ -88,6 +88,8 @@ const TOOLS: Record<string, (dir: string) => Promise<Rig>> = {
     const browser = new AgentBrowser({ dataDir: dir, cli: resolve("scripts/fixtures/fake-playwright-cli.mjs"), idleCloseMs: 60_000 });
     closers.push(() => browser.shutdown());
     browser.bind({ lookup: (id) => (id === one.id ? { session: one, work: { id: "w1", cwd } as Work, access: "full" } : null), sessions: () => [one], upsertItem: () => undefined, updateSession: () => undefined, publish: () => undefined });
+    // Its engine handed the browser (0.6.2 B1: only then is a conversation's spool made and looked at).
+    browser.engineHooks().sessionEnv(one);
     const name = browserSessionName(one.id);
     // The wrapper once, as an engine's shell runs it, so the conversation's spool is open and looked at.
     await run("playwright-cli", [`-s=${name}`, "snapshot"], { cwd, env: { ...process.env, PATH: `${browser.paths.bin}${delimiter}${process.env.PATH}` }, timeout: 30_000 }).catch(() => undefined);

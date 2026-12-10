@@ -189,7 +189,10 @@ export type Session = {
   access: AccessMode | null;
   /** How full the conversation's context window is, as the engine last reported it. */
   context: ContextUsage | null;
-  /** The session may use the agent browser ("브라우저" under the input); off when absent. */
+  /**
+   * The session may use the agent browser ("브라우저" under the input). On when absent (0.6.2: every conversation);
+   * false only when the person switched it off for this conversation. Read it with `browserOn`.
+   */
   browser?: boolean;
   createdAt: number;
   updatedAt: number;
@@ -829,6 +832,7 @@ export type CreateSessionRequest = {
   model?: string | null;
   effort?: string | null;
   access?: AccessMode | null;
+  /** Absent: on (every conversation may use the browser); false: the person switched it off before the first message. */
   browser?: boolean;
   /** "격리 사본에서": work in a new git worktree of the work's repository. */
   worktree?: boolean;

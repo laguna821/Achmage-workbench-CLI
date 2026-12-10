@@ -825,7 +825,8 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
             profileId: typeof body.profileId === "string" ? body.profileId : null,
             effort: (body.effort as string | null) ?? null,
             access: isAccessMode(body.access) ? body.access : null,
-            browser: body.browser === true,
+            // 0.6.2 B1: no value is on (every conversation); false only when the person switched it off first.
+            browser: typeof body.browser === "boolean" ? body.browser : undefined,
           })),
         );
       }

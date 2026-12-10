@@ -1,13 +1,14 @@
 /// <reference lib="dom" />
 // Browser check of agentic browsing, for Codex and Claude alike, against a real gateway driving
 // stand-in engines, a stand-in Playwright CLI and a stand-in Chromium (no model, no browser
-// download): the "브라우저" pill under the input is off by default and the engine gets no
-// instructions; switched on mid-session, the engine is told from its next request (Codex: a
-// developer item, Claude: a restarted process with the instructions appended), runs
-// `playwright-cli` from its PATH and the gateway asks before a new site under "자동"; the pill
-// shows the page; "멈춤" refuses the engine's commands; "로그인하기" opens the plain window on
-// the same profile (no automation switches, the same cookie store) and the agent waits while it is
-// open; switched off, the engine is told so. Usage: node scripts/browse-check.ts [outDir] [codex|claude]
+// download): the "브라우저" pill under the input is on in every conversation (0.6.2 B1) — a new
+// project's composer before its first message and a conversation made with no browser value — and
+// the engine is told from its first request (Codex: developer instructions, Claude: appended to its
+// system prompt), runs `playwright-cli` from its PATH and the gateway asks before a new site under
+// "자동"; the pill shows the page; "멈춤" refuses the engine's commands; "로그인하기" opens the plain
+// window on the same profile (no automation switches, the same cookie store) and the agent waits
+// while it is open; switched off, the engine is told so, and on again, told again.
+// Usage: node scripts/browse-check.ts [outDir] [codex|claude]
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -80,8 +81,10 @@ async function flow(provider: Provider) {
   page.on("pageerror", (error) => logs.push(`[${label} pageerror] ${error.message.slice(0, 200)}`));
   const shot = (name: string) => page.screenshot({ path: join(outDir, `${provider}-${name}`) });
   const pass = (step: string, ok: boolean, detail = "") => check(`[${label}] ${step}`, ok, detail);
+  // The composer on screen (another tab's may be mounted too).
+  const composer = () => page.locator(".composer:has(.composer-input:visible)");
   const type = async (text: string) => {
-    const input = page.locator(".composer-input");
+    const input = page.locator(".composer-input:visible");
     await input.fill(text);
     await input.press("Enter");
   };
@@ -91,8 +94,17 @@ async function flow(provider: Provider) {
   };
   const lastAnswer = async () => (await items(engine.id)).filter((item) => item.kind === "assistant").at(-1)?.text ?? "";
   const menu = async () => {
-    if (!(await page.locator(".browser-menu").isVisible().catch(() => false))) await page.locator(".browser-pill").click();
+    if (!(await page.locator(".browser-menu").isVisible().catch(() => false))) {
+      // The pill lives in the composer's 도구 disclosure (the quiet row).
+      if (!(await composer().locator(".browser-pill").isVisible().catch(() => false))) await composer().locator("details.composer-tools > summary").click();
+      await composer().locator(".browser-pill").click();
+    }
     await page.waitForSelector(".browser-menu");
+  };
+  // The menu closed, the 도구 disclosure too (open, it lies over the conversation's cards).
+  const closeMenu = async () => {
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => { for (const details of document.querySelectorAll("details.composer-tools[open]")) (details as HTMLDetailsElement).open = false; });
   };
   try {
     await page.addInitScript((id) => localStorage.setItem("workbench.lastWork", id), work.id);
@@ -100,25 +112,16 @@ async function flow(provider: Provider) {
     await page.waitForSelector(".composer-input");
     await page.waitForTimeout(300);
 
-    // ── off by default: no instructions ───────────────────────────────────────────────────────
-    const pillOff = await page.locator(".browser-pill").getAttribute("class");
-    await type("브라우저 지침 확인");
-    await idle();
-    const offAnswer = await lastAnswer();
-    pass("처음에는 꺼져 있고 엔진이 지침을 받지 않음", Boolean(pillOff && !pillOff.includes(" on")) && offAnswer.includes("브라우저 지침: 없음"), offAnswer.split("\n")[0]);
-
-    // ── switched on mid-session from the pill ─────────────────────────────────────────────────
+    // ── on by default (0.6.2 B1): a conversation made with no browser value ───────────────────
+    const pillOn = await page.locator(".browser-pill").getAttribute("class");
     await menu();
     await shot("01-pill-menu.png");
     const menuText = await page.locator(".browser-menu").innerText();
-    await page.locator(".browser-switch").click();
-    const switched = await until(async () => (await session(engine.id)).browser === true, 4000);
-    await page.waitForTimeout(200);
-    const pillOn = await page.locator(".browser-pill").getAttribute("class");
-    pass("알약으로 켬(권한별 설명 포함)", switched && Boolean(pillOn?.includes(" on")) && menuText.includes("자동: 읽기와 이미 연 사이트 안 이동은 바로"), menuText.replace(/\s+/g, " ").slice(0, 90));
-    await page.keyboard.press("Escape");
+    const switchOn = await page.locator(".browser-switch").getAttribute("aria-checked");
+    pass("처음부터 켜져 있음(값 없는 대화, 권한별 설명 포함)", (await session(engine.id)).browser === undefined && Boolean(pillOn?.includes(" on")) && switchOn === "true" && menuText.includes("자동: 읽기와 이미 연 사이트 안 이동은 바로"), menuText.replace(/\s+/g, " ").slice(0, 90));
+    await closeMenu();
 
-    // ── the next request: told, runs playwright-cli, a new site asks first ────────────────────
+    // ── the first request: told, runs playwright-cli, a new site asks first ───────────────────
     await type("브라우저로 https://example.com 열고 제목 알려 줘");
     const card = await page.waitForSelector(".approval-card", { timeout: 15_000 }).then((element) => element.innerText()).catch(() => "");
     await shot("02-approval.png");
@@ -126,14 +129,14 @@ async function flow(provider: Provider) {
     await idle();
     const onAnswer = await lastAnswer();
     const told = onAnswer.includes("브라우저 지침: 받음") && onAnswer.includes("제목: Example Domain");
-    // Two writable roots: this session's browser spool and its workbench-find spool (search).
-    const roots = provider !== "codex" || onAnswer.includes("쓰기 폴더 2개");
+    // Writable roots: this session's browser spool and the other tools' (workbench-find, -peers, -desktop, …).
+    const roots = provider !== "codex" || /쓰기 폴더 ([2-9]|\d{2,})개/.test(onAnswer);
     const command = (await items(engine.id)).find((item) => item.kind === "tool" && item.title.includes("playwright-cli") && item.title.includes("open"));
-    pass("켠 뒤 다음 요청부터 지침을 받고, 새 사이트는 카드로 확인한 뒤 제목을 읽음", card.includes("브라우저로 새 사이트를 열까요?") && told && roots && Boolean(command), `${card.replace(/\s+/g, " ").slice(0, 60)} | ${onAnswer.split("\n")[0]}`);
+    pass("첫 요청부터 지침을 받고, 새 사이트는 카드로 확인한 뒤 제목을 읽음", card.includes("브라우저로 새 사이트를 열까요?") && told && roots && Boolean(command), `${card.replace(/\s+/g, " ").slice(0, 60)} | ${onAnswer.split("\n")[0]}`);
 
     // ── the pill shows the page while the session holds the window ─────────────────────────────
     await page.waitForTimeout(300);
-    const host = await page.locator(".browser-pill .browser-host").innerText().catch(() => "");
+    const host = (await page.locator(".browser-pill .browser-host").textContent().catch(() => "")) ?? "";
     const window = (await status()).window;
     await shot("03-pill-open.png");
     pass("알약에 창 상태(사이트)가 보임", host === "example.com" && window.kind === "agent" && window.sessionId === engine.id && window.title === "Example Domain", `${host} · ${JSON.stringify(window).slice(0, 80)}`);
@@ -142,7 +145,7 @@ async function flow(provider: Provider) {
     await menu();
     await page.locator(".browser-menu button", { hasText: "멈춤" }).click();
     const paused = await until(async () => (await status()).paused.includes(engine.id), 3000);
-    await page.keyboard.press("Escape");
+    await closeMenu();
     await type("브라우저로 https://example.com 다시 열어 줘");
     await idle();
     const pausedAnswer = await lastAnswer();
@@ -166,7 +169,7 @@ async function flow(provider: Provider) {
       !launched.some((arg) => /enable-automation|remote-debugging/.test(arg)) &&
       launched.some((arg) => arg.startsWith("https://accounts.google.com/"));
     const loginNote = await page.locator(".browser-menu .browser-login-open").innerText().catch(() => "");
-    await page.keyboard.press("Escape");
+    await closeMenu();
     await type("브라우저로 https://example.com 열어 줘");
     await idle();
     const waitAnswer = await lastAnswer();
@@ -179,14 +182,39 @@ async function flow(provider: Provider) {
       `${launched.filter((arg) => arg.startsWith("--")).join(" ")} | ${waitAnswer.split("\n")[0].slice(0, 60)}`,
     );
 
-    // ── switched off: the engine is told so ────────────────────────────────────────────────────
+    // ── switched off: the engine is told so; on again, told again ──────────────────────────────
     await page.locator(".browser-switch").click();
     const off = await until(async () => (await session(engine.id)).browser === false, 4000);
-    await page.keyboard.press("Escape");
+    await closeMenu();
     await type("브라우저 지침 확인");
     await idle();
     const offAgain = await lastAnswer();
     pass("끄면 다음 요청부터 엔진이 브라우저를 쓰지 않음", off && offAgain.includes("브라우저 지침: 없음"), offAgain.split("\n")[0]);
+    await menu();
+    await page.locator(".browser-switch").click();
+    const onAgain = await until(async () => (await session(engine.id)).browser === true, 4000);
+    await closeMenu();
+    await type("브라우저로 https://example.com 다시 열어 줘");
+    await idle();
+    const toldAgain = await lastAnswer();
+    pass("다시 켜면 다음 요청부터 다시 지침을 받음", onAgain && toldAgain.includes("브라우저 지침: 받음"), `${onAgain} · ${toldAgain.split("\n")[0]}`);
+
+    // ── a new project's composer: on before its first message (the draft), and its first conversation too ──
+    const fresh = await api<Work>("POST", "/api/works", { title: `${label} 새 프로젝트`, cwd: worksDir });
+    await page.getByText(fresh.title, { exact: true }).first().click();
+    // A project with no conversation opens on its note; 새 대화 is the composer before the first message.
+    await page.getByText("새 대화", { exact: true }).first().click();
+    await page.locator(".composer-input:visible").first().waitFor({ state: "visible" });
+    await page.waitForTimeout(400);
+    const draftPill = await composer().locator(".browser-pill").getAttribute("class");
+    await composer().locator("details.composer-tools > summary").click();
+    await page.waitForTimeout(200);
+    await shot("08-new-project-pill.png");
+    await closeMenu();
+    await type("안녕하세요");
+    const made = await until(async () => (await snapshot()).sessions.some((entry) => entry.workId === fresh.id), 8000);
+    const first = (await snapshot()).sessions.find((entry) => entry.workId === fresh.id);
+    pass("새 프로젝트의 입력창에서도 처음부터 켜져 있고, 첫 대화도 켜진 채로 만들어짐", Boolean(draftPill?.includes(" on")) && made && first?.browser !== false, `${draftPill} · browser=${String(first?.browser)}`);
 
     // ── 설정 › AI 엔진: the agent browser, ready, with sign-in links ────────────────────────────
     await page.locator('.nav-rail button[data-rail="settings"]').click();
@@ -194,7 +222,7 @@ async function flow(provider: Provider) {
     await page.waitForSelector('.settings-dialog[open] .settings-pane[data-section="engines"] .browser-connection');
     const connection = await page.locator(".settings-dialog .browser-connection").innerText();
     await page.locator(".settings-dialog .browser-connection").screenshot({ path: join(outDir, `${provider}-06-connections.png`) });
-    await page.keyboard.press("Escape");
+    await closeMenu();
     pass("설정 › AI 엔진에 'AI가 쓰는 웹 브라우저 · 준비됨'과 로그인하기", connection.includes("AI가 쓰는 웹 브라우저") && connection.includes("준비됨") && connection.includes("네이버"), connection.replace(/\s+/g, " ").slice(0, 80));
     await shot("07-final.png");
   } catch (error) {

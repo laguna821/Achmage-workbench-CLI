@@ -46,6 +46,33 @@ it("refreshes browser guidance on resumed enabled threads and when the bound too
   expect(request.mock.calls.filter(call => call[0] === "thread/inject_items")).toHaveLength(3);
 });
 
+// 0.6.2 B1: the browser is on in every conversation; only the person's switch turns it off.
+it("tells a thread with no browser value about the browser, and one switched off nothing until it was told", async () => {
+  let told: boolean | null = null;
+  const browser: BrowserEngineHooks = {
+    instructions: () => "[Achmage Workbench · 브라우저] short block", offNote: () => "[Achmage Workbench · 브라우저] off",
+    told: () => told, setTold: (_id, on) => { told = on; },
+    pathDirs: () => [], sessionEnv: () => ({}), writableRoots: () => [], allowsCommand: () => true,
+  };
+  const request = vi.fn(async (method: string, _params?: unknown) => method === "turn/start" ? { turn: { id: "turn" } } : { thread: { id: "existing", model: "sol", reasoningEffort: "medium" } });
+  const adapter = new CodexAdapter({ updateSession: vi.fn() } as unknown as AdapterSink, { browser });
+  Object.assign(adapter, { rpc: { running: true, request }, ready: Promise.resolve() });
+  const work = { cwd: "/workspace" } as Work;
+  const injected = () => request.mock.calls.filter(call => call[0] === "thread/inject_items").map(call => (call[1] as { items: { content: { text: string }[] }[] }).items[0]!.content[0]!.text);
+  // Switched off before it was ever told: nothing to take back.
+  await adapter.send({ id: "s", nativeSessionId: "existing", browser: false, access: "full", model: null, effort: null } as Session & { access: "full" }, work, "Hello", "r0");
+  expect(injected()).toEqual([]);
+  // No value: on.
+  const session = { id: "s", nativeSessionId: "existing", access: "full", model: null, effort: null } as Session & { access: "full" };
+  await adapter.send(session, work, "Read this page", "r1");
+  expect(injected()).toEqual(["[Achmage Workbench · 브라우저] short block"]);
+  expect(told).toBe(true);
+  await adapter.send({ ...session, browser: true }, work, "Continue", "r2");
+  expect(injected()).toHaveLength(1);
+  await adapter.send({ ...session, browser: false }, work, "Stop browsing", "r3");
+  expect(injected().at(-1)).toBe("[Achmage Workbench · 브라우저] off");
+});
+
 describe("Codex model settings", () => {
   it("treats the config.toml model and effort as the default", () => {
     const options = modelsFromList(list, { model: "luna", effort: "high" });

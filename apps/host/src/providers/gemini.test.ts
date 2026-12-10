@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AccessMode, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
-import { GeminiAdapter, GEMINI_CLIENT_NAME, GEMINI_SUSPENDED, roleText, type GeminiSettings } from "./gemini.ts";
+import { GeminiAdapter, GEMINI_CLIENT_NAME, GEMINI_SUSPENDED, geminiInstructions, roleText, type GeminiSettings } from "./gemini.ts";
 import { AGY_RECOMMENDED_VERSION, agyEnv, agyVersionOk, strippedAgyVars } from "./gemini-locate.ts";
 import { ALWAYS_DECLINED, VAULT_DECLINED, type AcpToolCall, suspensionOf, diffText, effectiveAccess, mapToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict } from "./gemini-map.ts";
 import type { AdapterSink } from "./types.ts";
@@ -386,7 +386,30 @@ describe("Gemini: what a prompt carries (only the person's request and minimal c
     expect(append.split("\n").length).toBeLessThanOrEqual(2);
     expect(append.length).toBeLessThan(300);
     for (const word of ["맥락 카드", "playwright", "workbench-find", "workbench-credential"]) expect(append).not.toContain(word);
+    // 0.6.2 B1: the browser is named in the same line (its command, its manual, the confirmation rule), never its manual.
+    expect(append).toContain("workbench-browser --help");
+    expect(append).toContain("보내기·결제·삭제·공유 전에는 사람에게 먼저 확인받으세요");
     expect(log().find((entry) => entry.event === "prompt")?.text).toBe("안녕");
+  }, 60_000);
+
+  it("names the browser with no browser value, and not where the person switched it off (0.6.2 B1)", () => {
+    for (const vault of [false, true]) {
+      const on = geminiInstructions(vault, true);
+      expect(on).toContain("workbench-browser");
+      expect(on.split("\n").length).toBeLessThanOrEqual(2);
+      expect(on.length).toBeLessThan(300);
+      expect(on).not.toContain("playwright");
+      expect(geminiInstructions(vault, false)).not.toContain("workbench-browser");
+    }
+  });
+
+  it("an agy conversation switched off gets no browser line", async () => {
+    const adapter = make({}, {}, { browser });
+    await adapter.send(session({ browser: false }), work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const append = ((log().find((entry) => entry.method === "session/new")?.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined)?.antigravity?.systemPrompt?.append) ?? "";
+    expect(append).toContain("workbench-peers");
+    expect(append).not.toContain("workbench-browser");
   }, 60_000);
 
   it("a chosen role goes where agy takes client instructions, not in the prompt; another role reopens the conversation with it (0.5.7 A2)", async () => {

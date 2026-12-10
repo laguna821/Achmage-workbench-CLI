@@ -63,6 +63,7 @@ if (tool === "find") {
   process.env.FAKE_PWCLI_DIR = join(dir, "fake");
   const browser = new AgentBrowser({ dataDir: dir, cli: ${JSON.stringify(resolve("scripts/fixtures/fake-playwright-cli.mjs"))}, idleCloseMs: 60_000 });
   browser.bind({ lookup: (id) => (id === one.id ? { session: one, work: { id: "w", cwd }, access: "full" } : null), sessions: () => [one], upsertItem: () => {}, updateSession: () => {}, publish: () => {} });
+  browser.engineHooks().sessionEnv(one);
   const name = browserSessionName(one.id);
   await new Promise((done) => execFile("playwright-cli", ["-s=" + name, "snapshot"], { cwd, env: { ...process.env, PATH: browser.paths.bin + delimiter + process.env.PATH } }, () => done(null)));
   spool = join(browser.paths.spool, name); request = { id: "good-0001", args: ["-s=" + name, "snapshot"], cwd };
