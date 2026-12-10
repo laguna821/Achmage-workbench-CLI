@@ -96,7 +96,8 @@ import { ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { EditorRegistry, leaveEditors, removeAfterSaving, type EditorHandle } from "./doc-editors.ts";
 import { StartView, useEngineChoice } from "./components/StartView.tsx";
 import { WorkView, type WorkActions } from "./components/WorkView.tsx";
-import type { DrawState } from "./components/ImageGen.tsx";
+import { requestVia, type DrawState } from "./components/ImageGen.tsx";
+import { drawEnginesNow } from "./imagegen.ts";
 import { AppearancePanel, type SheetTarget } from "./components/AppearanceSheet.tsx";
 import { BookmarkSettings } from "./components/BookmarkImport.tsx";
 import { EngineMenu } from "./components/EngineMenu.tsx";
@@ -1275,7 +1276,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       draw: async (session: Session, brief: string, draw: DrawState) => {
         if (!api) return false;
         try {
-          await api.draw(session.id, { requestId: newRequestId(), brief, templateId: draw.choice.templateId, aspect: draw.choice.aspect, transparent: draw.choice.transparent, via: draw.via, engine: draw.engine });
+          await api.draw(session.id, { requestId: newRequestId(), brief, templateId: draw.choice.templateId, aspect: draw.choice.aspect, transparent: draw.choice.transparent, via: requestVia(draw, drawEnginesNow(), session.provider), engine: draw.engine });
           return true;
         } catch (error) {
           fail(error);

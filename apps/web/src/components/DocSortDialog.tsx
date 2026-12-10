@@ -96,7 +96,7 @@ export function DocSortDialog({ api, scope, title, workOf, onClose, onToast, onC
           <button type="button" className="button" disabled={busy} onClick={onClose} autoFocus>{applied === null ? "취소" : "닫기"}</button>
           {applied !== null ? (
             <>
-              <button type="button" className="button" disabled={busy} onClick={() => run(async () => { const { restored } = await api.docSortUndo(); onToast(`${restored}개 문서를 정리 전으로 되돌렸습니다.`); setApplied(null); })}>되돌리기</button>
+              {applied > 0 ? <button type="button" className="button" disabled={busy} onClick={() => run(async () => { const { restored } = await api.docSortUndo(); onToast(`${restored}개 문서를 정리 전으로 되돌렸습니다.`); setApplied(null); })}>되돌리기</button> : null}
               {onClearWork && scope.kind === "work" ? <button type="button" className="button" disabled={busy} onClick={() => { onClearWork(scope.id); onClose(); }}>산출물 정리…</button> : null}
             </>
           ) : (

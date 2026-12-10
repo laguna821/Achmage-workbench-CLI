@@ -550,3 +550,68 @@ describe("layers from Flow (0.6.3 G4)", () => {
     expect(() => manager.images.importLayer(id, "one-more.png", png(2, 2))).toThrow(/40장/);
   });
 });
+
+describe("final review fixes (0.6.3)", () => {
+  const kit = (geminiOn = true) => {
+    const env = setup();
+    const gemini = new Engine("gemini", () => env.manager.sink);
+    gemini.current = { ...gemini.current, gemini: { googleOptIn: geminiOn } as ProviderStatus["gemini"] };
+    env.manager.registerAdapter(gemini);
+    return { ...env, gemini };
+  };
+
+  it("a quota reason reaches a drawing Workbench sent to Gemini", async () => {
+    const { manager, codex, work } = kit();
+    codex.current = { ...codex.current, installed: false };
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    const drawn = await manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null });
+    const helper = manager.snapshot().sessions.find((session) => session.id === drawn.image.drawSessionId)!;
+    expect(helper.provider).toBe("gemini");
+    manager.sink.upsertItem(helper.id, { kind: "turnEnd", id: "end:h1", status: "failed", durationMs: 10, at: Date.now() });
+    expect(manager.images.get("r1").status).toBe("failed");
+    manager.sink.drawingsEnded?.(helper.id, [], "Gemini 사용 한도에 걸려 그리지 못했습니다. 남은 Gemini 한도 0%.");
+    expect(manager.images.get("r1").error).toBe("Gemini 사용 한도에 걸려 그리지 못했습니다. 남은 Gemini 한도 0%.");
+  });
+
+  it("a set engine that cannot draw, with no other that can, is refused with why (no card without buttons)", async () => {
+    const { manager, gemini, codex, work } = kit();
+    manager.enginePrefs.setDrawEngine({ common: "gemini" });
+    gemini.current = { ...gemini.current, loggedIn: false };
+    codex.current = { ...codex.current, installed: false };
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    await expect(manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null })).rejects.toThrow(/agy에 로그인하지 않아/);
+    expect(images(manager, chat.id)).toHaveLength(0);
+  });
+
+  it("a pick that cannot be sent keeps its buttons", async () => {
+    const { manager, gemini, work } = kit();
+    manager.enginePrefs.setDrawEngine({ common: "gemini" });
+    gemini.current = { ...gemini.current, installed: false };
+    const coding = manager.createSession(work.id, { provider: "codex", purpose: "코딩" });
+    const asked = await manager.images.draw(coding.id, { requestId: "r1", brief: "구조도", via: null });
+    expect(asked.image.pick).toMatchObject({ why: "unavailable", engines: ["codex"] });
+    manager.sink.updateSession(coding.id, { status: "running" });
+    await expect(manager.images.pickEngine("r1", "codex")).rejects.toThrow();
+    expect(manager.images.get("r1")).toMatchObject({ status: "drawing", pick: { why: "unavailable" } });
+  });
+
+  it("a new turn's picture never fills the last turn's drawing card", () => {
+    const { manager, gemini, work, dir } = kit();
+    const session = manager.createSession(work.id, { provider: "gemini" });
+    manager.sink.drawing?.(session.id, { key: "old", brief: "이전 턴" });
+    gemini.end(session.id);
+    const path = join(dir, "next.png");
+    writeFileSync(path, png(6, 6));
+    manager.sink.image?.(session.id, { id: "brain:x:next.png", status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null });
+    const cards = images(manager, session.id);
+    expect(cards.map((card) => card.image.status)).toEqual(["drawing", "done"]);
+  });
+
+  it("a picture that cannot be read does not take a drawing card", () => {
+    const { manager, work, dir } = kit();
+    const session = manager.createSession(work.id, { provider: "gemini" });
+    manager.sink.drawing?.(session.id, { key: "k1", brief: "그림" });
+    manager.sink.image?.(session.id, { id: "acp-link:missing", status: "completed", result: null, savedPath: join(dir, "missing.png"), revisedPrompt: null, failure: null });
+    expect(images(manager, session.id).map((card) => card.image.status)).toEqual(["drawing"]);
+  });
+});

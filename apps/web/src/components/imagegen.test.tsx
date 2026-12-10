@@ -154,3 +154,13 @@ describe("the chip above the input", () => {
     expect(screen.getByText(/이 작업의 Codex 그림 대화가 그리고, 그림은 이 대화에 보입니다/)).toBeTruthy();
   });
 });
+
+describe("the switch's drawing conversation (0.6.3 final review)", () => {
+  it("is sent only when Codex draws", async () => {
+    const { requestVia } = await import("./ImageGen.tsx");
+    const view = { setting: { common: "gemini", claude: "common", codex: "common", gemini: "common" }, able: { gemini: true, codex: true }, why: {}, quota: null } as const;
+    expect(requestVia({ on: true, choice: { templateId: null, aspect: "auto", transparent: false }, via: "codex-2", engine: null }, view, "claude")).toBeNull();
+    expect(requestVia({ on: true, choice: { templateId: null, aspect: "auto", transparent: false }, via: "codex-2", engine: "codex" }, view, "claude")).toBe("codex-2");
+    expect(requestVia({ on: true, choice: { templateId: null, aspect: "auto", transparent: false }, via: "codex-2", engine: "gemini" }, view, "claude")).toBeNull();
+  });
+});

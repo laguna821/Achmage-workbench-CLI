@@ -14,9 +14,13 @@ import type { AcpToolCall } from "./gemini-map.ts";
 // `.system_generated/` folder are agy's own records and are not looked at.
 // Reading files agy saved on this computer is within the Antigravity terms (§ 6): nothing here touches agy's sign-in.
 
-/** agy's folder of conversations: under the home agy runs with (agy 1.5.28 has no flag that moves it). */
-export function agyBrainRoot(env: NodeJS.ProcessEnv, home?: string): string {
-  return join(env.HOME || env.USERPROFILE || home || homedir(), ".gemini", "antigravity-cli", "brain");
+/**
+ * agy's folder of conversations: under the home agy runs with (agy 1.5.28 has no flag that moves it). On Windows that is
+ * the user profile even where HOME is set (Git for Windows sets one).
+ */
+export function agyBrainRoot(env: NodeJS.ProcessEnv, home?: string, platform: NodeJS.Platform = process.platform): string {
+  const base = platform === "win32" ? env.USERPROFILE || home || homedir() : env.HOME || env.USERPROFILE || home || homedir();
+  return join(base, ".gemini", "antigravity-cli", "brain");
 }
 
 const input = (call: AcpToolCall | undefined) => (call?.rawInput && typeof call.rawInput === "object" ? (call.rawInput as Record<string, unknown>) : {});
@@ -95,6 +99,8 @@ export class PictureWatch {
   private readonly dir: string | null;
   private readonly since: number;
   private readonly seen: Set<string>;
+  /** The size each new file had at the last look (during the turn a file is taken once its size held still). */
+  private readonly sizes = new Map<string, number>();
 
   constructor(dir: string | null, since: number) {
     this.dir = dir;
@@ -102,7 +108,11 @@ export class PictureWatch {
     this.seen = new Set(dir ? brainPictures(dir).map((picture) => picture.name) : []);
   }
 
-  fresh(): BrainPicture[] {
+  /**
+   * The new pictures since the last call. During the turn (`final` false) a file is taken only once its size is the same
+   * as at the previous look (agy may still be writing it); at the turn's end (`final`) every new picture is taken.
+   */
+  fresh(final = false): BrainPicture[] {
     if (!this.dir) return [];
     const found: BrainPicture[] = [];
     for (const picture of brainPictures(this.dir)) {
@@ -111,8 +121,12 @@ export class PictureWatch {
         this.seen.add(picture.name);
         continue;
       }
+      const before = this.sizes.get(picture.name);
+      this.sizes.set(picture.name, picture.size);
+      if (!final && before !== picture.size) continue;
       if (!looksDrawn(picture.path, picture.size)) continue;
       this.seen.add(picture.name);
+      this.sizes.delete(picture.name);
       found.push(picture);
     }
     return found;

@@ -708,3 +708,19 @@ describe("pictures agy draws itself (0.6.3 G2)", () => {
     expect(kinds()).toEqual(["turnEnd"]);
   });
 });
+
+describe("final review fixes (0.6.3)", () => {
+  it("a turn that fails on the quota says so to the drawings, even before any drawing step", async () => {
+    const adapter = make({}, { HOME: join(dir, "home") }, { usage: async () => [{ name: "Weekly Limit Remaining", remaining: 0, resetAt: null }] });
+    await adapter.send(session(), work(), "실패해", "k1");
+    expect(await until(() => events.some((event) => event.kind === "drawingsEnded"))).toBe(true);
+    expect(events.find((event) => event.kind === "drawingsEnded")).toMatchObject({ keys: [], reason: expect.stringMatching(/^Gemini 사용 한도에 걸려 그리지 못했습니다/) });
+  });
+
+  it("a picture that cannot be copied does not keep the turn running", async () => {
+    const throwing = make({}, { HOME: join(dir, "home") });
+    (throwing as unknown as { sink: AdapterSink }).sink.image = () => { throw new Error("disk full"); };
+    await throwing.send(session(), work(), "파란 종이비행기를 그려 줘", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+  });
+});

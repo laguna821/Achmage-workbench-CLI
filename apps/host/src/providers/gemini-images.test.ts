@@ -30,6 +30,8 @@ describe("agy's picture folder", () => {
     expect(agyBrainRoot({ HOME: "/home/a" })).toBe(join("/home/a", ".gemini", "antigravity-cli", "brain"));
     expect(agyBrainRoot({ USERPROFILE: "C:\\Users\\a" })).toBe(join("C:\\Users\\a", ".gemini", "antigravity-cli", "brain"));
     expect(agyBrainRoot({}, "/fallback")).toBe(join("/fallback", ".gemini", "antigravity-cli", "brain"));
+    // Windows: agy keeps its folder under the user profile even where HOME is set (Git for Windows).
+    expect(agyBrainRoot({ HOME: "/c/Users/a", USERPROFILE: "C:\\Users\\a" }, undefined, "win32")).toBe(join("C:\\Users\\a", ".gemini", "antigravity-cli", "brain"));
   });
 
   it("knows agy's image subagent and its brief", () => {
@@ -61,19 +63,31 @@ describe("agy's picture folder", () => {
   it("returns each new picture once, never one that was there before", () => {
     writeFileSync(join(dir, "old_1.png"), PNG);
     const watch = new PictureWatch(dir, Date.now());
-    expect(watch.fresh()).toEqual([]);
+    expect(watch.fresh(true)).toEqual([]);
     writeFileSync(join(dir, "new_2.png"), PNG);
     writeFileSync(join(dir, "new_3.jpg"), JPG);
-    expect(watch.fresh().map((picture) => picture.name).sort()).toEqual(["new_2.png", "new_3.jpg"]);
+    expect(watch.fresh(true).map((picture) => picture.name).sort()).toEqual(["new_2.png", "new_3.jpg"]);
+    expect(watch.fresh(true)).toEqual([]);
+  });
+
+  it("during the turn takes a picture only once its size held still; at the turn's end at once", () => {
+    const watch = new PictureWatch(dir, Date.now());
+    writeFileSync(join(dir, "growing_6.png"), PNG.subarray(0, 40));
     expect(watch.fresh()).toEqual([]);
+    writeFileSync(join(dir, "growing_6.png"), PNG);
+    expect(watch.fresh()).toEqual([]);
+    expect(watch.fresh().map((picture) => picture.name)).toEqual(["growing_6.png"]);
+    const end = new PictureWatch(dir, Date.now());
+    writeFileSync(join(dir, "last_7.png"), PNG);
+    expect(end.fresh(true).map((picture) => picture.name)).toEqual(["last_7.png"]);
   });
 
   it("waits for a half-written file", () => {
     const watch = new PictureWatch(dir, Date.now());
     writeFileSync(join(dir, "slow_4.png"), Buffer.alloc(0));
-    expect(watch.fresh()).toEqual([]);
+    expect(watch.fresh(true)).toEqual([]);
     writeFileSync(join(dir, "slow_4.png"), PNG);
-    expect(watch.fresh().map((picture) => picture.name)).toEqual(["slow_4.png"]);
+    expect(watch.fresh(true).map((picture) => picture.name)).toEqual(["slow_4.png"]);
   });
 
   it("leaves out a file older than the turn that was not seen before", () => {
@@ -81,7 +95,7 @@ describe("agy's picture folder", () => {
     writeFileSync(join(dir, "copied_5.png"), PNG);
     const past = (Date.now() - 60_000) / 1000;
     utimesSync(join(dir, "copied_5.png"), past, past);
-    expect(watch.fresh()).toEqual([]);
+    expect(watch.fresh(true)).toEqual([]);
   });
 });
 

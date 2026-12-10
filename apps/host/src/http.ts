@@ -849,7 +849,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       if (path === "/api/shelf/clear" && method === "POST") {
         const body = await readJson(req);
         if (typeof body.workId !== "string" || (body.action !== "unlisted" && body.action !== "trash")) throw new HttpError(400, "invalid_clear", "프로젝트와 할 일(목록에서 빼기·휴지통)을 주세요.");
-        const days = typeof body.olderThanDays === "number" && Number.isFinite(body.olderThanDays) && body.olderThanDays > 0 ? Math.floor(body.olderThanDays) : null;
+        const days = typeof body.olderThanDays === "number" ? body.olderThanDays : null;
         const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === "string").slice(0, 5000) : null;
         return sendJson(res, 200, manager.clearWorkFiles(body.workId, body.action, { olderThanDays: days, ids }));
       }

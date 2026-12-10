@@ -73,9 +73,10 @@ describe("문서 정리… (0.6.3 D)", () => {
     expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 5 });
     expect(shelfPlace(manager.documents.get(id("계획.md")))).toBe("work");
     expect(manager.documents.get(id("결과.md")).shelf).toMatchObject({ place: "docs", by: "sort", reason: "handed-over" });
-    expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 0 });
     expect(manager.docSortUndo()).toEqual({ restored: 5 });
     expect(manager.snapshot().artifacts.every((artifact) => !artifact.shelf)).toBe(true);
+    expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 5 });
+    expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 0 });
   });
 
   it("a flipped group goes to the other place; the person's shelf is kept", async () => {
@@ -110,5 +111,37 @@ describe("문서 정리… (0.6.3 D)", () => {
     expect(trashed.length + manager.documents.removedList().filter((artifact) => artifact.removed?.kind === "trash").length).toBeGreaterThan(0);
     // Documents in 문서 are never cleared.
     expect(manager.snapshot().artifacts.map((artifact) => artifact.name)).toEqual(expect.arrayContaining(["결과.md", "내 메모.md"]));
+  });
+});
+
+describe("final review fixes (0.6.3)", () => {
+  it("a 새 문서 document stays in 문서 after 문서 정리, even without the note on its first revision", async () => {
+    const { manager, id } = await setup();
+    // As when the engine wrote the new file with its edit tool: placed by the turn's end, first revision without the note.
+    manager.documents.setShelf(id("계획.md"), { place: "docs", by: "rule", reason: "asked-new", at: 1, sessionId: null });
+    manager.docSortApply({ kind: "all" }, []);
+    expect(manager.documents.get(id("계획.md")).shelf).toMatchObject({ place: "docs", reason: "asked-new" });
+  });
+
+  it("an apply that changes nothing leaves nothing to undo", async () => {
+    const { manager } = await setup();
+    expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 5 });
+    expect(manager.docSortApply({ kind: "all" }, [])).toEqual({ changed: 0 });
+    expect(manager.docSortUndo()).toEqual({ restored: 0 });
+  });
+
+  it("an age under one day is refused rather than clearing everything", async () => {
+    const { manager, work } = await setup();
+    manager.docSortApply({ kind: "all" }, []);
+    expect(() => manager.clearWorkFiles(work.id, "unlisted", { olderThanDays: 0.5 })).toThrow();
+    expect(manager.snapshot().artifacts.filter((artifact) => artifact.shelf?.place === "work")).toHaveLength(3);
+  });
+
+  it("the after-update line counts only projects the person can see", async () => {
+    const { manager, work } = await setup();
+    expect(manager.docSortHint().show).toBe(true);
+    manager.updateWork(work.id, { archived: true });
+    const hint = manager.docSortHint();
+    expect(hint).toMatchObject({ docs: 0, work: 0, show: false });
   });
 });

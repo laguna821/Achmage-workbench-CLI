@@ -407,7 +407,11 @@ export class ImageGen {
       const resolved = resolveFor(engines, origin);
       if ("engine" in resolved) engine = resolved.engine;
       else if ("ask" in resolved) pick = { why: "ask", engines: resolved.ask };
-      else if ("unavailable" in resolved) pick = { why: "unavailable", engines: resolved.other ? [resolved.other] : [], wanted: resolved.unavailable, detail: engines.why[resolved.unavailable] ?? null };
+      else if ("unavailable" in resolved) {
+        // The set engine cannot draw now and neither can the other: refused with why (a card could offer nothing).
+        if (!resolved.other) throw new HttpError(409, "draw_engine_unavailable", engines.why[resolved.unavailable] ?? `지금은 ${DRAW_ENGINE_LABEL[resolved.unavailable]}로 그릴 수 없습니다.`);
+        pick = { why: "unavailable", engines: [resolved.other], wanted: resolved.unavailable, detail: engines.why[resolved.unavailable] ?? null };
+      }
       else throw new HttpError(409, "no_draw_engine", "그림을 그릴 수 있는 엔진이 없습니다. 설정 › AI 엔진에서 Codex나 Gemini를 설치하고 로그인해 주세요.");
     }
     const prompt = assembleImagePrompt({ brief, template, rules, aspect });
@@ -460,11 +464,20 @@ export class ImageGen {
     const origin = this.host.session(job.originSessionId);
     const work = origin ? this.host.work(origin.workId, origin.workspaceId) : undefined;
     if (!origin || !work) throw new HttpError(404, "session_not_found", "그림을 요청한 대화를 찾지 못했습니다.");
-    if (job.pick.why === "ask") this.host.rememberEngine(origin.provider, engine);
     const next: ImageInfo = { ...job };
     delete next.pick;
     this.save(next);
-    await this.dispatch(next, origin, work, job.by === "engine" ? "helper" : null, engine);
+    try {
+      await this.dispatch(next, origin, work, job.by === "engine" ? "helper" : null, engine);
+    } catch (error) {
+      // Not sent (its conversation is busy, …): the card keeps asking, as before the click.
+      if (this.jobs.get(id)?.status === "drawing") {
+        this.save(job);
+        this.host.upsertItem(origin.id, this.item(job));
+      }
+      throw error;
+    }
+    if (job.pick.why === "ask") this.host.rememberEngine(origin.provider, engine);
     return this.jobs.get(id)!;
   }
 
@@ -682,6 +695,12 @@ export class ImageGen {
     const open = (this.open.get(sessionId) ?? []).filter((id) => this.jobs.get(id)?.status === "drawing");
     if (open.length) this.open.set(sessionId, open);
     else this.open.delete(sessionId);
+    // A drawing Workbench sent to this conversation that just failed for want of a picture: the quota is why.
+    if (reason.startsWith("Gemini 사용 한도")) {
+      const recent = [...this.jobs.values()].filter((job) => job.drawSessionId === sessionId && job.status === "failed" && job.finishedAt !== null && Date.now() - job.finishedAt < 120_000
+        && /그림 없이 답을 마쳤습니다|응답이 끝나지 못해 그림을 받지 못했습니다/.test(job.error ?? ""));
+      for (const job of recent) this.finish(job.id, { status: "failed", error: reason });
+    }
   }
 
   /** (0.6.3) The oldest card of the session's engine still waiting for its picture. */
@@ -728,7 +747,9 @@ export class ImageGen {
     const jobId = this.turns.get(sessionId);
     const job = jobId ? this.jobs.get(jobId) : undefined;
     let info = job?.status === "drawing" ? job : null;
-    if (!info && !failed) info = this.takeOpen(sessionId);
+    // A picture that cannot be read (a link to nothing) neither takes a drawing card nor makes a card of its own.
+    if (!job && session.provider === "gemini" && !failed && !bytes) return;
+    if (!info && !failed && bytes) info = this.takeOpen(sessionId);
     let bundle = false;
     if (!info && turn.cards >= MAX_TURN_CARDS) {
       const current = turn.bundle ? this.jobs.get(turn.bundle) : undefined;
@@ -780,8 +801,10 @@ export class ImageGen {
   afterTurn(sessionId: string, status: "completed" | "interrupted" | "failed") {
     const jobId = this.turns.get(sessionId);
     this.turns.delete(sessionId);
-    // (0.6.3) The next turn counts its own cards (an engine drawing still open is ended by its adapter).
+    // (0.6.3) The next turn counts its own cards and never fills this turn's drawing cards (those still open are ended by
+    // the adapter, by their keys).
     this.turnPictures.delete(sessionId);
+    this.open.delete(sessionId);
     const job = jobId ? this.jobs.get(jobId) : undefined;
     if (job && job.originSessionId !== sessionId) this.host.markSeen(sessionId);
     // (0.6.2) The next drawing waiting for this session goes as soon as the session is free again.

@@ -48,6 +48,9 @@ export function refreshDrawEngines() {
   }, () => undefined);
   return engineAsked;
 }
+/** The setting as last read (null before the first answer). */
+export const drawEnginesNow = () => engineView;
+
 export function useDrawEngines(): DrawEngineView | null {
   const [view, setView] = useState(engineView);
   useEffect(() => {

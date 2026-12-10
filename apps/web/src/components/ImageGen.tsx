@@ -40,6 +40,11 @@ function drawingEngine(view: DrawEngineView | null, provider: Provider, chosen: 
   return "engine" in resolved ? resolved.engine : "unavailable" in resolved ? resolved.unavailable : null;
 }
 
+/** (0.6.3) The switch's drawing conversation goes with the request only when Codex draws it (it lists Codex conversations). */
+export function requestVia(draw: DrawState, view: DrawEngineView | null, provider: Provider): string | null {
+  return drawingEngine(view, provider, draw.engine) === "codex" ? draw.via : null;
+}
+
 /** `engine`: (0.6.3 G3) this request's engine from the switch; null follows 설정 › 그림을 그릴 엔진. */
 export type DrawState = { on: boolean; choice: DrawChoice; via: string | null; engine: DrawEngine | null };
 
@@ -271,9 +276,9 @@ export function DrawChip({ state, provider, value, onClear }: { state: State; pr
   return (
     <span className="draw-chip">
       <Icon name="image" size={12} /> 그림{detail ? ` · ${detail}` : ""}
-      {engine && (engine !== provider || value.via) ? (
+      {engine && (engine !== provider || (value.via && engine === "codex")) ? (
         <span className="draw-chip-via">
-          <EngineMark provider={engine} size={12} /> {withParticle(drawerLabel(state, provider, value.via, engine), "이/가")} 그리고, 그림은 이 대화에 보입니다
+          <EngineMark provider={engine} size={12} /> {withParticle(drawerLabel(state, provider, engine === "codex" ? value.via : null, engine), "이/가")} 그리고, 그림은 이 대화에 보입니다
         </span>
       ) : null}
       <button type="button" onClick={onClear} aria-label="그림 끄기" title="그림 끄기">

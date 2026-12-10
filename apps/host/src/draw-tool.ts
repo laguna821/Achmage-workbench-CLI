@@ -284,7 +284,13 @@ export class DrawTool extends ConversationTool {
     // named engine that cannot draw is asked about on the card); without it, as 0.6.2 (Codex).
     const unavailable = (session: Session | undefined) => {
       if (!engines) return drawUnavailable(codex());
-      return session && "none" in resolveFor(engines(), session) ? NO_DRAW_ENGINE : null;
+      if (!session) return null;
+      const now = engines();
+      const resolved = resolveFor(now, session);
+      if ("none" in resolved) return NO_DRAW_ENGINE;
+      // The set engine cannot draw and neither can the other: why (nothing to ask the person on a card).
+      if ("unavailable" in resolved && !resolved.other) return now.why[resolved.unavailable] ?? NO_DRAW_ENGINE;
+      return null;
     };
     super(drawSpec((session) => unavailable(session) === null, draws), { ...rest, commands: drawCommands(images, { unavailable: (sessionId) => unavailable(rest.sessions().get(sessionId)), waitMs }) });
     this.codex = codex;

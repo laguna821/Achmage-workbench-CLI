@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { lstatSync } from "node:fs";
 import { promisify } from "node:util";
 import { agyModelList } from "./gemini-model-list.ts";
 import { MODEL_CACHE_TTL } from "./model-cache.ts";
@@ -719,10 +720,11 @@ export class GeminiAdapter implements ProviderAdapter {
     if (turn.stopGuard) clearTimeout(turn.stopGuard);
     runtime.turn = null;
     this.flushText(runtime);
-    // 0.6.3 G2: the pictures agy saved during the turn, before its end is shown.
+    // 0.6.3 G2: the pictures agy saved during the turn, before its end is shown (a picture that cannot be taken never
+    // keeps the turn running).
     if (turn.poll) clearInterval(turn.poll);
     turn.poll = null;
-    this.takePictures(runtime, turn);
+    this.takePictures(runtime, turn, true);
     for (const [itemId, pending] of runtime.approvals) {
       runtime.approvals.delete(itemId);
       this.sink.upsertItem(runtime.sessionId, { ...pending.item, decision: "expired" });
@@ -736,14 +738,26 @@ export class GeminiAdapter implements ProviderAdapter {
     });
     this.sink.updateSession(runtime.sessionId, { status: "idle", activity: null, lastError: status === "failed" && !stopped ? turn.failed ?? "Gemini 엔진이 종료되었습니다." : null });
     if (!runtime.closing) this.scheduleIdle(runtime);
-    if (turn.drawings.length) void this.endDrawings(runtime.sessionId, turn, status);
+    // Drawings that got no picture say why; a turn that ran out of quota says so even before any drawing step (a drawing
+    // Workbench sent to this conversation is told too, imagegen.ts).
+    if (turn.drawings.length || looksLikeQuota(turn.failed)) void this.endDrawings(runtime.sessionId, turn, status).catch(() => undefined);
   }
 
-  /** 0.6.3 G2: every new picture in agy's folder for this conversation goes to the picture cards (imagegen.ts). */
-  private takePictures(runtime: Runtime, turn: Turn) {
-    for (const picture of turn.pictures?.fresh() ?? []) {
+  /**
+   * 0.6.3 G2: every new picture in agy's folder for this conversation goes to the picture cards (imagegen.ts). During the
+   * turn only pictures whose size held still; at its end (`final`) all of them. A picture that fails to be taken is
+   * skipped: it never stops the turn or the gateway.
+   */
+  private takePictures(runtime: Runtime, turn: Turn, final = false) {
+    let found: { path: string; name: string }[] = [];
+    try { found = turn.pictures?.fresh(final) ?? []; } catch { found = []; }
+    for (const picture of found) {
       turn.drawn += 1;
-      this.sink.image?.(runtime.sessionId, { id: `brain:${runtime.acpSessionId}:${picture.name}`, status: "completed", result: null, savedPath: picture.path, revisedPrompt: null, failure: null });
+      try {
+        this.sink.image?.(runtime.sessionId, { id: `brain:${runtime.acpSessionId}:${picture.name}`, status: "completed", result: null, savedPath: picture.path, revisedPrompt: null, failure: null });
+      } catch {
+        // Not copied (the card says nothing new); agy's own file and link remain.
+      }
     }
   }
 
@@ -755,7 +769,7 @@ export class GeminiAdapter implements ProviderAdapter {
     let reason: string;
     if (status === "interrupted") reason = "멈춰서 그림을 그리지 않았습니다.";
     else {
-      const quotas = turn.drawn < turn.drawings.length ? await this.usage().catch(() => null) : null;
+      const quotas = turn.drawn < turn.drawings.length || looksLikeQuota(turn.failed) ? await this.usage().catch(() => null) : null;
       const spent = looksLikeQuota(turn.failed) || Boolean(quotas?.some((quota) => quota.remaining <= 0.01));
       const line = quotaLine(quotas);
       reason = spent ? `Gemini 사용 한도에 걸려 그리지 못했습니다.${line ? ` ${line}.` : ""}`
@@ -779,6 +793,8 @@ export class GeminiAdapter implements ProviderAdapter {
     if (![".png", ".jpg", ".jpeg", ".webp"].includes(extname(path).toLowerCase())) return;
     const inside = (root: string) => { const way = relative(root, path); return way !== "" && !way.startsWith("..") && !isAbsolute(way); };
     if (!inside(runtime.cwd) && !(runtime.acpSessionId && inside(join(this.brainRoot, runtime.acpSessionId)))) return;
+    // Only a picture file that is there (a link to nothing makes no card).
+    try { if (!lstatSync(path).isFile()) return; } catch { return; }
     this.sink.image?.(runtime.sessionId, { id: `acp-link:${path}`, status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null });
   }
 
@@ -918,7 +934,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const key = runtime.turn?.key ?? "idle";
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
-        this.answerPicture(runtime, update.content as AcpContent | undefined);
+        try { this.answerPicture(runtime, update.content as AcpContent | undefined); } catch { /* the answer's text still shows */ }
         const text = contentText(update.content as AcpContent);
         if (!text) return;
         if (runtime.thought) { this.sink.upsertItem(sessionId, { kind: "reasoning", id: runtime.thought.id, text: runtime.thought.body, at: Date.now() }); runtime.thought = null; }

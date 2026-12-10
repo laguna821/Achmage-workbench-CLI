@@ -3344,7 +3344,7 @@ export class SessionManager {
    * uniqueness in the project, and the team steps that passed it on. `made`: the conversation and request of its first
    * revision. `cache` is shared across many documents (one sort).
    */
-  shelfEvidence(artifact: Artifact, cache: { names?: Map<string, Map<string, number>>; outputs?: Map<string, StepOutput[]>; answers?: Map<string, string | null> } = {}): { evidence: ShelfEvidence; made: { sessionId: string | null; requestId: string | null } } {
+  shelfEvidence(artifact: Artifact, cache: { names?: Map<string, Map<string, number>>; outputs?: Map<string, StepOutput[]>; answers?: Map<string, string | null>; created?: Set<string> } = {}): { evidence: ShelfEvidence; made: { sessionId: string | null; requestId: string | null } } {
     const revisions = this.documents.revisions(artifact.id);
     const first = revisions[0];
     const work = this.works.get(artifact.workId);
@@ -3373,7 +3373,9 @@ export class SessionManager {
       evidence: {
         firstAuthor: first?.author ?? null,
         personEdited: revisions.some((revision) => revision.revision > 1 && revision.author === "user"),
-        askedNew: first?.author === "engine" && /^새 문서( ·|$)/.test(first.note ?? ""),
+        // 「새 문서」: its first revision's note, the placement its turn gave it, or the creation record naming it (an engine
+        // that wrote the new file with its edit tool leaves no note).
+        askedNew: (first?.author === "engine" && /^새 문서( ·|$)/.test(first.note ?? "")) || artifact.shelf?.reason === "asked-new" || this.createdDocuments(cache).has(artifact.id),
         answers,
         path: artifact.path,
         relPath: artifact.relativePath ?? (work ? relative(work.cwd, artifact.path) : artifact.name),
@@ -3384,6 +3386,12 @@ export class SessionManager {
       },
       made: { sessionId: first?.sessionId ?? null, requestId: first?.requestId ?? null },
     };
+  }
+
+  /** (0.6.3 D) The documents 「새 문서」 made (the creation records), once per sort. */
+  private createdDocuments(cache: { created?: Set<string> }): Set<string> {
+    if (!cache.created) cache.created = new Set(this.creations.list().flatMap((record) => (record.artifactId ? [record.artifactId] : [])));
+    return cache.created;
   }
 
   /**
@@ -3472,7 +3480,8 @@ export class SessionManager {
       before.push({ id: artifact.id, shelf: now ?? null });
       this.documents.setShelf(artifact.id, { place, by: "sort", reason, at, sessionId: now?.sessionId ?? this.documents.revisions(artifact.id)[0]?.sessionId ?? null });
     }
-    if (before.length) this.store.setMeta(SORT_UNDO_KEY, JSON.stringify({ at, before }));
+    // The undo record is this apply's, even when it changed nothing (되돌리기 then has nothing to do).
+    this.store.setMeta(SORT_UNDO_KEY, JSON.stringify({ at, before }));
     this.store.setMeta(SORT_HINT_KEY, "done");
     this.sortHint = null;
     return { changed: before.length };
@@ -3493,7 +3502,7 @@ export class SessionManager {
     return { restored };
   }
 
-  private sortHint: { at: number; value: { docs: number; work: number; show: boolean } } | null = null;
+  private sortHint: { key: string; value: { docs: number; work: number; show: boolean } } | null = null;
 
   /**
    * (0.6.3 D) The one line after the update: "문서 N개 가운데 AI가 만든 중간 파일이 M개 있습니다" — documents no rule has placed
@@ -3501,14 +3510,18 @@ export class SessionManager {
    */
   docSortHint(): { docs: number; work: number; show: boolean } {
     if (this.store.getMeta(SORT_HINT_KEY) === "done") return { docs: 0, work: 0, show: false };
-    if (this.sortHint && Date.now() - this.sortHint.at < 10 * 60_000) return this.sortHint.value;
+    // Counted again when the documents or the projects changed (a new revision, a move, an archive).
+    const documents = this.documents.list();
+    const key = `${documents.length}|${documents.reduce((latest, artifact) => Math.max(latest, artifact.updatedAt, artifact.shelf?.at ?? 0), 0)}|${[...this.works.values()].filter((work) => work.archivedAt).length}`;
+    if (this.sortHint?.key === key) return this.sortHint.value;
     const cache = { names: new Map<string, Map<string, number>>(), outputs: new Map<string, StepOutput[]>(), answers: new Map<string, string | null>() };
-    const all = this.sortScope({ kind: "all" });
+    // Only the projects the person can see (an archived one comes back as it was).
+    const all = this.sortScope({ kind: "all" }).filter((artifact) => !this.works.get(artifact.workId)?.archivedAt);
     const unplaced = all.filter((artifact) => !artifact.shelf);
     const { decided } = sortPlan(unplaced, (artifact) => this.shelfEvidence(artifact, cache).evidence);
     const work = decided.filter((entry) => entry.place === "work").length;
     const value = { docs: all.filter((artifact) => shelfPlace(artifact) === "docs").length, work, show: work > 0 };
-    this.sortHint = { at: Date.now(), value };
+    this.sortHint = { key, value };
     return value;
   }
 
@@ -3525,6 +3538,9 @@ export class SessionManager {
    */
   clearWorkFiles(workId: string, action: "unlisted" | "trash", options: { olderThanDays?: number | null; ids?: string[] | null } = {}): WorkFilesCleared {
     this.requireWork(workId);
+    if (options.olderThanDays !== null && options.olderThanDays !== undefined && !(Number.isFinite(options.olderThanDays) && options.olderThanDays >= 1)) {
+      throw new HttpError(400, "invalid_age", "며칠 넘은 것을 정리할지 1일 이상으로 정해 주세요.");
+    }
     const chosen = options.ids ? new Set(options.ids) : null;
     const before = options.olderThanDays && options.olderThanDays > 0 ? Date.now() - options.olderThanDays * 86_400_000 : null;
     const open = new Set(this.documents.registry.list().map((view) => view.artifactId));
