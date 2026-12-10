@@ -12,6 +12,21 @@ function clip(text: string | null | undefined, max = MAX_OUTPUT): string | null 
   return text.length > max ? `${text.slice(0, max)}\n…` : text;
 }
 
+/**
+ * What an MCP call answered: the text of its content (else its structured content), and the error it ended with.
+ * Kept for completed and failed calls alike: a failed call's reason ("Unknown … fields", "… is not enabled") is
+ * in its answer (`isError`) or in `error` (0.6.2 A3: it used to show only "실패").
+ */
+function mcpText(item: Extract<ThreadItem, { type: "mcpToolCall" }>): string | null {
+  const texts = (item.result?.content ?? []).flatMap((part) => {
+    const block = (part ?? {}) as { type?: unknown; text?: unknown };
+    return block.type === "text" && typeof block.text === "string" && block.text.trim() ? [block.text] : [];
+  });
+  if (!texts.length && item.result?.structuredContent != null) texts.push(JSON.stringify(item.result.structuredContent));
+  if (item.error?.message?.trim()) texts.push(item.error.message);
+  return clip(texts.join("\n\n"));
+}
+
 function toItemStatus(status: string): ItemStatus {
   switch (status) {
     case "completed":
@@ -53,6 +68,7 @@ export function mapThreadItem(item: ThreadItem, at: number, inProgress: boolean)
         status,
         at,
         ...(reads.length ? { reads } : {}),
+        ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}),
       };
     }
     case "fileChange": {
@@ -76,7 +92,7 @@ export function mapThreadItem(item: ThreadItem, at: number, inProgress: boolean)
         tool: "mcp",
         title: `${item.server} · ${item.tool}`,
         detail: clip(JSON.stringify(item.arguments), 2_000),
-        output: null,
+        output: mcpText(item),
         status: toItemStatus(item.status),
         at,
       };

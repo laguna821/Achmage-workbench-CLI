@@ -50,4 +50,37 @@ describe("mapThreadItem", () => {
     expect(mapThreadItem(item({ type: "agentMessage", id: "a1", text: "hi" }), 1, true)).toMatchObject({ kind: "assistant", streaming: true });
     expect(mapThreadItem(item({ type: "userMessage", id: "u1", content: [] }), 1, false)).toBeNull();
   });
+
+  // 0.6.2 A4: a failed command's row says its exit code.
+  it("keeps a command's exit code (failed and completed); none while it runs", () => {
+    const command = (exitCode: number | null, status: string) => mapThreadItem(item({ type: "commandExecution", id: "c4", command: "rg -n x src", cwd: "/w", status, exitCode, aggregatedOutput: "", commandActions: [] }), 1, status === "inProgress");
+    expect(command(1, "completed")).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(command(2, "failed")).toMatchObject({ status: "failed", exitCode: 2 });
+    expect(command(0, "completed")).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(command(null, "inProgress")).not.toHaveProperty("exitCode");
+  });
+});
+
+// 0.6.2 A3: an MCP call keeps what it answered — a failed call's reason was dropped and the row said only "실패".
+describe("mapThreadItem · MCP calls", () => {
+  const mcp = (over: Record<string, unknown>) => mapThreadItem(item({ type: "mcpToolCall", id: "m1", server: "achmage", tool: "research_record", status: "failed", arguments: { spec: {} }, appContext: null, mcpAppUi: null, pluginId: null, readOnlyHint: null, result: null, error: null, durationMs: 5, ...over }), 1, false);
+
+  it("a failure's reason from its answer (isError) or its error", () => {
+    expect(mcp({ result: { content: [{ type: "text", text: "Unknown research request fields: foo" }], structuredContent: null, _meta: null, isError: true } })).toMatchObject({ tool: "mcp", title: "achmage · research_record", status: "failed", output: "Unknown research request fields: foo" });
+    expect(mcp({ error: { message: "Collection is not enabled" } })).toMatchObject({ status: "failed", output: "Collection is not enabled" });
+    expect(mcp({})).toMatchObject({ status: "failed", output: null });
+  });
+
+  it("a completed call's answer too: its texts, else its structured content; pictures alone leave no text", () => {
+    expect(mcp({ status: "completed", result: { content: [{ type: "text", text: "첫 결과" }, { type: "image", data: "aGk=", mimeType: "image/png" }, { type: "text", text: "둘째 결과" }], structuredContent: null, _meta: null } })).toMatchObject({ status: "completed", output: "첫 결과\n\n둘째 결과" });
+    expect(mcp({ status: "completed", result: { content: [], structuredContent: { hits: 2 }, _meta: null } })).toMatchObject({ output: "{\"hits\":2}" });
+    expect(mcp({ status: "completed", result: { content: [{ type: "image", data: "aGk=", mimeType: "image/png" }], structuredContent: null, _meta: null } })).toMatchObject({ output: null });
+  });
+
+  it("a long answer is clipped as a command's output is", () => {
+    const long = "가".repeat(25_000);
+    const output = (mcp({ status: "completed", result: { content: [{ type: "text", text: long }], structuredContent: null, _meta: null } }) as { output: string }).output;
+    expect(output.length).toBeLessThan(20_010);
+    expect(output.endsWith("\n…")).toBe(true);
+  });
 });

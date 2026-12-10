@@ -545,6 +545,11 @@ export type TranscriptItem = (
       images?: Attachment[];
       /** Provider-reported child observations; control capabilities are explicit in TaskSummary. */
       agent?: import("./tasks.ts").NativeAgentObservation;
+      /**
+       * A command's exit code as the engine reported it (Codex, 0.6.2); absent on earlier items and where the engine
+       * gives none (Claude Code writes it as the output's last line, "Exit code N"). Shown on a failed command's row.
+       */
+      exitCode?: number;
     }
   | { kind: "plan"; id: string; steps: PlanStep[]; at: number }
   | {
