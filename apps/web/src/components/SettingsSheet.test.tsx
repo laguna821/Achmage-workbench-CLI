@@ -32,8 +32,9 @@ it("opens on the section it is given, moves with the list and the arrows, and cl
   expect(screen.getByRole("heading", { level: 2, name: "AI 엔진" })).toBeTruthy();
   fireEvent.click(within(nav).getByRole("button", { name: "메신저" }));
   expect(onSection).toHaveBeenLastCalledWith("messenger");
+  // 0.6.2: 연결 follows AI 엔진 (changed on purpose: it was 휴대폰과 다른 기기).
   fireEvent.keyDown(within(nav).getByRole("button", { name: "AI 엔진" }), { key: "ArrowDown" });
-  expect(onSection).toHaveBeenLastCalledWith("devices");
+  expect(onSection).toHaveBeenLastCalledWith("connections");
   fireEvent(document.querySelector("dialog.settings-dialog")!, new Event("cancel", { cancelable: true }));
   expect(onClose).toHaveBeenCalledTimes(1);
   view.unmount();
@@ -66,7 +67,9 @@ it("on a phone: 설정 opens on its section list full-screen, a section has a ba
 
 it("reopens on the section seen last, and falls back to 일반 for anything it does not know", () => {
   expect(readSettingsSection("vault")).toBe("vault");
-  expect(readSettingsSection("connections")).toBe("general");
+  // 0.6.2: 연결 is a section now (this test used its id as an unknown one before).
+  expect(readSettingsSection("connections")).toBe("connections");
+  expect(readSettingsSection("phone-old")).toBe("general");
   expect(readSettingsSection(undefined)).toBe("general");
 });
 
@@ -216,8 +219,8 @@ it("AI 엔진 has one switch per engine, '내 MCP 서버와 훅 불러오기', o
   expect(switches.map((entry) => entry.checked)).toEqual([false, true]);
   const hints = [...document.querySelectorAll(".settings-personal-tools .settings-row-hint")].map((node) => node.textContent);
   expect(hints).toEqual([
-    "켜면 이 컴퓨터의 Claude 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다.",
-    "켜면 이 컴퓨터의 Codex 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다.",
+    "켜면 이 컴퓨터의 Claude 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다. 서버마다 켜고 끄기는 설정 › 연결에서 합니다.",
+    "켜면 이 컴퓨터의 Codex 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다. 서버마다 켜고 끄기는 설정 › 연결에서 합니다.",
   ]);
   fireEvent.click(switches[0]!);
   expect(onPersonalTools).toHaveBeenCalledWith("claude", true);

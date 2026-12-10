@@ -1,9 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderStatus, Session, TranscriptItem, WorkbenchEvent } from "@workbench/contracts";
 import { addArgs, checkAddName, checkAddUrl, CLAUDE_CONNECTORS, Connections, type ClaudeSide, type CodexSide, type GeminiSide, type Launch } from "./connections.ts";
+import { handleConnections } from "./connections-http.ts";
 import { EnginePrefs } from "./engine-prefs.ts";
 import { ClaudeAdapter, type ClaudeMcpRow } from "./providers/claude.ts";
 import { CodexAdapter, type CodexMcpRow } from "./providers/codex.ts";
@@ -276,6 +279,25 @@ describe("새로 연결 (F2): a remote MCP server by its address, through each e
     expect(result!.ok).toBe(false);
     expect(result!.message).not.toContain("abcdefghijklmnopqrstuvwxyz012345");
     expect(prefs.personalFor("claude").on).toBe(false);
+  });
+});
+
+describe("the routes", () => {
+  it("a plain GET never reads state (so the screen's refetch on connections.changed cannot start the next read); read=open does; a phone's request is refused", async () => {
+    const touches: string[] = [];
+    const fake = { touch: (reason: string) => touches.push(reason), view: () => ({ rows: [] }) } as unknown as Connections;
+    const server = createServer((req, res) => {
+      void handleConnections(fake, req, res, new URL(req.url!, "http://local")).catch((error: { status?: number; message?: string }) => { res.writeHead(error.status ?? 500); res.end(String(error.message)); });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    closers.push(() => new Promise<void>((done) => server.close(() => done())));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    expect((await fetch(`${base}/api/connections`)).status).toBe(200);
+    expect(touches).toEqual([]);
+    await fetch(`${base}/api/connections?read=open`);
+    expect(touches).toEqual(["open"]);
+    expect((await fetch(`${base}/api/connections`, { headers: { "x-workbench-device": "phone-1" } })).status).toBe(403);
+    expect(touches).toEqual(["open"]);
   });
 });
 

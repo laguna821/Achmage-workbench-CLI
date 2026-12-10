@@ -31,7 +31,7 @@ function Cell({ present, enabled }: { present: boolean; enabled?: boolean }) {
  * own: this is the engines' configuration. Copying to the other engine happens only on a click,
  * after showing where it will be written, through the engine's own command.
  */
-export function IntegrationsSheet({ api, onClose, onToast }: { api: Api; onClose: () => void; onToast: Notify }) {
+export function IntegrationsSheet({ api, onClose, onToast, onConnections }: { api: Api; onClose: () => void; onToast: Notify; /** 0.6.2: 설정 › 연결 (live state, a switch per engine, Gemini). */ onConnections?: () => void }) {
   const [view, setView] = useState<IntegrationsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -102,6 +102,7 @@ export function IntegrationsSheet({ api, onClose, onToast }: { api: Api; onClose
           <>
             <section className="sheet-section">
               <div className="sheet-label">MCP 서버</div>
+              {onConnections ? <p className="sheet-hint integration-live">연결 상태(연결됨, 로그인 필요, 연결 실패)와 엔진마다 켜고 끄기, Gemini에 넘기기는 설정 › 연결에서 합니다. <button type="button" className="text-button" onClick={onConnections}>설정 › 연결 열기</button></p> : null}
               <div className="integration-head">
                 <span />
                 <span>Claude</span>

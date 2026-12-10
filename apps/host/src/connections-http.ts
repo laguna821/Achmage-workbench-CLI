@@ -6,7 +6,10 @@ import { readBody, sendJson } from "./http.ts";
 
 // 0.6.2 D·F routes (설정 › 연결, the key button, the first-run question, 새로 연결). This PC's window only: a request the
 // device gateway forwarded from a phone (`x-workbench-device`) is refused here as well as by the device scope list.
-//   GET  /api/connections                  the view (state read lazily when stale, at most once a minute per engine)
+//   GET  /api/connections[?read=open]      the view; `read=open` (the page, the key button or the question opening) also
+//                                          reads state when it is older than a minute. A plain GET never reads: the
+//                                          screen fetches plainly on `connections.changed`, so a read can never start
+//                                          the next one (no timer by the back door).
 //   POST /api/connections/check            다시 확인
 //   POST /api/connections/answer           { answer: yes|pick|later, picks? }
 //   POST /api/connections/switch           { provider, name?, on, hooks? }
@@ -52,8 +55,12 @@ export async function handleConnections(connections: Connections, req: IncomingM
   if (path !== "/api/connections" && !path.startsWith("/api/connections/")) return false;
   if (req.headers["x-workbench-device"]) throw new HttpError(403, "pc_only", "연결은 이 PC의 앱에서만 바꿀 수 있습니다.");
   const method = req.method ?? "GET";
-  if (method === "GET" && path === "/api/connections") { connections.touch("open"); sendJson(res, 200, connections.view()); return true; }
-  if (method === "GET" && path === "/api/connections/catalog") { connections.touch("open"); sendJson(res, 200, connections.catalog()); return true; }
+  if (method === "GET" && path === "/api/connections") {
+    if (url.searchParams.get("read") === "open") connections.touch("open");
+    sendJson(res, 200, connections.view());
+    return true;
+  }
+  if (method === "GET" && path === "/api/connections/catalog") { sendJson(res, 200, connections.catalog()); return true; }
   if (method !== "POST") return false;
   const input = await body(req);
   switch (path) {

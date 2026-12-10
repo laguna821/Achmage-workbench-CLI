@@ -8,12 +8,14 @@ import "../styles/settings.css";
 // right pane of rows. The rail's foot, the top bar's ⋯ › 설정 and Ctrl+, open it; it reopens on the
 // section seen last. Every control the old ⋯ pile held has a row here (rel-b report: old → new).
 
-export type SettingsSection = "general" | "screen" | "engines" | "devices" | "messenger" | "vault" | "documents" | "advanced" | "about";
+export type SettingsSection = "general" | "screen" | "engines" | "connections" | "devices" | "messenger" | "vault" | "documents" | "advanced" | "about";
 
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "settings" },
   { id: "screen", label: "화면", icon: "palette" },
   { id: "engines", label: "AI 엔진", icon: "bolt" },
+  // 0.6.2 D: the person's own tools, account connectors and this PC's connections, with their state (ConnectionsSection).
+  { id: "connections", label: "연결", icon: "key" },
   { id: "devices", label: "휴대폰과 다른 기기", icon: "link" },
   { id: "messenger", label: "메신저", icon: "chat" },
   { id: "vault", label: "비밀 보관함", icon: "shield" },

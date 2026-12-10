@@ -392,9 +392,10 @@ export class Connections {
   // ── Connect (D, E1): one key per row, explicit — the gateway never opens a browser itself ──────────────
 
   async connect(provider: Provider, name: string): Promise<ConnectStart> {
-    const row = this.view().rows.find((entry) => entry.name === name && entry[provider]);
-    if (!row) throw new HttpError(404, "connection_missing", "그 서버를 찾지 못했습니다.");
-    if (provider === "claude") {
+    // agy keeps its own servers where Workbench cannot see them: its sign-in is agy's own /mcp, whatever the name.
+    const row = provider === "gemini" ? null : this.view().rows.find((entry) => entry.name === name && entry[provider]);
+    if (provider !== "gemini" && !row) throw new HttpError(404, "connection_missing", "그 서버를 찾지 못했습니다.");
+    if (provider === "claude" && row) {
       if (row.kind === "connector") return { kind: "url", url: CLAUDE_CONNECTORS, message: "claude.ai에서 연결을 마치고 돌아와 다시 확인을 누르세요." };
       const cli = this.options.claude()?.cli();
       if (!cli) throw new HttpError(409, "claude_missing", "Claude Code를 찾지 못했습니다.");

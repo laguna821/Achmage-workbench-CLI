@@ -621,6 +621,17 @@ export class Api {
     pause: (sessionId: string, paused: boolean) => this.request<AgentBrowserStatus>("POST", "/api/agent-browser/pause", { sessionId, paused }),
   };
   installIeumOffice = () => this.request<DocumentTools>("POST", "/api/tools/ieumoffice/install");
+  // 0.6.2 D·F: 설정 › 연결, the key button and the first-run question (connections-http.ts on the gateway).
+  /** `opened`: the page, the key button or the question just opened — the gateway may read state (at most once a minute). */
+  connections = (opened = false) => this.request<import("@workbench/contracts").ConnectionsView>("GET", `/api/connections${opened ? "?read=open" : ""}`);
+  checkConnections = () => this.request<import("@workbench/contracts").ConnectionsView>("POST", "/api/connections/check", {});
+  answerConnections = (answer: import("@workbench/contracts").PersonalAnswer, picks?: import("@workbench/contracts").PersonalPicks) => this.request<import("@workbench/contracts").ConnectionsView>("POST", "/api/connections/answer", { answer, ...(picks ? { picks } : {}) });
+  switchConnection = (body: { provider: Provider; name?: string; on: boolean; hooks?: boolean }) => this.request<import("@workbench/contracts").ConnectionsView>("POST", "/api/connections/switch", body);
+  connect = (provider: Provider, name: string) => this.request<import("@workbench/contracts").ConnectStart>("POST", "/api/connections/connect", { provider, name });
+  connectionCatalog = () => this.request<import("@workbench/contracts").CatalogService[]>("GET", "/api/connections/catalog");
+  startCatalog = (service: string, provider: Provider) => this.request<import("@workbench/contracts").ConnectStart>("POST", "/api/connections/catalog", { service, provider });
+  previewAddServer = (name: string, url: string, engines: Provider[]) => this.request<{ commands: import("@workbench/contracts").AddCommand[] }>("POST", "/api/connections/add/preview", { name, url, engines });
+  addServer = (name: string, url: string, engines: Provider[]) => this.request<{ results: import("@workbench/contracts").AddResult[] }>("POST", "/api/connections/add", { name, url, engines });
   integrations = () => this.request<IntegrationsView>("GET", "/api/integrations");
   copyMcp = (name: string, to: "claude" | "codex") => this.request<IntegrationsView>("POST", "/api/integrations/mcp/copy", { name, to });
   copySkill = (name: string, to: "claude" | "codex") => this.request<IntegrationsView>("POST", "/api/integrations/skills/copy", { name, to });

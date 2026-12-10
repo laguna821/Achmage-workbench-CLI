@@ -107,6 +107,11 @@ import { WorkspaceServices } from "./components/WorkspaceServices.tsx";
 import { WorkspacePreparationDialog } from "./components/WorkspacePreparationDialog.tsx";
 import { SourceControlDialog } from "./components/SourceControlDialog.tsx";
 import { IntegrationsSheet } from "./components/IntegrationsSheet.tsx";
+import { ConnectionsSection } from "./components/ConnectionsSection.tsx";
+import { KeyButton } from "./components/KeyButton.tsx";
+import { PersonalToolsQuestion } from "./components/PersonalToolsQuestion.tsx";
+import { ConnectionsContext, useConnections } from "./connections.ts";
+import type { ConnectStart } from "@workbench/contracts";
 import { ImageUploadRow, ImageUploadSheet } from "./components/ImageUploadSheet.tsx";
 import { OfficeSettings } from "./components/OfficeSettings.tsx";
 import { BackgroundHost } from "./components/BackgroundHost.tsx";
@@ -582,7 +587,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [knowledgeMounted, setKnowledgeMounted] = useState(false);
   const openKnowledge = () => { setKnowledgeMounted(true); setKnowledgeOpen(true); };
-  const [setupTerminal, setSetupTerminal] = useState<{ id: string; label: string } | null>(null);
+  /** A terminal tab the person sees (Gemini's setup; 0.6.2: an engine's own MCP sign-in or add, with its own line). */
+  const [setupTerminal, setSetupTerminal] = useState<{ id: string; label: string; description?: string } | null>(null);
   const [onboardingAgain, setOnboardingAgain] = useState(false);
   /** The messenger the first run asked 설정 › 메신저 to open (ux/two-messengers adds the prop that takes it). */
   const [messengerKind, setMessengerKind] = useState<"telegram" | "slack" | null>(null);
@@ -648,6 +654,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const fail = useCallback((error: unknown) => {
     showNotice({ type: "show", slot: asSlot(failure(error)) });
   }, []);
+  // 0.6.2 C·D·E1: the person's own tools — ONE copy for the window (설정 › 연결, the key button, the first-run question,
+  // the sign-in card). A connect key's address opens on the person's click; a terminal tab shows like Gemini's setup.
+  const onConnectStart = useCallback((start: ConnectStart) => {
+    if (start.kind === "url") void openExternal(start.url).catch(fail);
+    else if (start.kind === "terminal") setSetupTerminal({ id: start.terminalId, label: start.label, description: start.message });
+  }, [fail]);
+  const connections = useConnections(api, state.pkm.connections ?? 0, onConnectStart);
+  const [connectionsNew, setConnectionsNew] = useState(false);
+  const [toolsCardClosed, setToolsCardClosed] = useState(false);
   /** Tabs whose conversation is covered by its companion (no room for both): it is not on screen. */
   const [coveredTabs, setCoveredTabs] = useState<Record<string, boolean>>({});
   coveredRef.current = coveredTabs;
@@ -2661,6 +2676,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     { id: "appearance", label: "엔진 외형 설정", icon: "palette", run: () => appearanceApi.openSettings() },
     { id: "settings", label: "설정", icon: "settings", run: () => { setSettingsListFirst(true); setSettingsAt(readSettingsSection(prefsRef.current.settingsSection)); } },
     { id: "integrations", label: "MCP·스킬 보기", icon: "tool", run: () => setIntegrationsOpen(true) },
+    ...(api && !api.isRemote ? [{ id: "connections-settings", label: "연결 보기 (내 MCP 서버, 계정 커넥터)", icon: "key" as const, run: () => { setSettingsListFirst(false); setSettingsAt("connections"); } }] : []),
     { id: "office-settings", label: "문서 AI 설정", icon: "tool", run: () => setOfficeSettingsOpen(true) },
     { id: "dropbox", label: "Dropbox 폴더 연결", icon: "folder", run: () => setDropboxOpen(true) },
     { id: "office-import", label: "이음오피스 설정 가져오기", icon: "folder", run: () => setOfficeImportOpen(true) },
@@ -3336,13 +3352,14 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     setSettingsListFirst(!section);
     setSettingsAt(section ?? readSettingsSection(prefsRef.current.settingsSection));
   };
-  const settingsSections = SETTINGS_SECTIONS.filter((entry) => !(api.isRemote && (entry.id === "messenger" || entry.id === "vault" || entry.id === "advanced")));
+  // A phone joined to this PC has no 연결 either: the person's own servers are this PC's to manage (the gateway refuses it too).
+  const settingsSections = SETTINGS_SECTIONS.filter((entry) => !(api.isRemote && (entry.id === "messenger" || entry.id === "vault" || entry.id === "advanced" || entry.id === "connections")));
   const showSettingsSection = (section: SettingsSection) => {
     setSettingsAt(section);
     if (section !== "screen") setSheet(null);
     savePrefs({ settingsSection: section });
   };
-  const closeSettings = () => { setSettingsAt(null); setSheet(null); setSettingsListFirst(false); setMessengerKind(null); };
+  const closeSettings = () => { setSettingsAt(null); setSheet(null); setSettingsListFirst(false); setMessengerKind(null); setConnectionsNew(false); };
   /** A setting that opens its own dialog: 설정 closes first (no dialog on top of a dialog); it reopens on the same section. */
   const fromSettings = (open: () => void) => () => { closeSettings(); open(); };
   // 설정 › AI 엔진 › Gemini: 설치 and 로그인 open a terminal tab the person sees (Google's installer, agy's own sign-in).
@@ -3398,6 +3415,13 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         onPersonalTools={api.isRemote ? undefined : (provider, on) => void api.setPersonalTools(provider, on).catch(fail)}
         resources={state.resources && !api.isRemote ? <ResourceSettingsRows state={state.resources} onChange={(patch) => void api.setResourceSettings(patch).catch(fail)} /> : null}
         gemini={api.isRemote ? undefined : geminiActions} />;
+      // 0.6.2 D·F: 연결 — the person's tools with their state; this PC's rows keep their own dialogs (opened from here).
+      case "connections": return connections ? <ConnectionsSection key={connectionsNew ? "new" : "list"} connections={connections} providers={state.providers} engineActions={engineActions}
+        gemini={geminiActions} browser={state.browser} browserActions={browserActions} startNew={connectionsNew}
+        copyMcp={async (name, to) => { await api.copyMcp(name, to); setToast(`${to === "claude" ? "Claude" : "Codex"}에 ${name}을(를) 추가했습니다. 새 대화부터 쓸 수 있습니다.`); }}
+        pc={{ onMessenger: () => showSettingsSection("messenger"), onDevices: () => showSettingsSection("devices"), onDropbox: fromSettings(() => setDropboxOpen(true)),
+          onImageUpload: fromSettings(() => setImageUploadOpen(true)), onEngines: () => showSettingsSection("engines") }} />
+        : <p className="settings-lead">이 기기에서는 연결을 바꿀 수 없습니다. 작업하는 PC의 앱에서 설정하세요.</p>;
       case "devices": return <DevicesSection local={!api.isRemote} panel={devicePanel?.()} onConnections={onConnections ? fromSettings(onConnections) : undefined}
         onPush={fromSettings(() => setPushSettingsOpen(true))} onMessenger={api.isRemote ? undefined : () => showSettingsSection("messenger")} />;
       // 0.5.7 C4/D2: 「전문가의 제안을 메신저로 받기」 under the messengers.
@@ -3477,6 +3501,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     : null;
 
   return (
+    <ConnectionsContext.Provider value={connections}>
     <VoiceEnvironment.Provider value={api}>
     {/* 0.6.2 E2: a conversation's window-picker card asks this PC's gateway (never from a phone). */}
     <DesktopPickContext.Provider value={api && !api.isRemote ? api : null}>
@@ -3595,6 +3620,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
             </button>
           ) : null}
           {!state.connected && state.ready ? <span className="offline">연결 끊김</span> : null}
+          {/* 0.6.2 D: the key — connections that need the person first, 새로 연결, the secret vault, 전체 보기 (설정 › 연결). */}
+          {connections && !single && !phoneBar ? <KeyButton connections={connections} onAll={() => openSettings("connections")} onNew={() => { setConnectionsNew(true); openSettings("connections"); }} onVault={() => openSettings("vault")} /> : null}
 {!phoneBar ?           <button type="button" className="ghost-button small shell-bell" aria-haspopup="dialog" aria-expanded={attentionOpen} aria-label={attentionState.list.unread ? `알림, 읽지 않음 ${attentionState.list.unread}개` : "알림"} title="알림" onClick={() => setAttentionOpen(true)}><Icon name="bell" size={18} />{attentionState.list.unread ? <span className="shell-attention-count">{attentionState.list.unread}</span> : null}</button> : null}
           {!compactShell ? workspaceLayoutTools : null}
           <div className="anchor">
@@ -3738,7 +3765,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       } : undefined} onOpen={(entry) => navigateTo({ view: { kind: "terminal", terminalId: entry.id, workspaceId: entry.workspaceId, label: entry.label }, workId: entry.workId, sessionId: null })} /> : null}
       {preparationWorkspace ? <WorkspacePreparationDialog api={api} workspace={state.workspaces[preparationWorkspace.id] ?? preparationWorkspace} onClose={() => setPreparationWorkspace(null)} onOpen={(entry) => navigateTo({ view: { kind: "terminal", terminalId: entry.id, workspaceId: entry.workspaceId, label: entry.label }, workId: entry.workId, sessionId: null })} /> : null}
       {scmWorkspace ? <SourceControlDialog key={scmWorkspace.id} api={api} workspace={state.workspaces[scmWorkspace.id] ?? scmWorkspace} onClose={() => setScmWorkspace(null)} onTerminal={() => { setTerminalWorkspace(scmWorkspace); setScmWorkspace(null); }} /> : null}
-      {integrationsOpen && api ? <IntegrationsSheet api={api} onClose={() => setIntegrationsOpen(false)} onToast={setToast} /> : null}
+      {integrationsOpen && api ? <IntegrationsSheet api={api} onClose={() => setIntegrationsOpen(false)} onToast={setToast} onConnections={api.isRemote ? undefined : () => { setIntegrationsOpen(false); openSettings("connections"); }} /> : null}
       {imageUploadOpen && api ? <ImageUploadSheet api={api} onClose={() => setImageUploadOpen(false)} onToast={setToast} /> : null}
       {pushSettingsOpen && api ? <MobilePushSettings api={api} hostId={state.hostId} remote={api.isRemote} onClose={() => setPushSettingsOpen(false)} /> : null}
       {officeSettingsOpen && api ? <OfficeSettings api={api} theme={appTheme} onClose={() => setOfficeSettingsOpen(false)} /> : null}
@@ -3754,7 +3781,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       {api && <OfficeDrive api={api} theme={appTheme} />}
       {ieumAppOpen ? <IeumAppDialog api={api} status={state.tools?.ieumApp} onClose={() => setIeumAppOpen(false)} /> : null}
       {knowledgeMounted && api ? <div hidden={!knowledgeOpen}><KnowledgeLibrary api={api} state={state} workId={view.kind === "project" ? view.workId : work?.id} theme={appTheme} visible={knowledgeOpen} onOpen={artifact => { navigateTo({ workId: artifact.workId, sessionId: null, view: { kind: "document", artifactId: artifact.id, proposalId: null } }); setKnowledgeOpen(false); }} onClose={() => { setKnowledgeOpen(false); setKnowledgeMounted(false); }} /></div> : null}
-      {setupTerminal ? <FeatureDialog title={setupTerminal.label} description="Google 공식 CLI · 종료하면 엔진 상태가 갱신됩니다." onClose={() => setSetupTerminal(null)}>
+      {setupTerminal ? <FeatureDialog title={setupTerminal.label} description={setupTerminal.description ?? "Google 공식 CLI · 종료하면 엔진 상태가 갱신됩니다."} onClose={() => setSetupTerminal(null)}>
         <div style={{ height: "min(55vh, 28rem)" }}><Suspense fallback={<LoadingView label="터미널을 여는 중…" shape="work" />}>
           <TerminalView api={api} id={setupTerminal.id} focused onList={() => setSetupTerminal(null)} />
         </Suspense></div>
@@ -3781,9 +3808,20 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           onInstallIeum={() => setIeumAppOpen(true)}
           onDone={() => {
             setOnboardingAgain(false);
+            // Left before 쓰던 도구 came up: the card asks once at the next start, not right after this.
+            setToolsCardClosed(true);
             if (prefs.onboarding !== "done") savePrefs({ onboarding: "done" });
           }}
+          personal={connections ? { view: connections.view, answer: async (answer, picks) => { connections.set(await api.answerConnections(answer, picks)); } } : undefined}
         />
+      ) : null}
+      {/* 0.6.2 C: the question once on the first start after updating (an install that already did the first run). Closing it is 나중에. */}
+      {connections?.view?.ask && prefs.onboarding === "done" && !onboardingUp && !toolsCardClosed && settingsAt === null && !setupTerminal ? (
+        <FeatureDialog title="쓰던 도구" description="이 컴퓨터의 Claude Code와 Codex에 넣어 둔 도구를 Workbench에서도 쓸 수 있습니다."
+          onClose={() => { setToolsCardClosed(true); void api.answerConnections("later").then(connections.set).catch(fail); }}>
+          <PersonalToolsQuestion view={connections.view} autoFocus headingLevel={3}
+            onAnswer={async (answer, picks) => { connections.set(await api.answerConnections(answer, picks)); setToolsCardClosed(true); }} />
+        </FeatureDialog>
       ) : null}
       {engineMenu ? <EngineMenu provider={engineMenu.provider} x={engineMenu.x} y={engineMenu.y} onClose={closeEngineMenu} /> : null}
       {contextMenu ? <ContextMenu request={contextMenu} onClose={closeContextMenu} /> : null}
@@ -3871,5 +3909,6 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     </ResourcesContext.Provider>
     </DesktopPickContext.Provider>
     </VoiceEnvironment.Provider>
+    </ConnectionsContext.Provider>
   );
 }

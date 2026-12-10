@@ -242,6 +242,9 @@ export function reducer(state: State, action: Action): State {
         case "experts.changed":
           // An expert, its role note, memory or a mission changed (0.5.7 C4): one counter the expert screens read again on.
           return { ...next, pkm: { ...state.pkm, experts: (state.pkm.experts ?? 0) + 1 } };
+        case "connections.changed":
+          // 0.6.2 D: a choice, a status read or a sign-in of the person's tools: 설정 › 연결 and the key button read again.
+          return { ...next, pkm: { ...state.pkm, connections: (state.pkm.connections ?? 0) + 1 } };
         case "provider.status":
           return reducer(next, { type: "provider", status: event.status });
         case "item.upserted":

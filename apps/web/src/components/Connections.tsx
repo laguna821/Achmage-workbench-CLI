@@ -106,7 +106,7 @@ function BrowserRow({ status, actions }: { status: AgentBrowserStatus; actions: 
 }
 
 /** "내 MCP 서버와 훅 불러오기" (0.5.3, the owner 2026-11-16): what it does, in one sentence. */
-export const personalToolsHint = (provider: Provider) => `켜면 이 컴퓨터의 ${provider === "codex" ? "Codex" : "Claude"} 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다.`;
+export const personalToolsHint = (provider: Provider) => `켜면 이 컴퓨터의 ${provider === "codex" ? "Codex" : "Claude"} 설정에 넣어 둔 MCP 서버와 훅을 Workbench 대화에서도 쓰며, 대화마다 그것들을 새로 띄웁니다. 서버마다 켜고 끄기는 설정 › 연결에서 합니다.`;
 
 function DefaultModelRow({ api, provider, status }: { api: Api; provider: Provider; status?: ProviderStatus }) {
   const [choice, setChoice] = useState<ModelChoice>({ model: null, effort: null });

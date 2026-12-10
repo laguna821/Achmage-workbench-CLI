@@ -232,6 +232,43 @@ it("즐겨찾기, skipped: 건너뛰기 finishes the first run and nothing is br
   expect(api.request.mock.calls.some((call) => call[1] === "/api/bookmarks/import")).toBe(false);
 });
 
+// ── 0.6.2 C: 쓰던 도구 — asked once, right after AI 엔진, only when the person's own tools were found ──────────────
+const personalView = (ask: boolean) => ({
+  choice: { answer: null, answeredAt: null, known: [], engines: { claude: { on: false, hooks: false, off: [] }, codex: { on: false, hooks: false, off: [] }, gemini: { on: false, hooks: false, off: [] } } },
+  ask, found: { servers: ["achmage", "lightpanda"], connectors: 3, hooks: 13 },
+  engines: { claude: { installed: true, loggedIn: true, hooks: 13, checking: false, checkedAt: 1, note: null }, codex: { installed: true, loggedIn: true, hooks: 0, checking: false, checkedAt: null, note: null }, gemini: { installed: false, loggedIn: null, hooks: 0, checking: false, checkedAt: null, note: null } },
+  rows: [{ name: "achmage", kind: "server", transport: "stdio", claude: { state: "off", reason: null, on: false, source: "user", at: null }, codex: null, gemini: null, fresh: false }],
+  codexApps: null, codexAppsNote: null,
+}) as never;
+
+it("쓰던 도구 follows AI 엔진 when tools were found (in a teacher's words); 다음 sends 예, the default", async () => {
+  const answer = vi.fn(async () => undefined);
+  await mount({ personal: { view: personalView(true), answer } });
+  expect(steps()).toEqual(["1화면", "2AI 엔진", "3쓰던 도구", "4휴대폰 메신저", "5즐겨찾기"]);
+  await next(); await next();
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("쓰던 도구를 Workbench에서도 쓸까요?");
+  const text = document.querySelector(".onboarding-page")!.textContent!;
+  expect(text).toContain("찾은 것: achmage, lightpanda, Claude 계정 커넥터 3개, 훅 13개");
+  expect(text).not.toMatch(/CLI|대화| · /);
+  expect(screen.getByRole("radio", { name: /예, 모두 쓰기/ }).getAttribute("aria-checked")).toBe("true");
+  await next();
+  expect(answer).toHaveBeenCalledWith("yes", undefined);
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("휴대폰 메신저로도 쓰기");
+});
+
+it("쓰던 도구: nothing found, no step; leaving the first run on that step is 나중에 (it was asked once)", async () => {
+  await mount({ personal: { view: personalView(false), answer: vi.fn() } });
+  expect(steps()).toEqual(["1화면", "2AI 엔진", "3휴대폰 메신저", "4즐겨찾기"]);
+  cleanup();
+  const answer = vi.fn(async () => undefined);
+  const props = await mount({ personal: { view: personalView(true), answer } });
+  await next(); await next();
+  fireEvent.click(screen.getByRole("button", { name: "나중에 설정" }));
+  await act(async () => undefined);
+  expect(answer).toHaveBeenCalledWith("later", undefined);
+  expect(props.onDone).toHaveBeenCalledTimes(1);
+});
+
 it("즐겨찾기 is not a step on a phone joined to another PC (no web tabs there): three steps as before", async () => {
   await mount({ api: { ...bookmarkApi([]), isRemote: true } as never });
   expect(steps()).toEqual(["1화면", "2AI 엔진", "3휴대폰 메신저"]);

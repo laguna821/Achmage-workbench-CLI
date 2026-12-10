@@ -42,6 +42,8 @@ export const ICON_ROWS: Partial<Record<IconName, Row>> = {
   arrowRight: { slot: "다음으로", today: "Lucide arrow-right", rune: "arrows-arrow-right" },
   send: { slot: "입력창 보내기", today: "Lucide send", rune: "messaging-send" },
   shield: { slot: "허락 범위", today: "Lucide shield", rune: "identity-shield" },
+  // 0.6.2 D: the key button. The generator's Rune package is not in this checkout, so the slot keeps the Lucide glyph.
+  key: { slot: "상단 열쇠 (연결과 비밀 보관함)", today: "Lucide key-round", rune: "없음" },
   bolt: { slot: "바로 실행", today: "Lucide zap", rune: "other-zap" },
   refresh: { slot: "새로 고침", today: "Lucide refresh-cw", rune: "schedule-refresh-cw" },
   unlock: { slot: "앞으로 묻지 않기", today: "Lucide lock-keyhole-open", rune: "identity-lock-open" },

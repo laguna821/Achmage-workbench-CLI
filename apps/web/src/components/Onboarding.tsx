@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ChannelKind, ChannelsState, DocumentTools, Provider, ProviderStatus } from "@workbench/contracts";
+import type { ChannelKind, ChannelsState, ConnectionsView, DocumentTools, PersonalAnswer, PersonalPicks, Provider, ProviderStatus } from "@workbench/contracts";
+import { PersonalToolsChoice } from "./PersonalToolsQuestion.tsx";
 import type { Api } from "../api.ts";
 import type { PaletteChoice, ThemePref } from "../theme.ts";
 import { DEFAULT_SET } from "../styles/atlas-sets.ts";
@@ -29,9 +30,11 @@ export { toolState } from "./Connections.tsx";
 
 /** The steps a person sees, in order (the model's "projects" and "orchestration" are passed over). */
 const SHOWN: OnboardingStepId[] = ["appearance", "providers", "phone"];
-type ShownStep = OnboardingStepId | "bookmarks";
+// 0.6.2 C: "tools" (쓰던 도구) follows AI 엔진 when the person's own tools were found and never answered about; like
+// 즐겨찾기 it is kept here (the model has no such step), while the model stands on "providers".
+type ShownStep = OnboardingStepId | "bookmarks" | "tools";
 const STEP_LABELS: Record<ShownStep, string> = {
-  appearance: "화면", providers: "AI 엔진", projects: "첫 프로젝트", orchestration: "문서 도구", phone: "휴대폰 메신저", bookmarks: "즐겨찾기",
+  appearance: "화면", providers: "AI 엔진", projects: "첫 프로젝트", orchestration: "문서 도구", phone: "휴대폰 메신저", bookmarks: "즐겨찾기", tools: "쓰던 도구",
 };
 const THEMES: { id: ThemePref; label: string; icon: "sun" | "moon" | "settings" }[] = [
   { id: "light", label: "밝게", icon: "sun" },
@@ -64,10 +67,12 @@ export type OnboardingProps = {
   onPalette?(palette: PaletteChoice): void;
   /** Hands over to 설정 › 메신저 for that messenger (its own wizard); the first run comes back when it closes. */
   onOpenMessenger?(kind: ChannelKind): void;
+  /** 0.6.2 C: the person's own tools — the step shows when `view.ask`; the answer is sent when the person goes on. */
+  personal?: { view: ConnectionsView | null; answer(answer: PersonalAnswer, picks?: PersonalPicks): Promise<void> };
 };
 
 /** Original Paseo visit fencing and completion model; Workbench owns the existing settings/actions. */
-export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone, api, hostLabel = "현재 PC", suspended = false, themePref = "system", onTheme, palette = DEFAULT_SET, onPalette, onOpenMessenger }: OnboardingProps) {
+export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone, api, hostLabel = "현재 PC", suspended = false, themePref = "system", onTheme, palette = DEFAULT_SET, onPalette, onOpenMessenger, personal }: OnboardingProps) {
   const pkm = usePkm();
   const effectiveSuspended = suspended || Boolean(pkm.dialog);
   const done = useRef(onDone); done.current = onDone;
@@ -90,9 +95,15 @@ export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone
   // The fourth step: on while the model stands on its last (phone); gone when the first run closes.
   const [extra, setExtra] = useState(false);
   const withBookmarks = !api?.isRemote;
-  const steps: ShownStep[] = withBookmarks ? [...SHOWN, "bookmarks"] : SHOWN;
+  // 0.6.2 C: 쓰던 도구, once the question applies (kept in the list after it is answered, so the steps do not move).
+  const [toolsStep, setToolsStep] = useState(false), [toolsSeen, setToolsSeen] = useState(false);
+  const [toolsChoice, setToolsChoice] = useState<{ answer: PersonalAnswer; picks: PersonalPicks | null }>({ answer: "yes", picks: null });
+  useEffect(() => { if (personal?.view?.ask) setToolsSeen(true); }, [personal?.view?.ask]);
+  const withTools = toolsSeen && Boolean(personal);
+  const steps: ShownStep[] = [...SHOWN.slice(0, 2), ...(withTools ? ["tools" as const] : []), ...SHOWN.slice(2), ...(withBookmarks ? ["bookmarks" as const] : [])];
   useEffect(() => { if (flow.status !== "open" || raw !== "phone") setExtra(false); }, [flow.status, raw]);
-  const step: ShownStep | null = raw && SHOWN.includes(raw) ? (extra && raw === "phone" && withBookmarks ? "bookmarks" : raw) : null;
+  useEffect(() => { if (flow.status !== "open" || raw !== "providers") setToolsStep(false); }, [flow.status, raw]);
+  const step: ShownStep | null = raw && SHOWN.includes(raw) ? (extra && raw === "phone" && withBookmarks ? "bookmarks" : toolsStep && raw === "providers" && withTools ? "tools" : raw) : null;
   const index = step ? steps.indexOf(step) : 0;
   const shown = !effectiveSuspended && flow.status === "open" && step !== null;
   // 휴대폰 메신저: what is connected now, read again whenever the step is in front (e.g. back from 설정 › 메신저).
@@ -146,10 +157,16 @@ export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone
   }, [model, effectiveSuspended, flow.status]);
   if (flow.status !== "open" || effectiveSuspended || !step) return null;
   const last = index === steps.length - 1;
-  const show = (id: ShownStep) => { if (id === "bookmarks") { model.goTo("phone"); setExtra(true); } else { setExtra(false); model.goTo(id); } };
-  const next = () => last ? model.next(flow.visit) : show(steps[index + 1]!);
+  const show = (id: ShownStep) => {
+    if (id === "bookmarks") { setToolsStep(false); model.goTo("phone"); setExtra(true); }
+    else if (id === "tools") { setExtra(false); model.goTo("providers"); setToolsStep(true); }
+    else { setExtra(false); setToolsStep(false); model.goTo(id); }
+  };
+  // 쓰던 도구: going on sends the chosen answer (예 unless changed); leaving the first run there is 나중에 — it was asked.
+  const answerTools = (answer: PersonalAnswer, picks?: PersonalPicks | null) => { if (personal?.view?.ask) void personal.answer(answer, picks ?? undefined).catch(() => undefined); };
+  const next = () => { if (step === "tools") answerTools(toolsChoice.answer, toolsChoice.picks); return last ? model.next(flow.visit) : show(steps[index + 1]!); };
   const back = () => show(steps[index - 1]!);
-  const finish = () => void model.complete();
+  const finish = () => { if (step === "tools") answerTools("later"); void model.complete(); };
   const anyEngine = ready(providers.claude) || ready(providers.codex) || ready(providers.gemini);
   // One filled key per step (I2): with no engine ready the engine rows' keys are the way on, so 'AI 없이 계속' is quiet.
   const quietNext = step === "providers" && !anyEngine;
@@ -211,6 +228,11 @@ export function Onboarding({ providers, gemini, engineActions, onRefresh, onDone
               {gemini ? <GeminiCard status={providers.gemini} actions={gemini} /> : null}
             </div>
             <p className="onboarding-note">로그인은 각 엔진의 로그인 페이지에서 하며, 암호를 이 앱에 넣지 않습니다. <button type="button" className="text-button" onClick={onRefresh}>다시 확인</button></p>
+          </> : null}
+          {step === "tools" && personal?.view ? <>
+            <h2 id="onboarding-title" ref={heading} tabIndex={-1}>쓰던 도구를 Workbench에서도 쓸까요?</h2>
+            {personal.view.ask ? <PersonalToolsChoice view={personal.view} value={toolsChoice} onChange={setToolsChoice} />
+              : <p className="onboarding-lead">{personal.view.choice.answer === "later" ? "나중에로 두었습니다. 설정 › 연결에서 언제든 켭니다." : "골랐습니다. 설정 › 연결에서 서버마다 바꿀 수 있습니다."}</p>}
           </> : null}
           {step === "phone" ? <>
             <h2 id="onboarding-title" ref={heading} tabIndex={-1}>휴대폰 메신저로도 쓰기</h2>
