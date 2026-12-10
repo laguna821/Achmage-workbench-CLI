@@ -93,6 +93,8 @@ describe("navigator preferences", () => {
     expect(prefs).toMatchObject({ layout: null, navWidth: 360, listWidth: 300, previewLines: 1, includeSub: true, density: "compact", groupSub: "date", selected: { kind: "root" } });
     expect(prefs.sortByFolder).toEqual({ 강의: { key: "name", desc: false } });
     expect(prefs.sections).toEqual({ tags: true });
+    // 0.6.3: AI 작업 산출물 is kept open once the person opened it (it starts folded).
+    expect(readNavigator({ sections: { workFilesOpen: true } }).sections).toEqual({ workFilesOpen: true });
     expect(sortFor(prefs, { kind: "folder", id: "강의" })).toEqual({ key: "name", desc: false });
     expect(sortFor(prefs, { kind: "root" })).toEqual({ key: "activity", desc: true });
   });

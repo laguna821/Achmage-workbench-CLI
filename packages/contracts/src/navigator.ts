@@ -16,7 +16,7 @@ export type NavSort = { key: NavSortKey; desc: boolean };
 export type NavSelection = { kind: "root" } | { kind: "folder"; id: string } | { kind: "tag"; tag: string } | { kind: "untagged" };
 
 /** Section heads that fold (the vault keeps its own fold); "usage" is the plan limits at the foot; N1: "history" (활동), "chats" / "docs" / "web" (inside a project). */
-export type NavSectionId = "now" | "shortcuts" | "projects" | "tags" | "views" | "usage" | "history" | "chats" | "docs" | "web" | "team" | "workFiles";
+export type NavSectionId = "now" | "shortcuts" | "projects" | "tags" | "views" | "usage" | "history" | "chats" | "docs" | "web" | "team" | "workFilesOpen";
 
 /** prefs `navigator`: one object, every field optional (missing ones take the defaults). */
 export type NavigatorPrefs = {

@@ -1,3 +1,4 @@
+import { inShown } from "../../shelf.ts";
 import { projectSourcePins, type ProjectSourcePin } from "@workbench/contracts";
 import { ProjectSources } from "./ProjectSources.tsx";
 import { withParticle } from "@workbench/contracts";
@@ -643,7 +644,7 @@ function ProjectNotePage({
           {/* The figures: ONE quiet line; each puts the list (or the place) on what it counts. */}
           <div className="pn-figures" role="group" aria-label="현황">
             {figure("chats", "대화", chats.length, showIn("chats"), undefined, onShowInList ? "목록에서 이 프로젝트의 대화 보기" : undefined)}
-            {figure("docs", "문서", files.length, showIn("docs"), undefined, onShowInList ? "목록에서 이 프로젝트의 문서 보기" : undefined)}
+            {figure("docs", "문서", files.filter((artifact) => inShown(artifact, "docs")).length, showIn("docs"), undefined, onShowInList ? "목록에서 이 프로젝트의 문서 보기" : undefined)}
             {webs.length ? figure("web", "웹", webs.length, showIn("web"), undefined, onShowInList ? "목록에서 이 프로젝트의 웹 보기" : undefined) : null}
             {facts.attention ? figure("attention", "확인 필요", facts.attention, () => attentionSession && onOpenSession(attentionSession), "attention", "확인이 필요한 대화 열기") : null}
             {facts.stopped.length ? figure("stopped", "멈춘 곳", facts.stopped.length, stoppedMenu, "attention", facts.stopped.map((place) => place.text).join("\n")) : null}

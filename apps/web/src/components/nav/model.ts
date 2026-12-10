@@ -60,7 +60,8 @@ export const RAIL_DESTS: RailDest[] = ["projects", "docs", "activity", "vault"];
 
 export const DEFAULT_SORT: NavSort = { key: "activity", desc: true };
 const SORT_KEYS: NavSortKey[] = ["activity", "created", "name", "due", "stage"];
-const SECTIONS: NavSectionId[] = ["now", "shortcuts", "projects", "tags", "views", "usage", "history", "chats", "docs", "web"];
+// (0.6.3) "workFilesOpen": AI 작업 산출물 is folded until the person opens it, so what is kept is that it is open.
+const SECTIONS: NavSectionId[] = ["now", "shortcuts", "projects", "tags", "views", "usage", "history", "chats", "docs", "web", "workFilesOpen"];
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));

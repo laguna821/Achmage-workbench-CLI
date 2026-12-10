@@ -32,7 +32,8 @@ export function WorkFilesSection({ shared, work, ctx, match, onSort }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const rows = useMemo(() => insideSections(state, work, [], files).docs.filter((row) => row.type === "doc"), [state.artifacts, state.sessions, work, files]);
   const shown = rows.filter(match);
-  const folded = nav.sections?.workFiles !== false;
+  // Folded until the person opens it (what is kept is that it is open).
+  const folded = !nav.sections?.workFilesOpen;
   const [menu, setMenu] = useState<MenuRequest | null>(null);
   const [byChat, setByChat] = useState(false);
   const [picked, setPicked] = useState<Set<string> | null>(null);
@@ -52,7 +53,7 @@ export function WorkFilesSection({ shared, work, ctx, match, onSort }: {
       { kind: "item", label: `${days}일 넘은 것 휴지통으로`, icon: "trash", danger: true, disabled: !older(days).length, onSelect: () => ask("trash", days, null) },
     ]) },
     { kind: "separator" },
-    { kind: "item", label: picked ? "고르기 끝내기" : "여러 개 고르기", icon: "checkSquare", disabled: !files.length, onSelect: () => { setPicked(picked ? null : new Set()); if (folded) shared.saveNav({ sections: { ...nav.sections, workFiles: false } }); } },
+    { kind: "item", label: picked ? "고르기 끝내기" : "여러 개 고르기", icon: "checkSquare", disabled: !files.length, onSelect: () => { setPicked(picked ? null : new Set()); if (folded) shared.saveNav({ sections: { ...nav.sections, workFilesOpen: true } }); } },
     { kind: "item", label: byChat ? "최신순으로 보기" : "만든 대화별로 보기", icon: byChat ? "clock" : "chat", onSelect: () => setByChat(!byChat) },
     ...(onSort ? [{ kind: "separator" as const }, { kind: "item" as const, label: "문서 정리…", icon: "sort" as const, onSelect: onSort }] : []),
   ];
@@ -75,7 +76,7 @@ export function WorkFilesSection({ shared, work, ctx, match, onSort }: {
   return (
     <>
       <InsideSection id="workFiles" label="AI 작업 산출물" count={rows.length} folded={folded} here={false} lead={null}
-        onFold={() => shared.saveNav({ sections: { ...nav.sections, workFiles: !folded } })}
+        onFold={() => shared.saveNav({ sections: { ...nav.sections, workFilesOpen: folded } })}
         addLabel="" onAdd={() => undefined} onMenu={openMenu}
         tools={<button type="button" className="icon-button small nav-inside-more" aria-label="AI 작업 산출물 메뉴" title="AI 작업 산출물: 모두 목록에서 빼기, 휴지통으로, 여러 개 고르기…" aria-haspopup="menu"
           onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); openMenu(box.left, box.bottom + 4); }}><Icon name="dots" size={14} /></button>}
