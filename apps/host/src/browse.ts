@@ -498,13 +498,21 @@ export class AgentBrowser {
     const on = browserOn(session) && !session.archivedAt;
     const thread = session.provider === "codex" ? session.nativeSessionId : null;
     const before = this.known.get(session.id);
-    if (before && before.on === on && before.thread === thread) return;
+    // Switched on by hand (`browser: true`): the folder is made at once, as before 0.6.2 — tools and the installed-app
+    // checks call the browser tool for such a conversation before any engine runs. On only by default: once its engine
+    // is handed the browser.
+    const explicit = on && session.browser === true;
+    if (before && before.on === on && before.thread === thread) {
+      if (explicit && !this.handed.has(session.id)) this.openSpool(session.id);
+      return;
+    }
     this.known.set(session.id, { on, thread, name });
     this.byName.set(name, session.id);
     const dir = join(this.paths.spool, name);
     if (on) {
-      // Switched on again for an engine that was handed the browser (Gemini keeps its process): its folder is back now.
-      if (this.handed.has(session.id)) this.openSpool(session.id);
+      // Switched on again for an engine that was handed the browser (Gemini keeps its process), or switched on by hand:
+      // its folder is there now.
+      if (this.handed.has(session.id) || explicit) this.openSpool(session.id);
     } else if (before?.on) {
       this.projectPreviews.close(session.id);
       this.watchers.get(name)?.close();

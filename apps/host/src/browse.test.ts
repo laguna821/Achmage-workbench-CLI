@@ -373,14 +373,27 @@ describe("what engines get", () => {
     expect(hooks.sessionEnv({ ...state.session, browser: false })).toEqual({});
   });
 
-  it("makes a spool folder only for a conversation whose engine was handed the browser", () => {
+  it("makes a spool folder for a conversation on by default only once its engine is handed the browser", () => {
     const { browser, state, name } = setup("full");
-    const other = { ...state.session, id: "6b2f1d4e-aaaa-bbbb-cccc-ddddeeeeffff" } as Session;
+    const other = { ...state.session, id: "6b2f1d4e-aaaa-bbbb-cccc-ddddeeeeffff", browser: undefined } as Session;
     browser.sessionChanged(other);
     expect(existsSync(join(browser.paths.spool, name))).toBe(true);
     expect(existsSync(join(browser.paths.spool, browserSessionName(other.id)))).toBe(false);
     browser.engineHooks().instructions(other);
     expect(existsSync(join(browser.paths.spool, browserSessionName(other.id)))).toBe(true);
+  });
+
+  it("makes the spool folder at once for a conversation switched on by hand, before any engine runs", () => {
+    const { browser, state } = setup("full");
+    const made = { ...state.session, id: "7c3e2f5a-aaaa-bbbb-cccc-ddddeeeeffff", browser: true } as Session;
+    browser.sessionChanged(made);
+    expect(existsSync(join(browser.paths.spool, browserSessionName(made.id)))).toBe(true);
+    // On by default first, then switched on by hand (PATCH browser: true): the folder appears then.
+    const later = { ...state.session, id: "8d4f3a6b-aaaa-bbbb-cccc-ddddeeeeffff", browser: undefined } as Session;
+    browser.sessionChanged(later);
+    expect(existsSync(join(browser.paths.spool, browserSessionName(later.id)))).toBe(false);
+    browser.sessionChanged({ ...later, browser: true });
+    expect(existsSync(join(browser.paths.spool, browserSessionName(later.id)))).toBe(true);
   });
 
   it("keeps the instructions the same when the conversation takes a web tab (no restart of its engine for that)", () => {
