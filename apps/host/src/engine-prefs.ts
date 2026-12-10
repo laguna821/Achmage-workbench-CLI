@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Provider, ModelDefault, PersonalAnswer, PersonalChoice, PersonalEngineChoice, PersonalPicks } from "@workbench/contracts";
+import { DRAW_ENGINE_DEFAULT, type DrawEngineSetting, type Provider, type ModelDefault, type PersonalAnswer, type PersonalChoice, type PersonalEngineChoice, type PersonalPicks } from "@workbench/contracts";
 import { writeAtomic } from "./atomic-write.ts";
 
 /**
@@ -15,12 +15,12 @@ import { writeAtomic } from "./atomic-write.ts";
  */
 export class EnginePrefs {
   private readonly file: string;
-  private value: { personal: PersonalChoice; gemini?: GeminiSettings; modelDefaults?: Partial<Record<Provider, ModelDefault>> };
+  private value: { personal: PersonalChoice; gemini?: GeminiSettings; modelDefaults?: Partial<Record<Provider, ModelDefault>>; drawEngine?: DrawEngineSetting };
   constructor(dataDir: string) {
     this.file = join(dataDir, "engine-prefs.json");
     this.value = { personal: emptyChoice() };
     try {
-      const read = JSON.parse(readFileSync(this.file, "utf8")) as { personalTools?: Record<string, unknown>; personal?: unknown; gemini?: Record<string, unknown>; modelDefaults?: Record<string, ModelDefault> };
+      const read = JSON.parse(readFileSync(this.file, "utf8")) as { personalTools?: Record<string, unknown>; personal?: unknown; gemini?: Record<string, unknown>; modelDefaults?: Record<string, ModelDefault>; drawEngine?: unknown };
       this.value.personal = parsePersonal(read.personal, read.personalTools);
       for (const provider of ["claude", "codex", "gemini"] as const) {
         const value = read.modelDefaults?.[provider];
@@ -29,6 +29,7 @@ export class EnginePrefs {
         }
       }
       if (read.gemini && typeof read.gemini === "object") this.value.gemini = parseGemini(read.gemini);
+      if (read.drawEngine && typeof read.drawEngine === "object") this.value.drawEngine = parseDrawEngine(read.drawEngine as Record<string, unknown>);
     } catch { /* Not set yet: every switch off. */ }
   }
   private save() {
@@ -45,6 +46,13 @@ export class EnginePrefs {
     this.value = { ...this.value, gemini: parseGemini({ ...this.gemini(), ...patch }) };
     this.save();
     return this.gemini();
+  }
+  /** 0.6.3 G3: 설정 › AI 엔진 › 그림을 그릴 엔진 — the common value and each engine's (auto / common until the person sets one). */
+  drawEngine(): DrawEngineSetting { return { ...DRAW_ENGINE_DEFAULT, ...this.value.drawEngine }; }
+  setDrawEngine(patch: Record<string, unknown>): DrawEngineSetting {
+    this.value = { ...this.value, drawEngine: parseDrawEngine({ ...this.drawEngine(), ...patch }) };
+    this.save();
+    return this.drawEngine();
   }
   modelDefault(provider: Provider): ModelDefault | null { return this.value.modelDefaults?.[provider] ?? null; }
   setModelDefault(provider: Provider, choice: ModelDefault | null) {
@@ -208,6 +216,12 @@ export function parsePersonal(value: unknown, legacy?: Record<string, unknown>):
  */
 export type GeminiSettings = { googleOptIn: boolean; unattended: boolean };
 const GEMINI_DEFAULT: GeminiSettings = { googleOptIn: false, unattended: true };
+
+/** 0.6.3 G3: the drawing engine setting, each value checked (anything else falls back to auto / common). */
+function parseDrawEngine(value: Record<string, unknown>): DrawEngineSetting {
+  const engine = (raw: unknown, fallback: "auto" | "common") => (raw === "gemini" || raw === "codex" ? raw : fallback);
+  return { common: engine(value.common, "auto") as DrawEngineSetting["common"], claude: engine(value.claude, "common") as DrawEngineSetting["claude"], codex: engine(value.codex, "common") as DrawEngineSetting["codex"], gemini: engine(value.gemini, "common") as DrawEngineSetting["gemini"] };
+}
 /** The opt-in and the switch are kept: an API-key or Enterprise choice stored before the owner's 2026-11-21 decision is dropped. */
 function parseGemini(value: Record<string, unknown>): GeminiSettings {
   return { googleOptIn: value.googleOptIn === true, unattended: value.unattended !== false };

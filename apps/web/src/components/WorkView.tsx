@@ -476,8 +476,8 @@ export function WorkView({
   const [attached, setAttached] = useState<{ id: string; mode: DocRef["mode"] }[]>([]);
   const [create, setCreate] = useState<CreateTarget | null>(null);
   // "그림": on for the next request; the template and shape are remembered, the rest is per work.
-  const [draw, setDraw] = useState<DrawState>(() => ({ on: false, choice: readDrawChoice(), via: null }));
-  useEffect(() => setDraw((current) => ({ ...current, on: false, via: null })), [work.id]);
+  const [draw, setDraw] = useState<DrawState>(() => ({ on: false, choice: readDrawChoice(), via: null, engine: null }));
+  useEffect(() => setDraw((current) => ({ ...current, on: false, via: null, engine: null })), [work.id]);
   const changeDraw = (next: DrawState) => {
     writeDrawChoice(next.choice);
     setDraw(next);

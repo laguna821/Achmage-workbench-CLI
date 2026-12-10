@@ -838,6 +838,19 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         return sendJson(res, 202, await manager.images.draw(parts[1], parseDrawRequest(await readJson(req))));
       }
       if (parts[0] === "images" && parts[1] && method === "GET" && parts.length === 2) return sendJson(res, 200, manager.images.get(decodeURIComponent(parts[1])));
+      // (0.6.3 G3) The engine picked on a card that asked; 설정 › AI 엔진 › 그림을 그릴 엔진 (with agy's remaining quota).
+      if (parts[0] === "images" && parts[1] && parts[2] === "engine" && method === "POST" && parts.length === 3) {
+        const body = await readJson(req);
+        if (body.engine !== "gemini" && body.engine !== "codex") throw new HttpError(400, "invalid_engine", "Gemini나 Codex를 골라 주세요.");
+        return sendJson(res, 200, await manager.images.pickEngine(decodeURIComponent(parts[1]), body.engine));
+      }
+      if (path === "/api/draw-engine" && method === "GET") return sendJson(res, 200, await manager.drawEngineView());
+      if (path === "/api/draw-engine" && method === "PUT") {
+        const body = await readJson(req);
+        manager.enginePrefs.setDrawEngine(body.setting && typeof body.setting === "object" ? (body.setting as Record<string, unknown>) : {});
+        bus.publish({ type: "drawEngine.changed" });
+        return sendJson(res, 200, await manager.drawEngineView());
+      }
       if (path === "/api/image-templates" && method === "GET") return sendJson(res, 200, manager.images.templates());
       if (path === "/api/image-templates" && method === "PUT") return sendJson(res, 200, manager.images.saveTemplates(await readJson(req)));
       if (parts[0] === "works" && parts[1] && parts[2] === "image" && method === "GET") {

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { ASPECT_LABEL, IMAGE_ASPECTS, aspectFromWord, type DrawEngine, type ImageAspect, type ImageInfo, type ImageTemplate, type ProviderStatus, type Session } from "@workbench/contracts";
+import { ASPECT_LABEL, DRAW_ENGINE_LABEL, IMAGE_ASPECTS, aspectFromWord, type DrawEngine, type ImageAspect, type ImageInfo, type ImageTemplate, type ProviderStatus, type Session } from "@workbench/contracts";
+import { codexDrawUnavailable, drawerOf, resolveFor, type DrawEngines } from "./draw-engines.ts";
 import type { BrowserEngineHooks } from "./browse.ts";
 import { toolLineWords } from "./bots/policy-command.ts";
 import type { ToolAnswer } from "./bots/service.ts";
@@ -30,25 +31,36 @@ const COMMAND_WAIT_MS = 100_000;
 export const DRAW_USAGE = `workbench-draw "그릴 내용" [--template 이름|id] [--aspect 자동|가로|세로|정사각] [--transparent]
 workbench-draw wait <그림 id>
 workbench-draw templates
-Codex(GPT Image)가 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 줍니다. 답에 파일 경로가 옵니다(${DRAW_WAIT_MS / 1000}초 안에 다 못 그리면 그림 id가 오니 wait로 기다리세요).`;
+설정에서 정한 엔진(Gemini 또는 Codex)이 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 줍니다. 답에 파일 경로가 옵니다(${DRAW_WAIT_MS / 1000}초 안에 다 못 그리면 그림 id가 오니 wait로 기다리세요).`;
 
-/** What a Claude conversation is told while drawing can work: one line (the tool's answers say the rest). */
-export const DRAW_INSTRUCTIONS = `그림(삽화·개념도·인포그래픽·아이콘 등)을 그려 달라는 요청이면 workbench-draw "그릴 내용" [--template 개념도] [--aspect 가로|세로|정사각] [--transparent] 를 실행하세요. Codex(GPT Image)가 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 줍니다. Codex는 이 대화를 모르니 무엇을 어떻게 그릴지 구체적으로 한 줄로 쓰세요.`;
+/**
+ * What a Claude conversation is told while drawing can work: one line (the tool's answers say the rest). (0.6.3) It names
+ * the engine that draws (설정 › 그림을 그릴 엔진), or neither while the person is still to pick one.
+ */
+export function drawInstructionsFor(engine: DrawEngine | null): string {
+  const who = engine ? `${DRAW_ENGINE_LABEL[engine]}가` : "설정에서 정한 엔진(Gemini 또는 Codex)이";
+  const topic = engine === "gemini" ? "Gemini는" : engine === "codex" ? "Codex는" : "그리는 엔진은";
+  return `그림(삽화·개념도·인포그래픽·아이콘 등)을 그려 달라는 요청이면 workbench-draw "그릴 내용" [--template 개념도] [--aspect 가로|세로|정사각] [--transparent] 를 실행하세요. ${who} 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 줍니다. ${topic} 이 대화를 모르니 무엇을 어떻게 그릴지 구체적으로 한 줄로 쓰세요.`;
+}
+
+export const DRAW_INSTRUCTIONS = drawInstructionsFor("codex");
+
+/** (0.6.3 G3) What a Codex conversation whose pictures Gemini draws is told instead of its image-tool line: one line. */
+export const CODEX_DRAW_VIA_TOOL = `그림(삽화·개념도·인포그래픽·아이콘 등)은 내장 image_gen 도구 대신 workbench-draw "그릴 내용" [--template 개념도] [--aspect 가로|세로|정사각] [--transparent] 로 그리세요(이 작업대의 설정에서 그림은 Gemini가 그립니다). Gemini는 이 대화를 모르니 무엇을 어떻게 그릴지 구체적으로 한 줄로 쓰세요.`;
 
 /** What a Codex conversation is told (it draws with its own image tool): one line. */
 export const CODEX_DRAW_LINE = "그림을 그리면(image_gen) Workbench가 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 주므로, 파일을 따로 옮기거나 복사하지 않아도 됩니다.";
 
 const NOT_HERE = "이 대화에서는 쓸 수 없습니다(이 대화의 엔진이 직접 그립니다. Codex는 내장 image_gen 도구로, Gemini는 agy의 그림 기능으로 그립니다).";
 
-/** Why drawing cannot work on this computer now, or null (as far as Codex has said: not knowing counts as able). */
-export function drawUnavailable(codex: ProviderStatus | null | undefined): string | null {
-  if (!codex?.installed) return "이 컴퓨터에 Codex가 없어 그림을 그릴 수 없습니다(그림은 Codex가 GPT Image로 그립니다). 설정 › AI 엔진에서 Codex를 설치하고 로그인해 주세요.";
-  if (codex.imageGeneration === false) return "이 컴퓨터의 Codex에서는 그림 기능을 쓸 수 없습니다(Codex가 이미지 생성을 지원하지 않는다고 알렸습니다). 설정 › AI 엔진에서 Codex 로그인과 버전을 확인해 주세요.";
-  return null;
-}
+/** Why Codex cannot draw on this computer now, or null (as far as Codex has said: not knowing counts as able). */
+export const drawUnavailable = codexDrawUnavailable;
 
-/** (0.6.3) Who draws a conversation's pictures when nothing else is set: Codex and Gemini themselves; Claude cannot. */
-export const ownDrawer = (session: Session): DrawEngine | null => (session.provider === "codex" || session.provider === "gemini" ? session.provider : null);
+/** (0.6.3 G3) Nobody can draw a conversation's pictures: said by the tool, and the reason no line is given. */
+export const NO_DRAW_ENGINE = "그림을 그릴 수 있는 엔진이 없습니다. 설정 › AI 엔진에서 Codex나 Gemini를 설치하고 로그인해 주세요(Gemini는 사용을 켜야 합니다).";
+
+/** (0.6.3) Who draws a conversation's pictures when no setting is given (0.6.2's way): Gemini itself; Codex itself and for Claude. */
+export const ownDrawer = (session: Session): DrawEngine | null => (session.provider === "gemini" ? "gemini" : "codex");
 
 /**
  * The conversations that draw with the tool, not archived, not an ask (read only) or a 원탁 seat (sealed): Claude (it has
@@ -118,6 +130,14 @@ const fail = (message: string): ToolAnswer => ({ code: 1, stdout: "", stderr: `w
 /** What the engine is told about a drawing: its file(s), why it failed, or that it is still drawing (and how to wait). */
 export function drawAnswer(info: ImageInfo, pictures: readonly ImageInfo[], mcp: boolean): ToolAnswer {
   if (info.status === "failed") return fail(`그리지 못했습니다: ${info.error ?? "까닭을 알 수 없습니다."}`);
+  if (info.status === "drawing" && info.pick) {
+    // (0.6.3 G3) The person picks the engine on the card first.
+    const again = mcp ? `다시 기다리려면 wait_picture 도구에 id "${info.id}"를 주세요.` : `다시 기다리려면: workbench-draw wait ${info.id}`;
+    const why = info.pick.why === "ask"
+      ? "어느 엔진(Gemini·Codex)으로 그릴지 사람이 이 대화의 그림 카드에서 고르는 중입니다"
+      : `설정한 그림 엔진(${info.pick.wanted ? DRAW_ENGINE_LABEL[info.pick.wanted] : "?"})을 지금 쓸 수 없어, 사람이 다른 엔진으로 그릴지 이 대화의 그림 카드에서 고르는 중입니다`;
+    return { code: 0, stdout: `${why}(그림 id ${info.id}).\n${again}\n`, stderr: "" };
+  }
   if (info.status === "drawing") {
     const again = mcp ? `다시 기다리려면 wait_picture 도구에 id "${info.id}"를 주세요.` : `다시 기다리려면: workbench-draw wait ${info.id}`;
     const now = info.queued ? "앞선 그림이 끝나기를 기다리는 중입니다" : "아직 그리는 중입니다";
@@ -136,7 +156,7 @@ export function drawAnswer(info: ImageInfo, pictures: readonly ImageInfo[], mcp:
 export type DrawImages = Pick<ImageGen, "draw" | "settle" | "pictures" | "get" | "templates" | "drawing">;
 
 /** The commands of `workbench-draw`: a drawing (the default), `wait`, `templates`. */
-export function drawCommands(images: DrawImages, options: { codex: () => ProviderStatus | null; waitMs?: number }): Record<string, BotCommand> {
+export function drawCommands(images: DrawImages, options: { unavailable: (sessionId: string) => string | null; waitMs?: number }): Record<string, BotCommand> {
   const waitMs = options.waitMs ?? DRAW_WAIT_MS;
   return {
     draw: {
@@ -144,7 +164,7 @@ export function drawCommands(images: DrawImages, options: { codex: () => Provide
       run: async ({ sessionId, args }) => {
         const asked = parseDrawArgs(args);
         if (typeof asked === "string") return fail(asked);
-        const unavailable = drawUnavailable(options.codex());
+        const unavailable = options.unavailable(sessionId);
         if (unavailable) return fail(unavailable);
         const template = asked.template ? findTemplate(images.templates().templates, asked.template) : null;
         if (asked.template && !template) return fail(`그림 템플릿 「${shownArg(asked.template)}」을(를) 찾지 못했습니다. 목록: workbench-draw templates`);
@@ -196,7 +216,7 @@ export function drawCommands(images: DrawImages, options: { codex: () => Provide
  */
 const DRAW_TAIL = String.raw`
 const TOOLS = [
-  { name: "draw_picture", description: "그림(삽화·개념도·인포그래픽·아이콘·사진풍 이미지)을 그려 달라는 요청이면 이 도구로 그립니다. Codex(GPT Image)가 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 주며, 답에 저장한 파일 경로가 옵니다. 90초 안에 다 못 그리면 그림 id가 오니 wait_picture로 기다리세요.", inputSchema: { type: "object", properties: { brief: { type: "string", description: "그릴 내용(한국어나 영어). Codex는 이 대화를 모르니 무엇을 어떻게 그릴지 구체적으로 씁니다." }, template: { type: "string", description: "템플릿 이름이나 id(선택): 개념도, 인포그래픽, CMDS 일러스트, 아이콘 묶음, 사진처럼, 또는 picture_templates의 것." }, aspect: { type: "string", enum: ["auto", "landscape", "portrait", "square"], description: "비율(선택): auto 자동, landscape 가로, portrait 세로, square 정사각." }, transparent: { type: "boolean", description: "투명 배경(선택)." } }, required: ["brief"], additionalProperties: false } },
+  { name: "draw_picture", description: "그림(삽화·개념도·인포그래픽·아이콘·사진풍 이미지)을 그려 달라는 요청이면 이 도구로 그립니다. Workbench 설정에서 정한 엔진(Codex의 GPT Image 또는 Gemini)이 그려 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 주며, 답에 저장한 파일 경로가 옵니다. 90초 안에 다 못 그리면 그림 id가 오니 wait_picture로 기다리세요.", inputSchema: { type: "object", properties: { brief: { type: "string", description: "그릴 내용(한국어나 영어). 그리는 쪽은 이 대화를 모르니 무엇을 어떻게 그릴지 구체적으로 씁니다." }, template: { type: "string", description: "템플릿 이름이나 id(선택): 개념도, 인포그래픽, CMDS 일러스트, 아이콘 묶음, 사진처럼, 또는 picture_templates의 것." }, aspect: { type: "string", enum: ["auto", "landscape", "portrait", "square"], description: "비율(선택): auto 자동, landscape 가로, portrait 세로, square 정사각." }, transparent: { type: "boolean", description: "투명 배경(선택)." } }, required: ["brief"], additionalProperties: false } },
   { name: "wait_picture", description: "draw_picture가 아직 그리는 중이라고 한 그림을 다시 기다립니다(최대 90초). 다 그렸으면 저장한 파일 경로가 옵니다.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: "picture_templates", description: "draw_picture의 template에 쓸 수 있는 그림 템플릿 목록(사람이 만든 것 포함).", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
 ];
@@ -227,13 +247,14 @@ else if (!argv.length || argv[0] === "--help" || argv[0] === "-h") {
 }
 `;
 
-function drawSpec(able: () => boolean, drawer: (session: Session) => DrawEngine | null): ConversationToolSpec {
+function drawSpec(able: (session: Session) => boolean, drawer: (session: Session) => DrawEngine | null): ConversationToolSpec {
   return {
     name: "workbench-draw", folder: "draw-tool", keyName: "Workbench 그림 키", keyPrefix: "draw-key", env: "WORKBENCH_DRAW", usage: DRAW_USAGE,
     notHere: NOT_HERE, tail: DRAW_TAIL, maxRequest: 64 * 1024, maxInput: 16 * 1024, maxArgs: 200, maxArg: 4_000, takesArgs: true,
     waitMs: COMMAND_WAIT_MS,
     eligible: (session) => drawEligible(session, drawer),
-    instructions: () => (able() ? DRAW_INSTRUCTIONS : null),
+    // (0.6.3) A Codex conversation whose pictures Gemini draws is told to use the tool instead of its image tool.
+    instructions: (session) => (!able(session) ? null : session.provider === "codex" ? CODEX_DRAW_VIA_TOOL : drawInstructionsFor(drawer(session))),
     plain: isPlainDrawCommand,
   };
 }
@@ -246,24 +267,34 @@ export type DrawToolOptions = Omit<BotToolOptions, "commands"> & {
   waitMs?: number;
   /** (0.6.3) Which engine draws a conversation's pictures (설정 › 그림을 그릴 엔진); absent: its own engine (Claude: Codex). */
   drawer?: (session: Session) => DrawEngine | null;
+  /** (0.6.3 G3) The setting and what each engine can do now; absent (tests): Codex draws for Claude, each engine for itself. */
+  engines?: () => DrawEngines;
 };
 
 /** `workbench-draw` for Claude and Gemini conversations, and the one line for Codex conversations (0.6.2 B3). */
 export class DrawTool extends ConversationTool {
   private readonly codex: () => ProviderStatus | null;
   private readonly drawer: (session: Session) => DrawEngine | null;
+  private readonly unavailable: (session: Session | undefined) => string | null;
 
   constructor(options: DrawToolOptions) {
-    const { images, codex, waitMs, drawer, ...rest } = options;
-    const draws = drawer ?? ownDrawer;
-    super(drawSpec(() => drawUnavailable(codex()) === null, draws), { ...rest, commands: drawCommands(images, { codex, waitMs }) });
+    const { images, codex, waitMs, drawer, engines, ...rest } = options;
+    const draws = drawer ?? (engines ? (session: Session) => drawerOf(engines(), session) : ownDrawer);
+    // Why nobody can draw for this conversation now, or null: with the setting, only when no engine can draw at all (a
+    // named engine that cannot draw is asked about on the card); without it, as 0.6.2 (Codex).
+    const unavailable = (session: Session | undefined) => {
+      if (!engines) return drawUnavailable(codex());
+      return session && "none" in resolveFor(engines(), session) ? NO_DRAW_ENGINE : null;
+    };
+    super(drawSpec((session) => unavailable(session) === null, draws), { ...rest, commands: drawCommands(images, { unavailable: (sessionId) => unavailable(rest.sessions().get(sessionId)), waitMs }) });
     this.codex = codex;
     this.drawer = draws;
+    this.unavailable = unavailable;
   }
 
   /** Gemini learns of the tool from its MCP server: offered only while drawing can work. */
   override mcpServers(session: Session) {
-    return drawUnavailable(this.codex()) ? [] : super.mcpServers(session);
+    return this.unavailable(session) ? [] : super.mcpServers(session);
   }
 
   /** The other engine tools' hooks with this one added; a Codex conversation that can draw gets its one line. */

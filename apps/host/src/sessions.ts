@@ -1,10 +1,12 @@
 import { systemTrash } from "./system-trash.ts";
+import { drawEngines, type DrawEngines } from "./draw-engines.ts";
 import { EnginePrefs } from "./engine-prefs.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { copyOfficeStyleSelection } from "./office-styles.ts";
 import { blankOfficeBytes } from "./office-new.mjs";
-import { BLANK_OFFICE_DOCUMENTS, PROVIDER_LABEL, type NewOfficeDocument } from "@workbench/contracts";
+import { BLANK_OFFICE_DOCUMENTS, PROVIDER_LABEL, type NewOfficeDocument, type DrawEngineView, type GeminiQuota
+} from "@workbench/contracts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Artifact, DocumentRemovalPlan } from "@workbench/contracts";
@@ -707,6 +709,8 @@ export class SessionManager {
         markSeen: (sessionId) => this.updateSession(sessionId, { seen: true }),
         getMeta: (key) => store.getMeta(key),
         setMeta: (key, value) => store.setMeta(key, value),
+        drawEngines: () => this.drawEngines(),
+        rememberEngine: (provider, engine) => { this.enginePrefs.setDrawEngine({ [provider]: engine }); this.bus.publish({ type: "drawEngine.changed" }); },
       },
       options.dataDir ?? dirname(options.managedWorksDir),
     );
@@ -3968,6 +3972,19 @@ export class SessionManager {
   /** 0.5.7 B1 readiness: one engine's status as it is now (installed, signed in); null when there is no adapter for it. */
   engineStatus(provider: Provider) {
     return this.adapters.get(provider)?.status() ?? null;
+  }
+
+  /** (0.6.3 G3) 설정 › 그림을 그릴 엔진, and whether Codex and Gemini can draw now (why not, when not). */
+  drawEngines(): DrawEngines {
+    return drawEngines(this.enginePrefs.drawEngine(), this.engineStatus("codex"), this.engineStatus("gemini"));
+  }
+
+  /** (0.6.3 G3) The setting for the screen, with the remaining Gemini quota when Gemini can draw (agy's own `agy usage`). */
+  async drawEngineView(): Promise<DrawEngineView> {
+    const engines = this.drawEngines();
+    const gemini = this.adapters.get("gemini") as { usage?: () => Promise<GeminiQuota[] | null> } | undefined;
+    const quota = engines.able.gemini && gemini?.usage ? await gemini.usage().catch(() => null) : null;
+    return { ...engines, quota };
   }
 
   async memberMcp(session: Session) {

@@ -3,24 +3,29 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   BUILT_IN_IMAGE_TEMPLATES,
+  DRAW_ENGINE_LABEL,
   PROVIDER_LABEL,
   assembleImagePrompt,
   drawingInstruction,
+  geminiDrawingInstruction,
   imageFileName,
   isImageAspect,
   type CreateSessionRequest,
+  type DrawEngine,
   type DrawRequest,
   type DrawResult,
   type ImageInfo,
   type ImageMore,
   type ImageTemplate,
   type ImageTemplates,
+  type Provider,
   type RequestDraw,
   type SendResult,
   type Session,
   type TranscriptItem,
   type Work,
 } from "@workbench/contracts";
+import { resolveFor, type DrawEngines } from "./draw-engines.ts";
 import { HttpError } from "./errors.ts";
 import type { EngineImage } from "./providers/types.ts";
 
@@ -48,6 +53,10 @@ export type ImageHost = {
   markSeen(sessionId: string): void;
   getMeta(key: string): string | null;
   setMeta(key: string, value: string): void;
+  /** (0.6.3 G3) 설정 › 그림을 그릴 엔진 and what each engine can do now. */
+  drawEngines(): DrawEngines;
+  /** (0.6.3 G3) The person's pick when asked (both engines could draw): kept as that conversation engine's value. */
+  rememberEngine(provider: Provider, engine: DrawEngine): void;
 };
 
 export type ImageKind = "png" | "jpg" | "webp" | "gif";
@@ -59,7 +68,7 @@ const EXTENSIONS: Record<string, ImageKind> = { ".png": "png", ".jpg": "jpg", ".
 const JOBS_KEY = "imagegen.jobs";
 const MAX_JOBS = 300;
 const MAX_IMAGE_BYTES = 60_000_000;
-/** Name of the Codex session that draws for a work's Claude conversations. */
+/** Name of the session that draws for a work's other conversations (a Codex one; 0.6.3 also a Gemini one). */
 export const HELPER_PURPOSE = "그림";
 
 const free = (session: Session) => session.status === "idle" || session.status === "error";
@@ -159,6 +168,8 @@ export function parseDrawRequest(body: Record<string, unknown>): DrawRequest {
     transparent: body.transparent === true,
     via: text(body.via),
     insertInto: text(body.insertInto),
+    // (0.6.3 G3) The switch's engine for this one picture.
+    engine: body.engine === "gemini" || body.engine === "codex" ? body.engine : null,
   };
 }
 
@@ -247,6 +258,8 @@ export class ImageGen {
   private readonly jobs = new Map<string, ImageInfo>();
   /** workId -> the Codex session that draws for the work's Claude conversations */
   private readonly helpers = new Map<string, string>();
+  /** (0.6.3 G3) workId (or workspace) -> the Gemini session that draws for the work's other conversations */
+  private readonly geminiHelpers = new Map<string, string>();
   /** Codex session -> the drawing its running turn is for */
   private readonly turns = new Map<string, string>();
   /** Image items of the engine already taken (a repeated notification draws no second card) */
@@ -271,9 +284,10 @@ export class ImageGen {
     this.host = host;
     this.templatesFile = join(dataDir, "image-templates.json");
     try {
-      const saved = JSON.parse(host.getMeta(JOBS_KEY) ?? "null") as { jobs?: ImageInfo[]; helpers?: Record<string, string> } | null;
+      const saved = JSON.parse(host.getMeta(JOBS_KEY) ?? "null") as { jobs?: ImageInfo[]; helpers?: Record<string, string>; geminiHelpers?: Record<string, string> } | null;
       for (const job of saved?.jobs ?? []) this.jobs.set(job.id, job);
       for (const [workId, sessionId] of Object.entries(saved?.helpers ?? {})) this.helpers.set(workId, sessionId);
+      for (const [workId, sessionId] of Object.entries(saved?.geminiHelpers ?? {})) this.geminiHelpers.set(workId, sessionId);
     } catch {
       // A damaged record starts over; the pictures stay in the work folders and conversations.
     }
@@ -367,20 +381,32 @@ export class ImageGen {
     if (request.templateId && !template) throw new HttpError(404, "template_not_found", "그림 템플릿을 찾지 못했습니다.");
     const aspect = isImageAspect(request.aspect) ? request.aspect : "auto";
     const transparent = Boolean(request.transparent);
-    const { session: drawer, shared } = this.drawerFor(origin, work, request.via ?? null);
-    // (0.6.2) The work's drawing session is drawing (or drawings wait for it already): this one waits its turn.
-    const line = this.waiting.get(drawer.id) ?? [];
-    const wait = shared && (!free(drawer) || this.turns.has(drawer.id) || line.length > 0);
-    if (wait && line.length >= this.queueLimit) throw new HttpError(409, "draw_queue_full", `앞선 그림 뒤에 ${line.length}장이 이미 기다립니다. 그 그림들이 끝난 뒤에 다시 그려 주세요.`);
+    const via = request.via ?? null;
+    // (0.6.3 G3) Who draws: the switch's engine for this one picture, the engine of a session picked by hand, or the
+    // setting (설정 › 그림을 그릴 엔진). Asked, or the set engine cannot draw now: the card asks the person first.
+    const engines = this.host.drawEngines();
+    let engine: DrawEngine | null = null;
+    let pick: ImageInfo["pick"] | undefined;
+    if (request.engine === "gemini" || request.engine === "codex") {
+      if (!engines.able[request.engine]) throw new HttpError(409, "draw_engine_unavailable", engines.why[request.engine] ?? `지금은 ${DRAW_ENGINE_LABEL[request.engine]}로 그릴 수 없습니다.`);
+      engine = request.engine;
+    } else if (via && via !== "helper" && via !== "new") {
+      engine = this.host.session(via)?.provider === "gemini" ? "gemini" : "codex";
+    } else {
+      const resolved = resolveFor(engines, origin);
+      if ("engine" in resolved) engine = resolved.engine;
+      else if ("ask" in resolved) pick = { why: "ask", engines: resolved.ask };
+      else if ("unavailable" in resolved) pick = { why: "unavailable", engines: resolved.other ? [resolved.other] : [], wanted: resolved.unavailable, detail: engines.why[resolved.unavailable] ?? null };
+      else throw new HttpError(409, "no_draw_engine", "그림을 그릴 수 있는 엔진이 없습니다. 설정 › AI 엔진에서 Codex나 Gemini를 설치하고 로그인해 주세요.");
+    }
     const prompt = assembleImagePrompt({ brief, template, rules, aspect });
     const info: ImageInfo = {
       id,
       workId: work.id,
       workspaceId: origin.workspaceId,
       originSessionId: origin.id,
-      drawSessionId: drawer.id,
+      drawSessionId: origin.id,
       status: "drawing",
-      ...(wait ? { queued: true } : {}),
       brief,
       template: template?.name ?? null,
       templateId: template?.id ?? null,
@@ -398,17 +424,59 @@ export class ImageGen {
       createdAt: Date.now(),
       finishedAt: null,
       ...(request.by === "engine" ? { by: "engine" as const } : {}),
+      ...(pick ? { pick } : {}),
     };
-    this.save(info);
-    if (wait) {
-      // Shown at once where it was asked; the drawing session shows it when its turn comes.
+    if (pick) {
+      // Not sent anywhere yet: the card in the conversation that asked waits for the person's pick.
+      this.save(info);
       this.host.upsertItem(origin.id, this.item(info));
-      this.waiting.set(drawer.id, [...line, id]);
-      this.watchLine();
       return { duplicate: false, image: info };
     }
-    await this.start(id);
+    await this.dispatch(info, origin, work, via, engine!);
     return { duplicate: false, image: this.jobs.get(id)! };
+  }
+
+  /**
+   * (0.6.3 G3) The engine picked on a card that asked: the drawing goes to it now. An "ask" pick is kept as that
+   * conversation engine's value (설정 › 그림을 그릴 엔진); an "unavailable" pick is for this picture only.
+   */
+  async pickEngine(id: string, engine: DrawEngine): Promise<ImageInfo> {
+    const job = this.get(id);
+    if (!job.pick || job.status !== "drawing") throw new HttpError(409, "not_picking", "엔진을 고를 그림이 아닙니다.");
+    if (!job.pick.engines.includes(engine)) throw new HttpError(400, "invalid_engine", "이 그림에서는 고를 수 없는 엔진입니다.");
+    const engines = this.host.drawEngines();
+    if (!engines.able[engine]) throw new HttpError(409, "draw_engine_unavailable", engines.why[engine] ?? `지금은 ${DRAW_ENGINE_LABEL[engine]}로 그릴 수 없습니다.`);
+    const origin = this.host.session(job.originSessionId);
+    const work = origin ? this.host.work(origin.workId, origin.workspaceId) : undefined;
+    if (!origin || !work) throw new HttpError(404, "session_not_found", "그림을 요청한 대화를 찾지 못했습니다.");
+    if (job.pick.why === "ask") this.host.rememberEngine(origin.provider, engine);
+    const next: ImageInfo = { ...job };
+    delete next.pick;
+    this.save(next);
+    await this.dispatch(next, origin, work, job.by === "engine" ? "helper" : null, engine);
+    return this.jobs.get(id)!;
+  }
+
+  /** Send a drawing to the session that draws it: at once, or after the drawings already waiting for it (0.6.2). */
+  private async dispatch(info: ImageInfo, origin: Session, work: Work, via: string | null, engine: DrawEngine) {
+    const { session: drawer, shared } = this.drawerFor(origin, work, via, engine);
+    // (0.6.2) The work's drawing session is drawing (or drawings wait for it already): this one waits its turn.
+    const line = this.waiting.get(drawer.id) ?? [];
+    const wait = shared && (!free(drawer) || this.turns.has(drawer.id) || line.length > 0);
+    if (wait && line.length >= this.queueLimit) {
+      this.finish(info.id, { status: "failed", error: `앞선 그림 뒤에 ${line.length}장이 이미 기다립니다. 그 그림들이 끝난 뒤에 다시 그려 주세요.` });
+      throw new HttpError(409, "draw_queue_full", `앞선 그림 뒤에 ${line.length}장이 이미 기다립니다. 그 그림들이 끝난 뒤에 다시 그려 주세요.`);
+    }
+    const sent: ImageInfo = { ...info, drawSessionId: drawer.id, ...(engine === "gemini" ? { engine: "gemini" as const } : {}), ...(wait ? { queued: true } : {}) };
+    this.save(sent);
+    if (wait) {
+      // Shown at once where it was asked; the drawing session shows it when its turn comes.
+      this.host.upsertItem(origin.id, this.item(sent));
+      this.waiting.set(drawer.id, [...line, info.id]);
+      this.watchLine();
+      return;
+    }
+    await this.start(info.id);
   }
 
   /**
@@ -430,7 +498,9 @@ export class ImageGen {
     const work = this.host.work(job.workId, job.workspaceId);
     const from = drawerId !== job.originSessionId && origin ? { sessionId: origin.id, label: `${work?.title ?? ""} · ${origin.purpose} (${PROVIDER_LABEL[origin.provider]})` } : null;
     try {
-      const sent = await this.host.send(drawerId, id, job.brief, from, { engineText: drawingInstruction({ prompt: job.prompt, transparent: job.transparent }), draw: { template: job.template, aspect: job.aspect, ...(job.by ? { by: job.by } : {}) } });
+      // (0.6.3 G3) Gemini (agy) gets the picture in words; Codex its image tool's instruction.
+      const engineText = this.host.session(drawerId)?.provider === "gemini" ? geminiDrawingInstruction({ prompt: job.prompt, transparent: job.transparent }) : drawingInstruction({ prompt: job.prompt, transparent: job.transparent });
+      const sent = await this.host.send(drawerId, id, job.brief, from, { engineText, draw: { template: job.template, aspect: job.aspect, ...(job.by ? { by: job.by } : {}) } });
       if (sent.duplicate) throw new HttpError(409, "request_id_conflict", "같은 요청을 이미 보냈습니다.");
     } catch (error) {
       if (this.turns.get(drawerId) === id) this.turns.delete(drawerId);
@@ -485,41 +555,47 @@ export class ImageGen {
     }
   }
 
-  /** Who draws, and whether it is the work's drawing session (which takes drawings in turn, 0.6.2). */
-  private drawerFor(origin: Session, work: Work, via: string | null): { session: Session; shared: boolean } {
-    const codex = this.host.sessions().filter((session) => session.workId === work.id && session.workspaceId === origin.workspaceId && session.provider === "codex" && !session.archivedAt);
-    if (via === "new") return { session: this.newHelper(work, origin.workspaceId), shared: true };
-    if (via === "helper") return { session: this.helperOf(work, codex, origin.workspaceId), shared: true };
+  /**
+   * Who draws, and whether it is the work's drawing session (which takes drawings in turn, 0.6.2). (0.6.3 G3) The engine
+   * is decided before: a conversation of that engine draws itself; any other conversation goes through the work's
+   * drawing session of that engine (a Codex one, or a Gemini one).
+   */
+  private drawerFor(origin: Session, work: Work, via: string | null, engine: DrawEngine = "codex"): { session: Session; shared: boolean } {
+    const label = PROVIDER_LABEL[engine];
+    const mine = this.host.sessions().filter((session) => session.workId === work.id && session.workspaceId === origin.workspaceId && session.provider === engine && !session.archivedAt);
+    if (via === "new") return { session: this.newHelper(work, origin.workspaceId, engine), shared: true };
+    if (via === "helper") return { session: this.helperOf(work, mine, origin.workspaceId, engine), shared: true };
     if (via) {
-      const chosen = codex.find((session) => session.id === via);
-      if (!chosen) throw new HttpError(404, "draw_session_not_found", "그릴 Codex 세션을 찾지 못했습니다.");
+      const chosen = mine.find((session) => session.id === via);
+      if (!chosen) throw new HttpError(404, "draw_session_not_found", `그릴 ${label} 세션을 찾지 못했습니다.`);
       if (this.isHelper(chosen)) return { session: chosen, shared: true };
-      if (!free(chosen)) throw new HttpError(409, "session_busy", `「${chosen.purpose}」 Codex 세션이 일하는 중입니다. 끝난 뒤에 그리거나 다른 세션을 고르세요.`);
+      if (!free(chosen)) throw new HttpError(409, "session_busy", `「${chosen.purpose}」 ${label} 세션이 일하는 중입니다. 끝난 뒤에 그리거나 다른 세션을 고르세요.`);
       return { session: chosen, shared: false };
     }
-    if (origin.provider === "codex") {
+    if (origin.provider === engine) {
       if (this.isHelper(origin)) return { session: origin, shared: true };
-      if (!free(origin)) throw new HttpError(409, "session_busy", "Codex가 일하는 중입니다. 끝난 뒤에 그리거나, 그림 메뉴에서 다른 Codex 세션을 고르세요.");
+      if (!free(origin)) throw new HttpError(409, "session_busy", `${label}가 일하는 중입니다. 끝난 뒤에 그리거나, 그림 메뉴에서 다른 ${label} 세션을 고르세요.`);
       return { session: origin, shared: false };
     }
-    // Claude cannot draw: the work's drawing session does, apart from Codex conversations about other things.
-    return { session: this.helperOf(work, codex, origin.workspaceId), shared: true };
+    // Claude cannot draw, and a conversation of the other engine does not: the work's drawing session of this engine does.
+    return { session: this.helperOf(work, mine, origin.workspaceId, engine), shared: true };
   }
 
-  /** The work's drawing session (made on first use). Busy, it still is the one: the drawing waits for it (0.6.2). */
-  private helperOf(work: Work, codex: Session[], workspaceId?: string) {
-    const helper = codex.find((session) => session.id === this.helpers.get(workspaceId ?? work.id)) ?? codex.findLast((session) => session.purpose === HELPER_PURPOSE);
-    return helper ?? this.newHelper(work, workspaceId);
+  /** The work's drawing session of an engine (made on first use). Busy, it still is the one: the drawing waits for it (0.6.2). */
+  private helperOf(work: Work, sessions: Session[], workspaceId: string | undefined, engine: DrawEngine) {
+    const helpers = engine === "gemini" ? this.geminiHelpers : this.helpers;
+    const helper = sessions.find((session) => session.id === helpers.get(workspaceId ?? work.id)) ?? sessions.findLast((session) => session.purpose === HELPER_PURPOSE);
+    return helper ?? this.newHelper(work, workspaceId, engine);
   }
 
   /** A work's drawing session ("그림"): it takes drawings one after another. */
   private isHelper(session: Session) {
-    return session.purpose === HELPER_PURPOSE || [...this.helpers.values()].includes(session.id);
+    return session.purpose === HELPER_PURPOSE || [...this.helpers.values(), ...this.geminiHelpers.values()].includes(session.id);
   }
 
-  private newHelper(work: Work, workspaceId?: string) {
-    const session = this.host.createSession(work.id, { provider: "codex", purpose: HELPER_PURPOSE, workspaceId });
-    this.helpers.set(workspaceId ?? work.id, session.id);
+  private newHelper(work: Work, workspaceId: string | undefined, engine: DrawEngine = "codex") {
+    const session = this.host.createSession(work.id, { provider: engine, purpose: HELPER_PURPOSE, workspaceId });
+    (engine === "gemini" ? this.geminiHelpers : this.helpers).set(workspaceId ?? work.id, session.id);
     this.persist();
     return session;
   }
@@ -771,6 +847,6 @@ export class ImageGen {
       for (const job of keep) this.jobs.set(job.id, job);
       for (const id of [...this.extras.keys()]) if (!this.jobs.has(id)) this.extras.delete(id);
     }
-    this.host.setMeta(JOBS_KEY, JSON.stringify({ jobs: [...this.jobs.values()], helpers: Object.fromEntries(this.helpers) }));
+    this.host.setMeta(JOBS_KEY, JSON.stringify({ jobs: [...this.jobs.values()], helpers: Object.fromEntries(this.helpers), geminiHelpers: Object.fromEntries(this.geminiHelpers) }));
   }
 }

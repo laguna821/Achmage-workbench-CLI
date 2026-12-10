@@ -34,14 +34,17 @@ function png(width: number, height: number) {
 class Engine implements ProviderAdapter {
   readonly provider: Provider;
   sent: { sessionId: string; text: string; turnKey: string }[] = [];
+  /** Installed and able to draw (Codex says it can; agy says nothing) unless a test says otherwise. */
+  current: ProviderStatus;
   private readonly sink: () => AdapterSink;
   constructor(provider: Provider, sink: () => AdapterSink) {
     this.provider = provider;
     this.sink = sink;
+    this.current = { ...emptyStatus(provider), installed: true, imageGeneration: provider === "codex" ? true : null };
   }
   async init() {}
   status(): ProviderStatus {
-    return emptyStatus(this.provider);
+    return this.current;
   }
   async refreshStatus() {
     return this.status();
@@ -133,6 +136,7 @@ describe("picture bytes", () => {
       transparent: false,
       via: "new",
       insertInto: null,
+      engine: null,
     });
   });
 });
@@ -428,5 +432,89 @@ describe("pictures agy draws itself (0.6.3 G2)", () => {
     // The same drawing reported again draws no second card.
     manager.sink.drawing?.(session.id, { key: "call_2", brief: "second" });
     expect(images(manager, session.id)).toHaveLength(2);
+  });
+});
+
+describe("the engine that draws (0.6.3 G3)", () => {
+  const kit = () => {
+    const env = setup();
+    const gemini = new Engine("gemini", () => env.manager.sink);
+    // Switched on in 설정 › AI 엔진 › Gemini (Gemini draws only then).
+    gemini.current = { ...gemini.current, gemini: { googleOptIn: true } as ProviderStatus["gemini"] };
+    env.manager.registerAdapter(gemini);
+    return { ...env, gemini };
+  };
+  const helper = (manager: SessionManager, provider: Provider) => manager.snapshot().sessions.find((session) => session.provider === provider && session.purpose === "그림");
+
+  it("claude with both engines asks once and remembers", async () => {
+    const { manager, gemini, codex, work } = kit();
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    const asked = await manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null });
+    expect(asked.image).toMatchObject({ status: "drawing", pick: { why: "ask", engines: ["gemini", "codex"] } });
+    expect(gemini.sent).toHaveLength(0);
+    expect(codex.sent).toHaveLength(0);
+    expect(images(manager, chat.id)[0]?.image.pick?.why).toBe("ask");
+    const picked = await manager.images.pickEngine("r1", "gemini");
+    expect(picked.pick).toBeUndefined();
+    expect(picked.engine).toBe("gemini");
+    const drawer = helper(manager, "gemini")!;
+    expect(picked.drawSessionId).toBe(drawer.id);
+    expect(gemini.sent[0]?.text).toContain("그림을 만든 뒤 파일을 검사하거나 옮기거나 복사하지 마세요");
+    expect(gemini.sent[0]?.text).not.toContain("image_gen");
+    expect(manager.enginePrefs.drawEngine().claude).toBe("gemini");
+    // Asked again: no question, Gemini draws.
+    gemini.end(drawer.id);
+    const again = await manager.images.draw(chat.id, { requestId: "r2", brief: "강아지", via: null });
+    expect(again.image.pick).toBeUndefined();
+    expect(again.image.drawSessionId).toBe(drawer.id);
+  });
+
+  it("common gemini draws codex conversation pictures through a gemini helper", async () => {
+    const { manager, gemini, codex, work, dir } = kit();
+    manager.enginePrefs.setDrawEngine({ common: "gemini" });
+    const coding = manager.createSession(work.id, { provider: "codex", purpose: "코딩" });
+    const drawn = await manager.images.draw(coding.id, { requestId: "r1", brief: "구조도", via: null });
+    const drawer = helper(manager, "gemini")!;
+    expect(drawn.image).toMatchObject({ drawSessionId: drawer.id, engine: "gemini", originSessionId: coding.id });
+    expect(codex.sent).toHaveLength(0);
+    expect(gemini.sent[0]?.sessionId).toBe(drawer.id);
+    const path = join(dir, "brain-pic.png");
+    writeFileSync(path, png(8, 8));
+    manager.sink.image?.(drawer.id, { id: "brain:x:brain-pic.png", status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null });
+    expect(images(manager, coding.id)[0]?.image).toMatchObject({ status: "done", engine: "gemini", width: 8 });
+  });
+
+  it("codex override draws with gpt image", async () => {
+    const { manager, gemini, codex, work } = kit();
+    manager.enginePrefs.setDrawEngine({ common: "gemini" });
+    const coding = manager.createSession(work.id, { provider: "codex", purpose: "코딩" });
+    const drawn = await manager.images.draw(coding.id, { requestId: "r1", brief: "구조도", via: null, engine: "codex" });
+    expect(drawn.image.drawSessionId).toBe(coding.id);
+    expect(drawn.image.engine).toBeUndefined();
+    expect(codex.sent[0]?.text).toContain("image_gen");
+    expect(gemini.sent).toHaveLength(0);
+  });
+
+  it("unavailable engine asks before using the other, and keeps the setting", async () => {
+    const { manager, gemini, codex, work } = kit();
+    manager.enginePrefs.setDrawEngine({ common: "gemini" });
+    gemini.current = { ...gemini.current, installed: false };
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    const asked = await manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null });
+    expect(asked.image.pick).toMatchObject({ why: "unavailable", wanted: "gemini", engines: ["codex"] });
+    expect(asked.image.pick?.detail).toContain("Gemini(agy)가 없어");
+    await expect(manager.images.pickEngine("r1", "gemini")).rejects.toThrow();
+    const picked = await manager.images.pickEngine("r1", "codex");
+    expect(picked.drawSessionId).toBe(helper(manager, "codex")!.id);
+    expect(codex.sent).toHaveLength(1);
+    expect(manager.enginePrefs.drawEngine()).toMatchObject({ common: "gemini", claude: "common" });
+  });
+
+  it("nobody can draw: the request is refused with why", async () => {
+    const { manager, gemini, codex, work } = kit();
+    gemini.current = { ...gemini.current, installed: false };
+    codex.current = { ...codex.current, installed: false };
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    await expect(manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null })).rejects.toThrow(/그림을 그릴 수 있는 엔진이 없습니다/);
   });
 });

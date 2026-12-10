@@ -1272,7 +1272,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       draw: async (session: Session, brief: string, draw: DrawState) => {
         if (!api) return false;
         try {
-          await api.draw(session.id, { requestId: newRequestId(), brief, templateId: draw.choice.templateId, aspect: draw.choice.aspect, transparent: draw.choice.transparent, via: draw.via });
+          await api.draw(session.id, { requestId: newRequestId(), brief, templateId: draw.choice.templateId, aspect: draw.choice.aspect, transparent: draw.choice.transparent, via: draw.via, engine: draw.engine });
           return true;
         } catch (error) {
           fail(error);

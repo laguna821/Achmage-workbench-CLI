@@ -1,6 +1,7 @@
 import { closeSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join } from "node:path";
+import { quotaLine, type GeminiQuota } from "@workbench/contracts";
 import type { AcpToolCall } from "./gemini-map.ts";
 
 // 0.6.3 G2: the pictures agy draws itself. agy (1.5.28) draws with a built-in `image-generator` subagent that it calls
@@ -119,7 +120,8 @@ export class PictureWatch {
 }
 
 /** One quota bucket as `agy usage --json` reports it: what is left (0–1) and when it fills again. */
-export type AgyQuota = { name: string; remaining: number; resetAt: number | null };
+export type AgyQuota = GeminiQuota;
+export { quotaLine };
 
 /** The buckets of `agy usage --json` (agy 1.5.28's shape), or null when the text is not that. */
 export function parseAgyUsage(json: string): AgyQuota[] | null {
@@ -143,18 +145,6 @@ export function parseAgyUsage(json: string): AgyQuota[] | null {
     }
   }
   return quotas;
-}
-
-const two = (value: number) => String(value).padStart(2, "0");
-
-/** The tightest bucket in words: "남은 Gemini 한도 70% · 12월 14일 15:35에 다시 채워집니다" (local time). */
-export function quotaLine(quotas: AgyQuota[] | null): string | null {
-  if (!quotas?.length) return null;
-  const least = quotas.reduce((low, quota) => (quota.remaining < low.remaining ? quota : low));
-  const left = `남은 Gemini 한도 ${Math.round(least.remaining * 100)}%`;
-  if (least.resetAt === null) return left;
-  const at = new Date(least.resetAt);
-  return `${left} · ${at.getMonth() + 1}월 ${at.getDate()}일 ${two(at.getHours())}:${two(at.getMinutes())}에 다시 채워집니다`;
 }
 
 /** A failure that reads like a used-up quota or a rate limit (agy's own wording is not known yet: 0.6.3 G0). */

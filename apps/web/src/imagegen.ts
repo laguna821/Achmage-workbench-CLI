@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { isImageAspect, type DrawRequest, type DrawResult, type ImageAspect, type ImageInfo, type ImageTemplates } from "@workbench/contracts";
+import { isImageAspect, type DrawEngine, type DrawEngineView, type DrawRequest, type DrawResult, type ImageAspect, type ImageInfo, type ImageTemplates } from "@workbench/contracts";
 import { designToken } from "./design.ts";
 
 // "그림" in the window: gateway calls (with this window's token, like office.ts), picture files as
@@ -20,6 +20,32 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const drawImage = (sessionId: string, request: DrawRequest) => call<DrawResult>("POST", `/api/sessions/${sessionId}/images`, request);
 export const imageInfo = (imageId: string) => call<ImageInfo>("GET", `/api/images/${encodeURIComponent(imageId)}`);
 export const stopSession = (sessionId: string) => call("POST", `/api/sessions/${sessionId}/interrupt`);
+/** (0.6.3 G3) The engine picked on a card that asked. */
+export const pickDrawEngine = (imageId: string, engine: DrawEngine) => call<ImageInfo>("POST", `/api/images/${encodeURIComponent(imageId)}/engine`, { engine });
+
+/** (0.6.3 G3) 설정 › 그림을 그릴 엔진 and what can draw now: read once, again when the switch opens (`refresh`). */
+let engineView: DrawEngineView | null = null;
+let engineAsked: Promise<void> | null = null;
+const engineListeners = new Set<() => void>();
+export function refreshDrawEngines() {
+  engineAsked = call<DrawEngineView>("GET", "/api/draw-engine").then((view) => {
+    // Only a whole answer (an older gateway has no such route).
+    if (!view?.setting || !view.able) return;
+    engineView = view;
+    for (const listener of engineListeners) listener();
+  }, () => undefined);
+  return engineAsked;
+}
+export function useDrawEngines(): DrawEngineView | null {
+  const [view, setView] = useState(engineView);
+  useEffect(() => {
+    const listener = () => setView(engineView);
+    engineListeners.add(listener);
+    if (!engineAsked) void refreshDrawEngines();
+    return () => { engineListeners.delete(listener); };
+  }, []);
+  return view;
+}
 
 // ── templates ────────────────────────────────────────────────────────────────
 

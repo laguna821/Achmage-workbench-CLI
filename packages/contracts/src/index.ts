@@ -703,6 +703,8 @@ export type WorkbenchEvent =
   | { type: "channels.changed" }
   /** 0.6.2 D: the person's tools — a choice, a status read or a sign-in — changed: 설정 › 연결 fetches it again. */
   | { type: "connections.changed" }
+  /** (0.6.3 G3) 설정 › 그림을 그릴 엔진 changed (also when a card's pick was kept). */
+  | { type: "drawEngine.changed" }
   /** An expert changed (record, role note, memory, candidates; 0.5.7): the screen fetches it again (null: the list). */
   | { type: "experts.changed"; expertId: string | null; /** (C3) a mission of it changed (record, state, a run). */ missionId?: string; /** (0.5.8 52a) a topic or a talk of it changed; the attention count moved. */ topicId?: string; talkId?: string; attention?: boolean; /** (0.5.8 54a) a 원탁 changed. */ tableId?: string }
   /** The resource manager's line or limit changed (0.5.3). */

@@ -2,9 +2,9 @@ import { withParticle } from "@workbench/contracts";
 import { useCallback, useEffect, useState, type ImgHTMLAttributes } from "react";
 import { Lightbox } from "./Attachments.tsx";
 import type { Components } from "react-markdown";
-import { ASPECT_LABEL, IMAGE_ASPECTS, PROVIDER_LABEL, dirOf, markdownImageLink, relativePath, resolvePath, type ImageInfo, type ImageItem, type ImageMore, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
+import { ASPECT_LABEL, DRAW_ENGINE_LABEL, IMAGE_ASPECTS, PROVIDER_LABEL, dirOf, markdownImageLink, relativePath, resolveDrawEngine, resolvePath, type DrawEngine, type DrawEngineView, type ImageInfo, type ImageItem, type ImageMore, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
 import { newRequestId, statusText } from "../format.ts";
-import { copyText, currentDoc, drawImage, putInDoc, saveTemplates, stopSession, useDocVersion, usePicture, useTemplates, type DrawChoice } from "../imagegen.ts";
+import { copyText, currentDoc, drawImage, pickDrawEngine, putInDoc, refreshDrawEngines, saveTemplates, stopSession, useDocVersion, useDrawEngines, usePicture, useTemplates, type DrawChoice } from "../imagegen.ts";
 import type { State } from "../state.ts";
 import { useDocs } from "./DocCards.tsx";
 import { EngineMark } from "./EngineMark.tsx";
@@ -24,14 +24,24 @@ function codexSessions(state: State, workId: string) {
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
-/** Who draws, in words (always ending in "세션", so "이" fits): this one, or a Codex session of the work. */
-function drawerLabel(state: State, provider: Provider, via: string | null) {
-  if (via === "new") return "새 Codex 대화";
-  if (via) return `「${state.sessions[via]?.purpose ?? "?"}」 Codex 대화`;
-  return provider !== "codex" ? "이 작업의 Codex 그림 대화" : "이 Codex 대화";
+/** Who draws, in words (always ending in "대화", so "가" fits): this one, or a drawing conversation of the work. */
+function drawerLabel(state: State, provider: Provider, via: string | null, engine: DrawEngine | null = "codex") {
+  const label = engine ? PROVIDER_LABEL[engine] : "그림";
+  if (via === "new") return `새 ${label} 대화`;
+  if (via) return `「${state.sessions[via]?.purpose ?? "?"}」 ${label} 대화`;
+  return provider !== engine ? `이 작업의 ${label} 그림 대화` : `이 ${label} 대화`;
 }
 
-export type DrawState = { on: boolean; choice: DrawChoice; via: string | null };
+/** (0.6.3 G3) The engine that draws this request: the switch's, else what the setting says for this conversation (null: asked on the card). */
+function drawingEngine(view: DrawEngineView | null, provider: Provider, chosen: DrawEngine | null): DrawEngine | null {
+  if (chosen) return chosen;
+  if (!view) return provider === "gemini" ? "gemini" : "codex";
+  const resolved = resolveDrawEngine(view.setting, provider, view.able);
+  return "engine" in resolved ? resolved.engine : "unavailable" in resolved ? resolved.unavailable : null;
+}
+
+/** `engine`: (0.6.3 G3) this request's engine from the switch; null follows 설정 › 그림을 그릴 엔진. */
+export type DrawState = { on: boolean; choice: DrawChoice; via: string | null; engine: DrawEngine | null };
 
 /**
  * "그림" in the composer's left slot. On, the next request is drawn with GPT Image through Codex
@@ -63,8 +73,14 @@ export function DrawPill({
   }, []);
   const templates = useTemplates();
   const template = templates?.templates.find((entry) => entry.id === value.choice.templateId) ?? null;
+  const engines = useDrawEngines();
+  useEffect(() => { if (open) void refreshDrawEngines(); }, [open]);
   const codex = state.providers.codex;
-  const unavailable = codex ? codex.installed === false || codex.imageGeneration === false : false;
+  // Nobody can draw (설정 › 그림을 그릴 엔진 knows both engines; before it answers, as 0.6.2: Codex).
+  const unavailable = engines ? !engines.able.gemini && !engines.able.codex : codex ? codex.installed === false || codex.imageGeneration === false : false;
+  const engine = drawingEngine(engines, provider, value.engine);
+  const resolved = engines ? resolveDrawEngine(engines.setting, provider, engines.able) : null;
+  const followWord = !resolved ? "설정대로" : "engine" in resolved ? `설정대로 · ${PROVIDER_LABEL[resolved.engine]}` : "ask" in resolved ? "설정대로 · 처음에 물음" : "unavailable" in resolved ? `설정대로 · ${PROVIDER_LABEL[resolved.unavailable]}(지금 못 씀)` : "설정대로";
   const others = codexSessions(state, work.id).filter((entry) => entry.id !== session?.id && entry.workspaceId === (session?.workspaceId ?? work.defaultWorkspaceId));
   const rows = [{ id: null as string | null, name: "없음", prompt: "", mine: false }, ...(templates?.templates ?? []).map((entry) => ({ id: entry.id as string | null, name: entry.name, prompt: entry.prompt, mine: !entry.builtIn }))];
   const set = (patch: Partial<DrawState>) => onChange({ ...value, ...patch });
@@ -76,7 +92,7 @@ export function DrawPill({
         className={`plain-select feature-pill draw-pill${value.on ? " on" : ""}`}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        title={value.on ? `다음 요청을 그림으로 그립니다 · ${drawerLabel(state, provider, value.via)}` : "그림 그리기 · GPT Image (Codex 전용) · 말로 그려 달라고 해도 그립니다"}
+        title={value.on ? `다음 요청을 그림으로 그립니다 · ${drawerLabel(state, provider, value.via, engine)}` : "그림 그리기 · 말로 그려 달라고 해도 그립니다"}
       >
         <Icon name="image" size={14} />
         <span className="pill-label">그림</span>
@@ -87,14 +103,14 @@ export function DrawPill({
           <TemplateManager templates={templates} onBack={() => setManaging(false)} />
         ) : (
           <>
-            <div className="menu-label">그림 · GPT Image (Codex 전용)</div>
+            <div className="menu-label">그림{engine ? ` · ${DRAW_ENGINE_LABEL[engine]}` : ""}</div>
             <label className={`draw-switch${value.on ? " on" : ""}`}>
               <input type="checkbox" role="switch" checked={value.on} disabled={unavailable} onChange={(event) => set({ on: event.target.checked })} />
               <span className="draw-switch-track" aria-hidden />
               <span>다음 요청을 그림으로</span>
             </label>
             {unavailable ? (
-              <div className="draw-note warn">이 컴퓨터의 Codex에서는 그림 기능을 쓸 수 없습니다. 연결에서 Codex 로그인과 버전을 확인해 주세요.</div>
+              <div className="draw-note warn">지금 그림을 그릴 수 있는 엔진이 없습니다. 설정 › AI 엔진에서 Codex나 Gemini를 설치하고 로그인해 주세요(Gemini는 사용을 켜야 합니다).</div>
             ) : (
               <div className="draw-note draw-words">말로 「그려 줘」라고 해도 그립니다. 이 스위치는 템플릿·비율을 미리 고를 때 씁니다.</div>
             )}
@@ -131,12 +147,23 @@ export function DrawPill({
               <input type="checkbox" checked={value.choice.transparent} onChange={(event) => choose({ transparent: event.target.checked })} /> 투명 배경
             </label>
             <div className="menu-divider" />
-            {provider !== "codex" ? (
+            {/* (0.6.3 G3) This request's engine: as 설정 › 그림을 그릴 엔진 says, or one of the two for this picture only. */}
+            <div className="menu-label">그릴 엔진</div>
+            <div className="segmented small draw-engine" role="radiogroup" aria-label="그릴 엔진">
+              {([[null, followWord], ["gemini", "Gemini"], ["codex", "Codex"]] as const).map(([choice, word]) => (
+                <button key={choice ?? "setting"} type="button" role="radio" aria-checked={value.engine === choice} className={value.engine === choice ? "active" : ""}
+                  disabled={Boolean(choice && engines && !engines.able[choice])} title={choice && engines?.why[choice] ? engines.why[choice] : undefined}
+                  onClick={() => set({ engine: choice, via: choice === "gemini" ? null : value.via })}>
+                  {word}
+                </button>
+              ))}
+            </div>
+            {engine && engine !== provider ? (
               <div className="draw-note">
-                <EngineMark provider="codex" size={13} /> Claude는 그림을 그리지 못해 <strong>이 작업의 Codex 대화</strong>가 그립니다. 그림은 이 대화에 보입니다. Codex는 이 대화 내용을 모르니 그릴 것을 구체적으로 적어 주세요.
+                <EngineMark provider={engine} size={13} /> {provider === "claude" ? "Claude는 그림을 그리지 못해 " : ""}<strong>{drawerLabel(state, provider, value.via, engine)}</strong>가 그립니다. 그림은 이 대화에 보입니다. {PROVIDER_LABEL[engine]}는 이 대화 내용을 모르니 그릴 것을 구체적으로 적어 주세요.
               </div>
             ) : null}
-            <div className="menu-label">그릴 대화</div>
+            {engine === "codex" ? <><div className="menu-label">그릴 대화</div>
             <div className="draw-sessions" role="radiogroup" aria-label="그릴 대화">
               <button type="button" role="radio" aria-checked={!value.via} className={`menu-item${!value.via ? " active" : ""}`} onClick={() => set({ via: null })}>
                 <span className="menu-item-label">{provider !== "codex" ? "자동 · 그림 대화" : "이 대화"}</span>
@@ -153,7 +180,7 @@ export function DrawPill({
               <button type="button" role="radio" aria-checked={value.via === "new"} className={`menu-item${value.via === "new" ? " active" : ""}`} onClick={() => set({ via: "new" })}>
                 <span className="menu-item-label">새 Codex 대화</span>
               </button>
-            </div>
+            </div></> : null}
           </>
         )}
       </Popover>
@@ -238,14 +265,15 @@ function TemplateManager({ templates, onBack }: { templates: ImageTemplates | nu
 /** Above the input while drawing is on: what will be drawn how, and by whom. */
 export function DrawChip({ state, provider, value, onClear }: { state: State; provider: Provider; value: DrawState; onClear: () => void }) {
   const templates = useTemplates();
+  const engine = drawingEngine(useDrawEngines(), provider, value.engine);
   const template = templates?.templates.find((entry) => entry.id === value.choice.templateId);
   const detail = [template?.name, value.choice.aspect !== "auto" ? ASPECT_LABEL[value.choice.aspect] : null, value.choice.transparent ? "투명 배경" : null].filter(Boolean).join(" · ");
   return (
     <span className="draw-chip">
       <Icon name="image" size={12} /> 그림{detail ? ` · ${detail}` : ""}
-      {provider !== "codex" || value.via ? (
+      {engine && (engine !== provider || value.via) ? (
         <span className="draw-chip-via">
-          <EngineMark provider="codex" size={12} /> {withParticle(drawerLabel(state, provider, value.via), "이/가")} 그리고, 그림은 이 대화에 보입니다
+          <EngineMark provider={engine} size={12} /> {withParticle(drawerLabel(state, provider, value.via, engine), "이/가")} 그리고, 그림은 이 대화에 보입니다
         </span>
       ) : null}
       <button type="button" onClick={onClear} aria-label="그림 끄기" title="그림 끄기">
@@ -296,7 +324,9 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
   const waiting = info.status === "drawing" && info.queued === true;
   // (0.6.3) Gemini (agy's own image subagent) or Codex (GPT Image): the model itself is never named.
   const gemini = info.engine === "gemini";
-  const status = info.status === "drawing" ? (waiting ? "앞선 그림을 기다리는 중…" : drawer?.status === "awaitingApproval" ? `${PROVIDER_LABEL[drawer.provider]} 대화가 승인을 기다립니다` : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
+  // (0.6.3 G3) Waiting for the person to pick the engine (both can draw, or the set one cannot now).
+  const pick = info.status === "drawing" ? info.pick : undefined;
+  const status = pick ? "그릴 엔진을 골라 주세요" : info.status === "drawing" ? (waiting ? "앞선 그림을 기다리는 중…" : drawer?.status === "awaitingApproval" ? `${PROVIDER_LABEL[drawer.provider]} 대화가 승인을 기다립니다` : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
   const meta = [gemini ? "Gemini가 그림" : null, info.more?.length ? `그림 ${info.more.length + 1}장` : null, info.template, info.aspect !== "auto" ? ASPECT_LABEL[info.aspect] : null, info.transparent ? "투명" : null, info.width ? `${info.width}×${info.height}` : null].filter(Boolean).join(" · ");
   return (
     <figure className={`image-card status-${info.status}`} data-image-id={info.id}>
@@ -309,6 +339,19 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
         <button type="button" className="image-card-picture" onClick={() => picture.url && setViewing(true)} title="크게 보기" aria-label={`${firstLine(info.brief)} 크게 보기`} aria-haspopup="dialog" disabled={!picture.url || imageFailed}>
           {picture.url && !imageFailed ? <img src={picture.url} alt={info.brief} onError={() => setImageFailed(true)} decoding="async" /> : <span className="image-card-wait" role={picture.error || imageFailed ? "alert" : "status"}>{picture.error ?? (imageFailed ? "그림을 표시하지 못했습니다. 원본 파일을 확인해 주세요." : "그림을 불러오는 중…")}</span>}
         </button>
+      ) : pick ? (
+        <div className="image-card-pick" role="group" aria-label="그릴 엔진 고르기">
+          <p>{pick.why === "ask"
+            ? "이 그림을 어느 엔진으로 그릴까요? 고른 엔진은 이 대화 엔진의 그림 엔진으로 기억합니다(설정 › AI 엔진 › 그림에서 바꿀 수 있습니다)."
+            : `설정한 그림 엔진(${pick.wanted ? DRAW_ENGINE_LABEL[pick.wanted] : "?"})을 지금 쓸 수 없습니다${pick.detail ? `: ${pick.detail}` : "."}${pick.engines.length ? ` 이번 그림만 ${DRAW_ENGINE_LABEL[pick.engines[0]!]}로 그릴까요?` : ""}`}</p>
+          <div className="image-card-actions">
+            {pick.engines.map((engine) => (
+              <button key={engine} type="button" className="button small" onClick={() => void pickDrawEngine(info.id, engine).catch((error: Error) => say(error.message))}>
+                {DRAW_ENGINE_LABEL[engine]}로 그리기
+              </button>
+            ))}
+          </div>
+        </div>
       ) : info.status === "drawing" ? (
         <div className="image-card-wait drawing" style={{ aspectRatio: shape }} role="status" aria-label={waiting ? "앞선 그림을 기다리는 중" : "그림을 그리는 중"}>
           <span className="spinner" /> {waiting ? "차례를 기다림" : gemini ? "Gemini" : "GPT Image"}
@@ -360,7 +403,7 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
             </button>
           </>
         ) : null}
-        {info.status === "drawing" && drawer && !waiting ? (
+        {info.status === "drawing" && drawer && !waiting && !pick ? (
           <button type="button" className="button small" onClick={() => void stopSession(drawer.id).catch((error: Error) => say(error.message))}>
             멈춤
           </button>

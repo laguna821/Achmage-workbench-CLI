@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { DRAW_MARK, type ApprovalDecision, type ImageItem, type Provider, type ProviderStatus, type Session, type Work } from "@workbench/contracts";
+import { DRAW_ENGINE_DEFAULT, DRAW_MARK, type ApprovalDecision, type DrawEngineSetting, type ImageItem, type Provider, type ProviderStatus, type Session, type Work } from "@workbench/contracts";
+import { drawEngines, type DrawEngines } from "./draw-engines.ts";
 import type { BrowserEngineHooks } from "./browse.ts";
 import { EventBus } from "./bus.ts";
-import { CODEX_DRAW_LINE, DRAW_INSTRUCTIONS, DrawTool, drawEligible, isPlainDrawCommand, parseDrawArgs } from "./draw-tool.ts";
+import { CODEX_DRAW_LINE, CODEX_DRAW_VIA_TOOL, DRAW_INSTRUCTIONS, DrawTool, NO_DRAW_ENGINE, drawEligible, drawInstructionsFor, isPlainDrawCommand, parseDrawArgs } from "./draw-tool.ts";
 import { findSessionName } from "./find-tool.ts";
 import { SessionManager } from "./sessions.ts";
 import { Store } from "./store.ts";
@@ -70,7 +71,7 @@ const base: BrowserEngineHooks = {
 const tools: DrawTool[] = [];
 afterEach(() => { for (const tool of tools.splice(0)) tool.close(); });
 
-function setup(waitMs = 20_000, drawer?: (session: Session) => "gemini" | "codex" | null) {
+function setup(waitMs = 20_000, drawer?: (session: Session) => "gemini" | "codex" | null, engines?: () => DrawEngines) {
   const dir = tempDir("wb-drawtool-");
   const bus = new EventBus();
   const store = new Store(join(dir, "state.sqlite"));
@@ -83,7 +84,7 @@ function setup(waitMs = 20_000, drawer?: (session: Session) => "gemini" | "codex
   mkdirSync(cwd);
   const work = manager.createWork({ title: "강의", cwd });
   const hidden = new Map<string, string | null>();
-  const tool = new DrawTool({ dataDir: dir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => codex.status(), hide: (id, _name, value) => hidden.set(id, value), pollMs: 20, waitMs, ...(drawer ? { drawer } : {}) });
+  const tool = new DrawTool({ dataDir: dir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => codex.status(), hide: (id, _name, value) => hidden.set(id, value), pollMs: 20, waitMs, ...(drawer ? { drawer } : {}), ...(engines ? { engines } : {}) });
   tools.push(tool);
   return { dir, manager, claude, codex, gemini, work, cwd, tool, hooks: tool.hooks(base), hidden };
 }
@@ -233,6 +234,35 @@ describe("workbench-draw", () => {
     expect(kit.hooks.extraInstructions!(geminiChat)).toBe("base tools");
     expect(drawEligible(chat)).toBe(true);
     expect(kit.hooks.extraInstructions!(chat)).toContain("workbench-draw");
+  }, 30_000);
+
+  it("follows 그림을 그릴 엔진: who gets the tool and which line (0.6.3 G3)", async () => {
+    let setting: DrawEngineSetting = { ...DRAW_ENGINE_DEFAULT, common: "gemini" };
+    let geminiOn = true;
+    const kit = setup(20_000, undefined, () => drawEngines(setting, kit.codex.status(), { ...kit.gemini.status(), gemini: { googleOptIn: geminiOn } as ProviderStatus["gemini"] }));
+    const coding = kit.manager.createSession(kit.work.id, { provider: "codex", purpose: "코딩" });
+    const geminiChat = kit.manager.createSession(kit.work.id, { provider: "gemini" });
+    const chat = kit.manager.createSession(kit.work.id, { provider: "claude" });
+    // Gemini draws for everyone: Codex uses the tool instead of image_gen; Gemini draws itself.
+    expect(kit.tool.eligible(coding)).toBe(true);
+    expect(kit.hooks.extraInstructions!(coding)).toBe(`base tools\n\n${CODEX_DRAW_VIA_TOOL}`);
+    expect(kit.tool.mcpServers(geminiChat)).toEqual([]);
+    expect(kit.hooks.extraInstructions!(chat)).toBe(`base tools\n\n${drawInstructionsFor("gemini")}`);
+    // Codex draws for everyone: Gemini gets the server, Codex its old line.
+    setting = { ...DRAW_ENGINE_DEFAULT, common: "codex" };
+    expect(kit.tool.mcpServers(geminiChat).map((server) => server.name)).toEqual(["workbench-draw"]);
+    expect(kit.tool.eligible(coding)).toBe(false);
+    expect(kit.hooks.extraInstructions!(coding)).toBe(`base tools\n\n${CODEX_DRAW_LINE}`);
+    // Auto with both able: Claude's line names neither (the person is asked once).
+    setting = { ...DRAW_ENGINE_DEFAULT };
+    expect(kit.hooks.extraInstructions!(chat)).toContain("설정에서 정한 엔진(Gemini 또는 Codex)이 그려");
+    // Nobody can draw: no line, and the command says why.
+    geminiOn = false;
+    kit.codex.current = { ...kit.codex.current, installed: false };
+    expect(kit.hooks.extraInstructions!(chat)).toBe("base tools");
+    const refused = await cli(kit.tool.bin, ["고양이"], kit.hooks.sessionEnv(chat));
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(NO_DRAW_ENGINE);
   }, 30_000);
 
   it("Codex conversations get one line about where their pictures go and no tool; sealed and archived ones get nothing", async () => {

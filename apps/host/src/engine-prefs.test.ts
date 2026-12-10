@@ -150,3 +150,14 @@ it("anything malformed in the file is read as off, and names are kept only when 
   // Gemini has no hooks to load.
   expect(choice.engines.gemini).toEqual({ on: true, hooks: false, off: [], only: null });
 });
+
+it("keeps 그림을 그릴 엔진 (0.6.3 G3): auto by default, bad values ignored, kept across starts", () => {
+  const dir = folder("wb-engine-prefs-draw-");
+  const prefs = new EnginePrefs(dir);
+  expect(prefs.drawEngine()).toEqual({ common: "auto", claude: "common", codex: "common", gemini: "common" });
+  expect(prefs.setDrawEngine({ common: "gemini", codex: "codex", claude: "nano", gemini: 3 })).toEqual({ common: "gemini", claude: "common", codex: "codex", gemini: "common" });
+  expect(new EnginePrefs(dir).drawEngine()).toEqual({ common: "gemini", claude: "common", codex: "codex", gemini: "common" });
+  expect(prefs.setDrawEngine({ common: "everyone" }).common).toBe("auto");
+  // The earlier switches are untouched.
+  expect(stored(dir).personalTools).toEqual({ claude: false, codex: false });
+});

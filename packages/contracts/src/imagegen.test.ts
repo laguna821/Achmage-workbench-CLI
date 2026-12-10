@@ -1,3 +1,4 @@
+import { DRAW_ENGINE_DEFAULT, geminiDrawingInstruction, resolveDrawEngine, type DrawEngineSetting } from "./imagegen.ts";
 import { describe, expect, it } from "vitest";
 import {
   BUILT_IN_IMAGE_TEMPLATES,
@@ -87,5 +88,42 @@ describe("picture files and links", () => {
     expect(placeBlock("앞뒤", 1, "IMG").text).toBe("앞\n\nIMG\n\n뒤");
     expect(placeBlock("", 0, "IMG")).toMatchObject({ text: "IMG\n", cursor: 3 });
     expect(placeBlock("끝\n", 99, "IMG").text).toBe("끝\n\nIMG\n");
+  });
+});
+
+describe("the engine that draws (0.6.3 G3)", () => {
+  const both = { gemini: true, codex: true };
+  const setting = (patch: Partial<DrawEngineSetting> = {}): DrawEngineSetting => ({ ...DRAW_ENGINE_DEFAULT, ...patch });
+
+  it("auto: a conversation's own engine draws when it can; Claude asks only when both can", () => {
+    expect(resolveDrawEngine(setting(), "gemini", both)).toEqual({ engine: "gemini" });
+    expect(resolveDrawEngine(setting(), "codex", both)).toEqual({ engine: "codex" });
+    expect(resolveDrawEngine(setting(), "claude", both)).toEqual({ ask: ["gemini", "codex"] });
+    expect(resolveDrawEngine(setting(), "claude", { gemini: false, codex: true })).toEqual({ engine: "codex" });
+    expect(resolveDrawEngine(setting(), "claude", { gemini: true, codex: false })).toEqual({ engine: "gemini" });
+    expect(resolveDrawEngine(setting(), "codex", { gemini: true, codex: false })).toEqual({ engine: "gemini" });
+    expect(resolveDrawEngine(setting(), "gemini", { gemini: false, codex: true })).toEqual({ engine: "codex" });
+    expect(resolveDrawEngine(setting(), "claude", { gemini: false, codex: false })).toEqual({ none: true });
+  });
+
+  it("a named engine draws everywhere; an engine's own value wins over the common one", () => {
+    expect(resolveDrawEngine(setting({ common: "gemini" }), "codex", both)).toEqual({ engine: "gemini" });
+    expect(resolveDrawEngine(setting({ common: "gemini" }), "claude", both)).toEqual({ engine: "gemini" });
+    expect(resolveDrawEngine(setting({ common: "gemini", codex: "codex" }), "codex", both)).toEqual({ engine: "codex" });
+    expect(resolveDrawEngine(setting({ claude: "codex" }), "claude", both)).toEqual({ engine: "codex" });
+  });
+
+  it("a named engine that cannot draw is never swapped silently", () => {
+    expect(resolveDrawEngine(setting({ common: "gemini" }), "codex", { gemini: false, codex: true })).toEqual({ unavailable: "gemini", other: "codex" });
+    expect(resolveDrawEngine(setting({ claude: "codex" }), "claude", { gemini: false, codex: false })).toEqual({ unavailable: "codex", other: null });
+  });
+
+  it("tells Gemini one picture, not to touch the file, and the prompt", () => {
+    const text = geminiDrawingInstruction({ prompt: "A blue paper airplane", transparent: true });
+    expect(text.startsWith(DRAW_MARK)).toBe(true);
+    expect(text).toContain("그림을 만든 뒤 파일을 검사하거나 옮기거나 복사하지 마세요. 저장은 Workbench가 합니다.");
+    expect(text).toContain("투명 배경");
+    expect(text.endsWith("A blue paper airplane")).toBe(true);
+    expect(geminiDrawingInstruction({ prompt: "x", transparent: false })).not.toContain("투명 배경으로");
   });
 });

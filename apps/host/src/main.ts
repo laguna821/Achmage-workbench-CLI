@@ -263,7 +263,7 @@ const bots = gatewayBots({ dataDir, store, bus, manager, projects, scrub: peerSc
   } });
 // "그림을 말로" (0.6.2 B3, draw-tool.ts): workbench-draw for Claude and Gemini conversations (the work's Codex drawing session
 // draws; the card shows where it was asked) and one line for Codex conversations, while Codex can draw.
-const drawTool = new DrawTool({ dataDir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => manager.engineStatus("codex"),
+const drawTool = new DrawTool({ dataDir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => manager.engineStatus("codex"), engines: () => manager.drawEngines(),
   hide: (id, name, value) => (value ? credentials.scrubber.set(id, name, [value]) : credentials.scrubber.remove(id)) });
 const engineHooks = drawTool.hooks(bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks()))))))));
 pkm.findInstructions = findToolInstructions;

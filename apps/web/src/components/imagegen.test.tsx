@@ -98,6 +98,18 @@ describe("picture cards", () => {
     expect(await screen.findByRole("button", { name: "b.png 크게 보기" })).toBeTruthy();
   });
 
+  it("a card that asks: the person picks the engine (0.6.3 G3)", async () => {
+    renderCard(item({ status: "drawing", drawSessionId: "claude-1", path: null, relPath: null, width: null, height: null, pick: { why: "ask", engines: ["gemini", "codex"] } }));
+    expect(screen.getByText("그릴 엔진을 골라 주세요")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "멈춤" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Gemini로 그리기" }));
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([url, init]) => String(url).endsWith("/api/images/d1/engine") && (init as RequestInit).method === "POST" && String((init as RequestInit).body).includes("gemini"))).toBe(true);
+    cleanup();
+    renderCard(item({ status: "drawing", drawSessionId: "claude-1", path: null, relPath: null, pick: { why: "unavailable", wanted: "gemini", engines: ["codex"], detail: "agy에 로그인하지 않아 Gemini로 그릴 수 없습니다." } }));
+    expect(screen.getByText(/설정한 그림 엔진\(Gemini\)을 지금 쓸 수 없습니다: agy에 로그인하지 않아/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Codex(GPT Image)로 그리기" })).toBeTruthy();
+  });
+
   it("a failure says why and offers to draw again", () => {
     renderCard(item({ status: "failed", path: null, error: "이미지 생성 한도를 다 써서 그리지 못했습니다." }), "codex-1");
     expect(screen.getByText("그리지 못했습니다")).toBeTruthy();
@@ -128,7 +140,7 @@ describe("picture cards", () => {
 describe("the chip above the input", () => {
   it("in a Claude conversation says that a Codex session draws and the picture shows here", async () => {
     const state: State = { ...initialState, sessions: {} };
-    render(<DrawChip state={state} provider="claude" value={{ on: true, choice: { templateId: "diagram", aspect: "portrait", transparent: true }, via: null }} onClear={() => undefined} />);
+    render(<DrawChip state={state} provider="claude" value={{ on: true, choice: { templateId: "diagram", aspect: "portrait", transparent: true }, via: null, engine: null }} onClear={() => undefined} />);
     expect(await screen.findByText(/그림 · 개념도 · 세로 · 투명 배경/)).toBeTruthy();
     expect(screen.getByText(/이 작업의 Codex 그림 대화가 그리고, 그림은 이 대화에 보입니다/)).toBeTruthy();
   });

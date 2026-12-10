@@ -7,6 +7,7 @@ import { BrowserEngine, BrowserInstall, BrowserLogin, type BrowserActions } from
 import { capital, EngineCard, usageWords, type EngineActions } from "./EngineSetup.tsx";
 import { ModelPicker, modelInheritance, type ModelChoice } from "./ModelPicker.tsx";
 import { GeminiCard, type GeminiActions } from "./GeminiSetup.tsx";
+import { DrawEngineRows } from "./DrawEngineSetting.tsx";
 import { PathDetail, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsSheet.tsx";
 import { Segmented } from "./ui/Hig.tsx";
 import { MESSENGER_NEEDS } from "./phone-words.ts";
@@ -154,6 +155,7 @@ export function EnginesSection({ providers, connected, engineActions, onRefresh,
       })}
       {gemini ? <div className="settings-engine"><GeminiCard status={providers.gemini} actions={gemini} />{api && !api.isRemote ? <DefaultModelRow api={api} provider="gemini" status={providers.gemini} /> : null}</div> : null}
     </SettingsGroup>
+    {api && !api.isRemote ? <SettingsGroup title="그림"><DrawEngineRows api={api} /></SettingsGroup> : null}
     {resources ? <SettingsGroup title="동시 작업">{resources}</SettingsGroup> : null}
     <SettingsGroup title="엔진이 함께 쓰는 것">
       {browser ? <BrowserRow status={browser} actions={browserActions} /> : null}
