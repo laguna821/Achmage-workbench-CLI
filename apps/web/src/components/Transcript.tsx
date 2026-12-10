@@ -31,6 +31,7 @@ import { useStreamingText } from "../streaming-text.ts";
 import { TURN_STEP, drawFrom, earlierFrom, reachFrom, slideFrom } from "../conversation/turn-window.ts";
 import { WAKE_EVENTS, inUse, lightView, looksAsMarkup, registerWake, staticMarkup, staticTurnStats, turnKey, wakeTarget } from "../conversation/static-turns.ts";
 import { peerLine } from "../conversation/peer-line.ts";
+import { failureLook, reallyFailed } from "../conversation/tool-outcome.ts";
 
 const DRAWN = diagramComponents();
 const STREAMING = diagramComponents(true);
@@ -197,13 +198,16 @@ function ToolRow({ item, focused }: { item: Item<"tool">; focused: boolean }) {
   // 0.5.6: a workbench-peers step is one readable line ("「…」 대화를 읽었습니다 · 최근 N개"); its command and answer stay in the body.
   const peer = peerLine(item);
   const title = peer ?? item.title;
+  // 0.6.2 A4: a search that found nothing and a Workbench tool saying its step waits are quiet, not "실패"; a real failure says its exit code.
+  const failure = failureLook(item);
+  const word = item.status === "running" ? "실행 중" : item.status === "completed" ? "완료" : item.status === "declined" ? "거절됨" : item.status === "unknown" ? "기록에 결과 없음" : failure?.word ?? "실패";
   return (
-    <li className={`tool-row status-${item.status}`} data-item-id={item.id}>
-      <button type="button" className="tool-row-head" onClick={() => hasBody && setOpen(!open)} aria-expanded={hasBody ? open : undefined} aria-label={`${title} · ${item.status === "running" ? "실행 중" : item.status === "completed" ? "완료" : item.status === "declined" ? "거절됨" : item.status === "unknown" ? "기록에 결과 없음" : "실패"}`}>
+    <li className={`tool-row status-${failure && failure.kind !== "failed" ? failure.kind : item.status}`} data-item-id={item.id}>
+      <button type="button" className="tool-row-head" onClick={() => hasBody && setOpen(!open)} aria-expanded={hasBody ? open : undefined} aria-label={`${title} · ${word}`}>
         <Icon name={TOOL_ICON[item.tool] ?? "tool"} size={14} className="tool-icon" />
         <span className={item.tool === "command" && !peer ? "tool-title mono" : "tool-title"}>{title}</span>
         <span className="tool-status">
-          {item.status === "running" ? <span className="spinner" aria-label="실행 중" /> : item.status === "completed" ? <Icon name="check" size={14} /> : item.status === "declined" ? "거절됨" : item.status === "unknown" ? "기록에 결과 없음" : "실패"}
+          {item.status === "running" ? <span className="spinner" aria-label="실행 중" /> : item.status === "completed" ? <Icon name="check" size={14} /> : word}
         </span>
       </button>
       {open && hasBody ? (
@@ -218,7 +222,7 @@ function WorkBlock({ block, focusItemId }: { block: Extract<Block, { type: "work
   const [open, setOpen] = useState(focused);
   useLayoutEffect(() => { if (focused) setOpen(true); }, [focused]);
   const summary = workSummary(block.items);
-  const problems = block.items.filter((item): item is Item<"tool"> => item.kind === "tool" && (item.status === "failed" || item.status === "declined"));
+  const problems = block.items.filter((item): item is Item<"tool"> => item.kind === "tool" && (reallyFailed(item) || item.status === "declined"));
   // Pictures the steps made or looked at stay in view while the steps are folded (Codex app).
   const images = block.items
     .flatMap((item) => (item.kind === "tool" ? (item.images ?? []) : []))

@@ -7,7 +7,7 @@ import type { TranscriptItem } from "@workbench/contracts";
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 
 /** The command line itself, out of a shell wrapper (`/bin/bash -lc '…'`, as Codex reports it). */
-function bare(line: string): string {
+export function bare(line: string): string {
   const text = line.trim();
   const wrapped = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(text);
   return (wrapped ? wrapped[2]! : text).trim();

@@ -810,6 +810,12 @@
   color: var(--muted);
 }
 
+/* A search that found nothing, a Workbench tool saying its step waits: quiet, not failures (0.6.2 A4). */
+.status-empty .tool-status,
+.status-waiting .tool-status {
+  color: var(--muted);
+}
+
 .tool-output {
   margin: var(--space-3xs) 6px var(--space-2) 30px;
   padding: 10px var(--space-3);
