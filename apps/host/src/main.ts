@@ -72,6 +72,7 @@ import { gatewayChannels } from "./channels/gateway.ts";
 import { RemoteTool } from "./channels/remote-tool.ts";
 import { PeerDesk, PeerTool, peerScrub } from "./peer-read.ts";
 import { DrawTool } from "./draw-tool.ts";
+import { resultFileHooks } from "./doc-shelf.ts";
 import { gatewayBots } from "./bots/gateway.ts";
 import { GrantBroker } from "./bots/grant-broker.ts";
 import { handleGrants, type GrantRig } from "./bots/grant-http.ts";
@@ -261,11 +262,13 @@ const bots = gatewayBots({ dataDir, store, bus, manager, projects, scrub: peerSc
     offerLesson: (expertId, text, evidence, by) => { experts.offer(expertId, text, evidence, by); return { name: experts.get(expertId).name }; },
     present: (sessionId) => manager.notifications.visible(sessionId),
   } });
+// 0.6.3 D: team steps' outputs (results go to 문서, hand-over files to AI 작업 산출물).
+manager.teamOutputs = (workId) => bots.runs.runs(workId).flatMap((run) => run.steps.flatMap((step) => step.outputs));
 // "그림을 말로" (0.6.2 B3, draw-tool.ts): workbench-draw for Claude and Gemini conversations (the work's Codex drawing session
 // draws; the card shows where it was asked) and one line for Codex conversations, while Codex can draw.
 const drawTool = new DrawTool({ dataDir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => manager.engineStatus("codex"), engines: () => manager.drawEngines(),
   hide: (id, name, value) => (value ? credentials.scrubber.set(id, name, [value]) : credentials.scrubber.remove(id)) });
-const engineHooks = drawTool.hooks(bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks()))))))));
+const engineHooks = resultFileHooks(drawTool.hooks(bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks())))))))));
 pkm.findInstructions = findToolInstructions;
 
 // 허락 범위 (0.5.7 B2, bots/grant-broker.ts): grants, the conversations under them, the one rule function the three

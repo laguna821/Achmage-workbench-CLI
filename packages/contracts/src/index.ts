@@ -13,6 +13,7 @@ import type { Schedule } from "./schedules.ts";
 import type { SessionWorktree } from "./worktrees.ts";
 import type { Workspace } from "./workspaces.ts";
 export * from "./workspaces.ts";
+export * from "./shelf.ts";
 export * from "./layouts.ts";
 export * from "./terminals.ts";
 export * from "./preparation.ts";
@@ -314,6 +315,8 @@ export type Artifact = {
   readBy: Record<string, number>;
   /** The project's own note (project.ts): tracked like any document, left out of document lists. */
   role?: "project-note";
+  /** (0.6.3 D) Shown in 문서 or in AI 작업 산출물 (absent: 문서, as every document before 0.6.3). The file never moves. */
+  shelf?: import("./shelf.ts").DocShelf;
   /**
    * 이름 바꾸기 recorded before the file moves and cleared once the record follows it: a gateway that
    * stopped in between finishes or undoes it at start, so the record and the file always agree.

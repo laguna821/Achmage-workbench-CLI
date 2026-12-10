@@ -110,6 +110,8 @@ describe("new documents from a request", () => {
     const created = manager.documents.list().find((artifact) => artifact.name === "강의 요약.md")!;
     expect(created).toMatchObject({ format: "markdown", revision: 1 });
     expect(manager.documents.revisions(created.id)[0]).toMatchObject({ author: "engine", derivedFrom: [{ artifactId: source.id, revision: 1 }], note: "새 문서 · 강의.md에서" });
+    // (0.6.3 D) Asked for with 「새 문서」: the person's document, in 문서.
+    expect(manager.documents.get(created.id).shelf).toMatchObject({ place: "docs", by: "rule", reason: "asked-new" });
     const items = manager.items(session.id).items;
     expect(items.find((item) => item.kind === "user")).toMatchObject({ create: { format: "markdown", name: "강의 요약.md" } });
     expect(items.filter((item) => item.kind === "artifact" && item.artifactId === created.id)).toHaveLength(1);

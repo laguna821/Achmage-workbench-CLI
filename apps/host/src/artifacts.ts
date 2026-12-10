@@ -19,7 +19,7 @@ import {
   type Provenance,
   type RefSummary,
   type RenameJournal,
-  type TurnBreak,
+  type TurnBreak, type DocShelf
 } from "@workbench/contracts";
 import type { EventBus } from "./bus.ts";
 import { HttpError } from "./errors.ts";
@@ -881,6 +881,16 @@ export class Documents {
   }
 
   /** Mark a document as the project's own note (left out of document lists, project.ts). */
+  /** (0.6.3 D) Where a document shows: 문서 or AI 작업 산출물 (null: the default, 문서). The file never moves. */
+  setShelf(artifactId: string, shelf: DocShelf | null): Artifact {
+    const artifact = this.get(artifactId);
+    const updated: Artifact = { ...artifact };
+    if (shelf) updated.shelf = shelf;
+    else delete updated.shelf;
+    this.save(updated);
+    return updated;
+  }
+
   setRole(artifactId: string, role: Artifact["role"] | null) {
     const artifact = this.get(artifactId);
     if ((artifact.role ?? null) === role) return artifact;
@@ -913,6 +923,10 @@ export class Documents {
     const entry: ArtifactRevision = { artifactId: artifact.id, revision: next, sha256: sha256(data), size: data.length, at: Date.now(), ...revision };
     this.store.saveRevision(entry);
     const updated: Artifact = { ...artifact, revision: next, sha256: entry.sha256, size: entry.size, diskState: "same", updatedAt: entry.at };
+    // (0.6.3 D) A person's revision of an AI work file the rules or 문서 정리 placed: it is the person's document now.
+    if (revision.author === "user" && updated.shelf?.place === "work" && updated.shelf.by !== "person") {
+      updated.shelf = { place: "docs", by: "rule", reason: "person-edited", at: entry.at, sessionId: updated.shelf.sessionId ?? null };
+    }
     this.save(updated);
     // Hangul and Office files are read in the background; their previous entry stays meanwhile (a new
     // one is found by its name until then, and only by it when no tool can read it).

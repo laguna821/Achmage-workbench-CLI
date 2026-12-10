@@ -138,6 +138,14 @@
 - [ ] Implement; one confirmation with the count for bulk actions; skipped counts said after.
 - [ ] Commit `Show documents and AI work files apart, with bulk clearing and 문서 정리`.
 
+### Task 7b: 「새 프로젝트 만들기」 first in the project list's menus (owner, added 2026-12-11)
+
+**Files:** the project list's right-click menus (folder rows and the blank area: `apps/web/src/components/Sidebar.tsx` / `App.tsx` menu builders, `components/nav/RowMenu.tsx` + `components/ui/Menu.tsx` for a key-colour item), styles.
+
+- [ ] Failing test: right-click on a folder row and on the blank area → the first item is 「새 프로젝트 만들기」 and it carries the accent (key colour, dark shade) look; choosing it on a folder makes the project in that folder.
+- [ ] Implement: a menu entry flag (`accent`) drawn with the skin's key colour (dark shade) and readable contrast in light and dark; first in both menus.
+- [ ] Commit `Put 새 프로젝트 만들기 first in the project list's menus`.
+
 ### Task 8: version, notes, checks
 
 - [ ] Version 0.6.3 everywhere the release checks read it; `docs/releases/v0.6.3.md`; full typecheck; host + web suites; the release checks (`scripts/release/*`, setup smoke, installed checks) compared with the changed modules.
