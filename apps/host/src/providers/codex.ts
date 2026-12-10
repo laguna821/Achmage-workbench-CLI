@@ -46,6 +46,7 @@ import type { BrowserEngineHooks } from "../browse.ts";
 import { CodexChildren } from "./codex-children.ts";
 import { spawnEngine } from "../resources/engine-scope.ts";
 import { codexThreadOverrides, engineChoice, toolPlan } from "../personal-tools.ts";
+import { needsSignIn, signInCard } from "../sign-in-card.ts";
 
 const CLIENT_VERSION = "0.1.0";
 
@@ -444,6 +445,19 @@ export class CodexAdapter implements ProviderAdapter {
     this.mcpLogins.delete(name);
     this.mcpLoginDone?.(name, params.success === true, params.error ? String(params.error).split("\n")[0]!.slice(0, 300) : null);
     if (this.rpc?.running && this.engineIdle()) this.scheduleIdleStop(60_000);
+  }
+
+  /** Servers Codex said need their sign-in again (`mcpServer/startupStatus/updated`, reauthenticationRequired). */
+  private readonly reauth = new Set<string>();
+
+  /**
+   * 0.6.2 E1: a sign-in card when an MCP call failed because its server needs a sign-in (a 401-shaped error, or a
+   * server Codex already said needs one). Only the card: the person presses 다시 로그인 and says 계속.
+   */
+  private watchSignIn(sessionId: string, threadId: string, item: unknown) {
+    const call = item as { status?: string; server?: string; error?: { message?: string } | null };
+    if (call.status !== "failed" || typeof call.server !== "string" || !call.server) return;
+    if (needsSignIn(call.error?.message) || this.reauth.has(call.server)) this.sink.upsertItem(sessionId, signInCard("codex", call.server, this.activeTurns.get(threadId) ?? threadId));
   }
 
   /** Codex's account connectors (`app/list`, experimental; only asked when `features.apps` is on). */
@@ -1236,6 +1250,14 @@ export class CodexAdapter implements ProviderAdapter {
       case "mcpServer/oauthLogin/completed":
         this.mcpLoginCompleted(params as { name?: string; success?: boolean; error?: string });
         return;
+      case "mcpServer/startupStatus/updated": {
+        // 0.6.2 E1: a server Codex could not start because its sign-in ran out; a failed call to it gets the card.
+        const update = params as { name?: string; status?: string; failureReason?: string | null };
+        if (typeof update.name !== "string") return;
+        if (update.failureReason === "reauthenticationRequired") this.reauth.add(update.name);
+        else if (update.status === "ready") this.reauth.delete(update.name);
+        return;
+      }
       case "account/updated":
         void this.refreshStatus();
         return;
@@ -1302,6 +1324,7 @@ export class CodexAdapter implements ProviderAdapter {
         // Pictures the step looked at or returned are shown under it in the conversation.
         if (item.type === "imageView") this.sink.toolImages(sessionId, item.id, [{ path: String(item.path) }]);
         if (item.type === "mcpToolCall" && item.result) this.sink.toolImages(sessionId, item.id, mcpImages(item.result.content));
+        if (item.type === "mcpToolCall") this.watchSignIn(sessionId, threadId, item);
         break;
       }
       case "item/agentMessage/delta": {

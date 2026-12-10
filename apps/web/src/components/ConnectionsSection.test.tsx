@@ -8,6 +8,8 @@ import { ConnectionsSection } from "./ConnectionsSection.tsx";
 import { KeyButton } from "./KeyButton.tsx";
 import { NewConnection } from "./NewConnection.tsx";
 import { PersonalToolsQuestion, foundLine } from "./PersonalToolsQuestion.tsx";
+import { SignInCard } from "./SignInCard.tsx";
+import { ConnectionsContext } from "../connections.ts";
 
 // 0.6.2 C·D·F on screen: the question, 설정 › 연결's rows (one word per engine, a switch each, one key per row), the key
 // button's popup, and 새로 연결 (each engine's route or its plain reason; an address added by each engine's own command).
@@ -173,4 +175,23 @@ it("MCP 주소로 추가 (F2): checks the name and the address, shows the exact 
   expect(api.addServer).toHaveBeenCalledWith("notion", "https://mcp.notion.com/mcp", ["claude", "codex"]);
   await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "로그인" })); });
   expect(connections.connect).toHaveBeenCalledWith("claude", "notion");
+});
+
+it("E1: the sign-in card offers 다시 로그인 (the same connect key, on the click); once the server reads 연결됨 it says to send 계속", async () => {
+  const item = { kind: "notice" as const, id: "signin:claude:claude.ai Notion:k1", level: "info" as const, text: "Notion 로그인이 필요합니다", at: 1, signIn: { provider: "claude" as const, server: "claude.ai Notion", connector: true } };
+  const { connections } = fakeConnections(viewOf());
+  const view = render(<ConnectionsContext.Provider value={connections}><SignInCard item={item} /></ConnectionsContext.Provider>);
+  expect(screen.getByText("Notion 로그인이 필요합니다")).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 로그인" })); });
+  expect(connections.connect).toHaveBeenCalledWith("claude", "claude.ai Notion");
+  const signedIn = fakeConnections(viewOf({ rows: [row("claude.ai Notion", { kind: "connector", claude: cell("connected") })] }));
+  view.rerender(<ConnectionsContext.Provider value={signedIn.connections}><SignInCard item={item} /></ConnectionsContext.Provider>);
+  expect(screen.getByText("Notion에 로그인했습니다")).toBeTruthy();
+  expect(screen.getByText("‘계속’이라고 보내면 이어 갑니다.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "다시 로그인" })).toBeNull();
+  cleanup();
+  // On a phone joined to the PC (no connections here): the card says where to sign in, without a key.
+  render(<SignInCard item={item} />);
+  expect(screen.getByText("이 PC의 앱에서 설정 › 연결을 열어 로그인하세요.")).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
 });

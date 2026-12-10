@@ -8,6 +8,7 @@ import { REMARK_BASE } from "../markdown/plugins.ts";
 import { expertSenderLine } from "../experts/expert-words.ts";
 import { PROVIDER_LABEL, actorLine, isOfficeFormat, turnEndText, type MessageMedia, type Provider, type TranscriptItem } from "@workbench/contracts";
 import { DocContext, FileCard, HandoffCard, ProposalCard, RefChips, useDocs, type DocActions } from "./DocCards.tsx";
+import { SignInCard } from "./SignInCard.tsx";
 import { CREATE_LABEL } from "@workbench/contracts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { EngineMark } from "./EngineMark.tsx";
@@ -512,6 +513,8 @@ function blockContent(block: Block, ctx: TurnContext) {
     case "notice":
       // 0.6.2 E2: the engine waits for an app window: the card to pick one.
       if (block.item.desktopPick) return <DesktopPickCard key={block.item.id} item={block.item} sessionId={sessionId} />;
+      // 0.6.2 E1: a server that needs a sign-in — the card with 다시 로그인 (SignInCard).
+      if (block.item.signIn) return <SignInCard key={block.item.id} item={block.item as Parameters<typeof SignInCard>[0]["item"]} />;
       return (
         <div key={block.item.id} className={`notice notice-${block.item.level}`} role={block.item.level === "error" ? "alert" : "status"}>
           {block.item.text}
@@ -661,7 +664,8 @@ function turnIsLive(turn: Turn, last: boolean, running: boolean) {
       case "assistant": return block.item.streaming;
       case "work": return block.items.some((step) => step.kind === "tool" && step.status === "running");
       case "approval": return block.item.decision === null || Boolean(block.item.plan) || Boolean(block.item.officeInteraction);
-      case "notice": return block.item.desktopPick === "open";
+      // 0.6.2 E2 / E1: an open app-window card, and the sign-in card (it keeps its key and follows the server's live state).
+      case "notice": return block.item.desktopPick === "open" || Boolean(block.item.signIn);
       case "plan": case "proposal": case "handoff": case "image": case "link": return true;
       default: return false;
     }

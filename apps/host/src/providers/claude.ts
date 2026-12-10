@@ -37,6 +37,7 @@ import { MODEL_CACHE_TTL, modelCacheKey, readModelCache } from "./model-cache.ts
 import { ClaudeChildren } from "./claude-children.ts";
 import { engineScope, spawnEngine } from "../resources/engine-scope.ts";
 import { claudeToolOptions, engineChoice, planKey, toolPlan, type ToolPlan } from "../personal-tools.ts";
+import { claudeServerOf, isClaudeAuthTool, needsSignIn, signInCard } from "../sign-in-card.ts";
 
 const run = promisify(execFile);
 
@@ -126,6 +127,8 @@ type Runtime = {
   personal: boolean;
   /** 0.6.2 C: the whole plan it was started with (servers switched off, hooks): another plan replaces it when idle. */
   tools: string;
+  /** 0.6.2 E1: MCP tool calls waiting for their result (tool use id → server), to tell a failed sign-in. */
+  mcpCalls?: Map<string, string>;
 };
 
 /** What each access means to Claude Code. */
@@ -379,6 +382,40 @@ export class ClaudeAdapter implements ProviderAdapter {
       for (const row of list ? list.map(claudeMcpRow) : (runtime.mcp ?? []).map((entry) => ({ name: entry.name, status: entry.state === "needs_auth" ? "needs-auth" : entry.state, source: null, error: null, transport: null }) as ClaudeMcpRow)) rows.set(row.name, row);
     }
     return [...rows.values()];
+  }
+
+  /**
+   * 0.6.2 E1: a sign-in card in the conversation when a call to an MCP server fails because it needs a sign-in —
+   * Claude Code's own `authenticate` stand-in for such a server, or a 401-shaped error from the server's tool. Only
+   * the card: the person presses 다시 로그인 (D's connect key) and says 계속.
+   */
+  private watchSignIn(runtime: Runtime, message: SDKMessage) {
+    if (message.type === "assistant") {
+      const known = (runtime.mcp ?? []).map((entry) => entry.name);
+      for (const part of message.message.content) {
+        if (part.type !== "tool_use" || !part.name.startsWith("mcp__")) continue;
+        const server = claudeServerOf(part.name, known);
+        if (!server) continue;
+        if (isClaudeAuthTool(part.name)) this.sink.upsertItem(runtime.sessionId, signInCard("claude", server, runtime.turnKey));
+        else {
+          runtime.mcpCalls ??= new Map();
+          runtime.mcpCalls.set(part.id, server);
+          if (runtime.mcpCalls.size > 200) runtime.mcpCalls.delete(runtime.mcpCalls.keys().next().value!);
+        }
+      }
+      return;
+    }
+    if (message.type !== "user" || !Array.isArray(message.message.content)) return;
+    for (const part of message.message.content) {
+      if (part.type !== "tool_result") continue;
+      const server = runtime.mcpCalls?.get(part.tool_use_id);
+      if (!server) continue;
+      runtime.mcpCalls!.delete(part.tool_use_id);
+      if (!part.is_error) continue;
+      const text = typeof part.content === "string" ? part.content : Array.isArray(part.content) ? part.content.map((block) => ("text" in block && typeof block.text === "string" ? block.text : "")).join(" ") : "";
+      const state = runtime.mcp?.find((entry) => entry.name === server)?.state;
+      if (needsSignIn(text) || state === "needs_auth") this.sink.upsertItem(runtime.sessionId, signInCard("claude", server, runtime.turnKey));
+    }
   }
 
   /** After a sign-in: the running conversations that know this server connect to it again; how many were asked. */
@@ -838,6 +875,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       for await (const message of runtime.query) {
         if (runtime.children.observe(message, runtime.requestId)) continue;
         this.noteModel(runtime, message);
+        this.watchSignIn(runtime, message);
         for (const output of runtime.mapper.handle(message, runtime.turnKey)) {
           this.apply(runtime, output);
         }

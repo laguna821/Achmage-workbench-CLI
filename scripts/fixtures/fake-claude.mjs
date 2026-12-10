@@ -590,6 +590,15 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: allowed ? "done" : reason ?? "denied", is_error: !allowed }] }, parent_tool_use_id: null, ...base() });
     guardNote += `도구 ${name}: ${allowed ? "실행함" : "거절됨"}\n\n`;
   }
+  // 0.6.2 E1: "[[mcp-auth <server>]]" — Claude Code's own `authenticate` stand-in for a server that needs a sign-in
+  // (it answers with an address, as Claude Code does); "[[mcp-401 <server>]]" — the server's tool fails with a 401.
+  for (const [, kind, server] of text.matchAll(/\[\[mcp-(auth|401) ([^\]]+)\]\]/g)) {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const name = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, "_")}__${kind === "auth" ? "authenticate" : "search"}`;
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name, input: {} }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: kind === "auth" ? `Ask the user to open https://auth.example.test/${encodeURIComponent(server)} to authorize.` : "HTTP 401 Unauthorized: the access token expired", is_error: kind !== "auth" }] }, parent_tool_use_id: null, ...base() });
+    guardNote += `MCP ${server}: 로그인 필요\n\n`;
+  }
   const sample = text.includes("견본");
   if (sample) {
     const thinking = `msg_${randomUUID().slice(0, 8)}`;

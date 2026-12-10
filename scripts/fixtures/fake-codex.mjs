@@ -445,6 +445,12 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
       writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
     } else appendFileSync(path, "\n\n고친 문단입니다. 도입부를 질문 하나로 시작하게 바꿨습니다.\n");
   }
+  // 0.6.2 E1: "[[mcp-401 <server>]]" — the server's tool fails because its sign-in ran out (a 401).
+  for (const [, server] of text.matchAll(/\[\[mcp-401 ([^\]]+)\]\]/g)) {
+    const id = `mcp_${++counter}`;
+    notify("item/started", { threadId, turnId, item: { type: "mcpToolCall", id, server, tool: "search", status: "inProgress", arguments: {}, result: null, error: null, durationMs: null } });
+    notify("item/completed", { threadId, turnId, item: { type: "mcpToolCall", id, server, tool: "search", status: "failed", arguments: {}, result: null, error: { message: "HTTP 401 Unauthorized: the access token expired" }, durationMs: 5 } });
+  }
   if (text.includes("MCP")) {
     // An MCP tool that needs approval: Codex asks through an elicitation it marks as such.
     const answer = await ask("mcpServer/elicitation/request", {
