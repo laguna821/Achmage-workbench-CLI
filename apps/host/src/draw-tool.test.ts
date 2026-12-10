@@ -70,7 +70,7 @@ const base: BrowserEngineHooks = {
 const tools: DrawTool[] = [];
 afterEach(() => { for (const tool of tools.splice(0)) tool.close(); });
 
-function setup(waitMs = 20_000) {
+function setup(waitMs = 20_000, drawer?: (session: Session) => "gemini" | "codex" | null) {
   const dir = tempDir("wb-drawtool-");
   const bus = new EventBus();
   const store = new Store(join(dir, "state.sqlite"));
@@ -83,7 +83,7 @@ function setup(waitMs = 20_000) {
   mkdirSync(cwd);
   const work = manager.createWork({ title: "강의", cwd });
   const hidden = new Map<string, string | null>();
-  const tool = new DrawTool({ dataDir: dir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => codex.status(), hide: (id, _name, value) => hidden.set(id, value), pollMs: 20, waitMs });
+  const tool = new DrawTool({ dataDir: dir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => codex.status(), hide: (id, _name, value) => hidden.set(id, value), pollMs: 20, waitMs, ...(drawer ? { drawer } : {}) });
   tools.push(tool);
   return { dir, manager, claude, codex, gemini, work, cwd, tool, hooks: tool.hooks(base), hidden };
 }
@@ -197,7 +197,8 @@ describe("workbench-draw", () => {
   }, 30_000);
 
   it("Codex missing or unable to draw: no line, no Gemini server, and the command says why", async () => {
-    const kit = setup();
+    // (0.6.3) A Gemini conversation gets the tool only when another engine draws for it: here Codex draws for all.
+    const kit = setup(20_000, () => "codex");
     const chat = kit.manager.createSession(kit.work.id, { provider: "claude" });
     const geminiChat = kit.manager.createSession(kit.work.id, { provider: "gemini" });
     const env = kit.hooks.sessionEnv(chat);
@@ -222,6 +223,18 @@ describe("workbench-draw", () => {
     expect(cards(kit.manager, chat.id)).toHaveLength(0);
   }, 30_000);
 
+  it("gemini conversation gets no drawing tool: agy draws itself (0.6.3 G1)", async () => {
+    const kit = setup();
+    const geminiChat = kit.manager.createSession(kit.work.id, { provider: "gemini" });
+    const chat = kit.manager.createSession(kit.work.id, { provider: "claude" });
+    expect(drawEligible(geminiChat)).toBe(false);
+    expect(kit.tool.mcpServers(geminiChat)).toEqual([]);
+    expect(kit.hooks.sessionEnv(geminiChat)).toEqual({ BASE: "1" });
+    expect(kit.hooks.extraInstructions!(geminiChat)).toBe("base tools");
+    expect(drawEligible(chat)).toBe(true);
+    expect(kit.hooks.extraInstructions!(chat)).toContain("workbench-draw");
+  }, 30_000);
+
   it("Codex conversations get one line about where their pictures go and no tool; sealed and archived ones get nothing", async () => {
     const kit = setup();
     const coding = kit.manager.createSession(kit.work.id, { provider: "codex", purpose: "코딩" });
@@ -234,7 +247,7 @@ describe("workbench-draw", () => {
     // Called from a Codex conversation anyway: told to draw itself.
     const refused = await cli(kit.tool.bin, ["고양이"], { CODEX_THREAD_ID: "native-x" });
     expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain("Codex는 내장 image_gen 도구로 직접 그립니다");
+    expect(refused.stderr).toContain("이 대화의 엔진이 직접 그립니다");
 
     const chat = kit.manager.createSession(kit.work.id, { provider: "claude" });
     for (const sealed of [{ ...chat, archivedAt: Date.now() }, { ...chat, ask: { kind: "run", id: "r" } } as unknown as Session, { ...chat, expert: { expertId: "e", tableId: "t" } } as unknown as Session]) {
@@ -291,7 +304,7 @@ describe("workbench-draw", () => {
   }, 30_000);
 
   it("Gemini's MCP form: draw_picture describes itself, draws and answers the path", async () => {
-    const kit = setup();
+    const kit = setup(20_000, () => "codex");
     const chat = kit.manager.createSession(kit.work.id, { provider: "gemini" });
     const [server] = kit.tool.mcpServers(chat);
     expect(server!.env.map((entry) => entry.name)).toEqual(["WORKBENCH_DRAW_SESSION", "WORKBENCH_DRAW_KEY"]);

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ASPECT_LABEL, IMAGE_ASPECTS, aspectFromWord, type ImageAspect, type ImageInfo, type ImageTemplate, type ProviderStatus, type Session } from "@workbench/contracts";
+import { ASPECT_LABEL, IMAGE_ASPECTS, aspectFromWord, type DrawEngine, type ImageAspect, type ImageInfo, type ImageTemplate, type ProviderStatus, type Session } from "@workbench/contracts";
 import type { BrowserEngineHooks } from "./browse.ts";
 import { toolLineWords } from "./bots/policy-command.ts";
 import type { ToolAnswer } from "./bots/service.ts";
@@ -38,7 +38,7 @@ export const DRAW_INSTRUCTIONS = `그림(삽화·개념도·인포그래픽·아
 /** What a Codex conversation is told (it draws with its own image tool): one line. */
 export const CODEX_DRAW_LINE = "그림을 그리면(image_gen) Workbench가 작업 폴더 images/에 저장하고 이 대화에 그림 카드로 보여 주므로, 파일을 따로 옮기거나 복사하지 않아도 됩니다.";
 
-const NOT_HERE = "이 대화에서는 쓸 수 없습니다(Claude·Gemini 대화에서 씁니다. Codex는 내장 image_gen 도구로 직접 그립니다).";
+const NOT_HERE = "이 대화에서는 쓸 수 없습니다(이 대화의 엔진이 직접 그립니다. Codex는 내장 image_gen 도구로, Gemini는 agy의 그림 기능으로 그립니다).";
 
 /** Why drawing cannot work on this computer now, or null (as far as Codex has said: not knowing counts as able). */
 export function drawUnavailable(codex: ProviderStatus | null | undefined): string | null {
@@ -47,8 +47,20 @@ export function drawUnavailable(codex: ProviderStatus | null | undefined): strin
   return null;
 }
 
-/** The conversations that draw with the tool: Claude and Gemini, not archived, not an ask (read only) or a 원탁 seat (sealed). */
-export const drawEligible = (session: Session) => (session.provider === "claude" || session.provider === "gemini") && !session.archivedAt && !session.ask && !session.expert?.tableId;
+/** (0.6.3) Who draws a conversation's pictures when nothing else is set: Codex and Gemini themselves; Claude cannot. */
+export const ownDrawer = (session: Session): DrawEngine | null => (session.provider === "codex" || session.provider === "gemini" ? session.provider : null);
+
+/**
+ * The conversations that draw with the tool, not archived, not an ask (read only) or a 원탁 seat (sealed): Claude (it has
+ * no image model), and (0.6.3) a Codex or Gemini conversation whose pictures another engine draws (설정 › 그림을 그릴 엔진).
+ * A Gemini conversation that draws itself does not get it: agy's own image subagent draws (G1).
+ */
+export const drawEligible = (session: Session, drawer: (session: Session) => DrawEngine | null = ownDrawer) => {
+  if (session.archivedAt || session.ask || session.expert?.tableId) return false;
+  if (session.provider === "claude") return true;
+  const engine = drawer(session);
+  return engine !== null && engine !== session.provider;
+};
 
 /**
  * A plain `workbench-draw …` line (no shell syntax: words, or quoted text without `$`, backquotes or backslashes in double
@@ -215,12 +227,12 @@ else if (!argv.length || argv[0] === "--help" || argv[0] === "-h") {
 }
 `;
 
-function drawSpec(able: () => boolean): ConversationToolSpec {
+function drawSpec(able: () => boolean, drawer: (session: Session) => DrawEngine | null): ConversationToolSpec {
   return {
     name: "workbench-draw", folder: "draw-tool", keyName: "Workbench 그림 키", keyPrefix: "draw-key", env: "WORKBENCH_DRAW", usage: DRAW_USAGE,
     notHere: NOT_HERE, tail: DRAW_TAIL, maxRequest: 64 * 1024, maxInput: 16 * 1024, maxArgs: 200, maxArg: 4_000, takesArgs: true,
     waitMs: COMMAND_WAIT_MS,
-    eligible: drawEligible,
+    eligible: (session) => drawEligible(session, drawer),
     instructions: () => (able() ? DRAW_INSTRUCTIONS : null),
     plain: isPlainDrawCommand,
   };
@@ -232,16 +244,21 @@ export type DrawToolOptions = Omit<BotToolOptions, "commands"> & {
   codex: () => ProviderStatus | null;
   /** Tests: how long one call waits for its picture. */
   waitMs?: number;
+  /** (0.6.3) Which engine draws a conversation's pictures (설정 › 그림을 그릴 엔진); absent: its own engine (Claude: Codex). */
+  drawer?: (session: Session) => DrawEngine | null;
 };
 
 /** `workbench-draw` for Claude and Gemini conversations, and the one line for Codex conversations (0.6.2 B3). */
 export class DrawTool extends ConversationTool {
   private readonly codex: () => ProviderStatus | null;
+  private readonly drawer: (session: Session) => DrawEngine | null;
 
   constructor(options: DrawToolOptions) {
-    const { images, codex, waitMs, ...rest } = options;
-    super(drawSpec(() => drawUnavailable(codex()) === null), { ...rest, commands: drawCommands(images, { codex, waitMs }) });
+    const { images, codex, waitMs, drawer, ...rest } = options;
+    const draws = drawer ?? ownDrawer;
+    super(drawSpec(() => drawUnavailable(codex()) === null, draws), { ...rest, commands: drawCommands(images, { codex, waitMs }) });
     this.codex = codex;
+    this.drawer = draws;
   }
 
   /** Gemini learns of the tool from its MCP server: offered only while drawing can work. */
@@ -256,7 +273,7 @@ export class DrawTool extends ConversationTool {
       ...inner,
       extraInstructions: (session) => {
         const text = inner.extraInstructions?.(session) ?? null;
-        if (session.provider !== "codex" || session.archivedAt || this.codex()?.imageGeneration === false) return text;
+        if (session.provider !== "codex" || session.archivedAt || this.codex()?.imageGeneration === false || this.drawer(session) !== "codex") return text;
         return [text, CODEX_DRAW_LINE].filter(Boolean).join("\n\n");
       },
     };

@@ -4,6 +4,9 @@
 // no image tool, so a Claude conversation draws through a Codex session of the same work.
 // The pure helpers here are shared by the gateway and the UI.
 
+/** (0.6.3) The engines that can draw: Gemini (agy's own image subagent) and Codex (GPT Image). Claude has no image model. */
+export type DrawEngine = "gemini" | "codex";
+
 /** How the picture should be shaped. Codex's image tool takes no size, so this goes into the prompt. */
 export type ImageAspect = "auto" | "landscape" | "portrait" | "square";
 
