@@ -61,7 +61,7 @@ export function RowMenu({ request, anchor, onClose, side, onBack, origin }: {
         entry.kind === "separator" ? <MenuSeparator key={`s${index}`} />
         : entry.kind === "label" ? <MenuLabel key={`l${index}`}>{entry.label}</MenuLabel>
         : entry.kind === "item" ? (
-          <MenuItem key={`${index}:${entry.label}`} icon={entry.icon} hint={entry.hint} danger={entry.danger} disabled={entry.disabled} disabledReason={entry.disabledReason} checked={entry.checked} onSelect={() => { markMenuOrigin(from); entry.onSelect(); }}>
+          <MenuItem key={`${index}:${entry.label}`} icon={entry.icon} hint={entry.hint} danger={entry.danger} disabled={entry.disabled} disabledReason={entry.disabledReason} checked={entry.checked} className={entry.accent ? "accent" : ""} onSelect={() => { markMenuOrigin(from); entry.onSelect(); }}>
             {entry.label}
           </MenuItem>
         ) : entry.kind === "submenu" ? (

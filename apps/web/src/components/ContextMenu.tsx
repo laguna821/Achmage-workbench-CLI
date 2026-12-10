@@ -14,7 +14,9 @@ import { layerOwns } from "./ui/layers.ts";
  */
 type EntryExtras = { leading?: ReactNode; onContext?: (x: number, y: number) => void };
 export type MenuEntry =
-  | ({ kind: "item"; label: string; icon?: IconName; hint?: string; danger?: boolean; disabled?: boolean; disabledReason?: string; checked?: boolean; onSelect: () => void } & EntryExtras)
+  | ({ kind: "item"; label: string; icon?: IconName; hint?: string; danger?: boolean; disabled?: boolean; disabledReason?: string; checked?: boolean; onSelect: () => void;
+      /** (0.6.3) The item a menu leads with (새 프로젝트 만들기): filled in the skin's key colour. */
+      accent?: boolean } & EntryExtras)
   | ({ kind: "submenu"; label: string; icon?: IconName; items: MenuEntry[]; disabled?: boolean; disabledReason?: string } & EntryExtras)
   | { kind: "separator" }
   | { kind: "label"; label: string };
@@ -137,7 +139,7 @@ function MenuList({
               data-menu-index={index}
               aria-haspopup={isSubmenu ? "menu" : undefined}
               aria-expanded={isSubmenu ? open?.index === index : undefined}
-              className={`context-menu-item${active === index ? " active" : ""}${entry.kind === "item" && entry.danger ? " danger" : ""}`}
+              className={`context-menu-item${active === index ? " active" : ""}${entry.kind === "item" && entry.danger ? " danger" : ""}${entry.kind === "item" && entry.accent ? " accent" : ""}`}
               onFocus={() => setActive(index)}
               onPointerEnter={() => {
                 setActive(index);

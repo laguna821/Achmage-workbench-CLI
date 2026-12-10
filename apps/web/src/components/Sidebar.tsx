@@ -764,7 +764,9 @@ export function Sidebar({
         event.preventDefault();
         // 0.6.2 A2: on the list of projects, the menu's new project goes where the pointer is (an open folder, or the top level).
         const folderId = nav.rail === "projects" && level === "projects" && nav.groupBy === "folder" ? folderAtPoint(scroll, event.clientY, state.folders, state.works) : undefined;
-        actions.creationMenu(insideWork ?? (currentWorkId ? state.works[currentWorkId] ?? null : null), event.clientX, event.clientY, folderId);
+        // 0.6.3 (the owner): on the list of projects, 새 프로젝트 만들기 leads the menu in the key colour.
+        const onProjects = nav.rail === "projects" && level === "projects";
+        actions.creationMenu(insideWork ?? (currentWorkId ? state.works[currentWorkId] ?? null : null), event.clientX, event.clientY, folderId, { leadProject: onProjects });
       }}
       onKeyDown={(event) => {
         // Alt+← while the column has the focus: back to every project (the list only).

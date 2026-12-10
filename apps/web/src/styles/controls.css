@@ -268,6 +268,16 @@
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
 }
 :is(.ui-menu-item, .context-menu-item, .menu-item).danger { --c-ink: var(--danger); }
+/* 0.6.3: the one item a menu leads with (새 프로젝트 만들기, the owner): filled in the skin's key colour, its words and
+   icon in the colour made to be read on it (the primary button's pair), so it stands out and stays readable. */
+:is(.ui-menu-item, .context-menu-item, .menu-item).accent {
+  --c-fill: var(--accent-fill);
+  --c-ink: var(--on-action);
+  --c-fill-hover: color-mix(in oklab, var(--accent-fill) 86%, var(--text));
+  --c-fill-press: color-mix(in oklab, var(--accent-fill) 76%, var(--text));
+  font-weight: 600;
+}
+:is(.ui-menu-item, .context-menu-item, .menu-item).accent :is(.ui-menu-icon, .context-menu-icon, .ui-menu-hint, .context-menu-hint) { color: inherit; opacity: 1; }
 :is(.ui-menu-item[data-active], .context-menu-item.active, .context-menu-item:focus-visible, .menu-item:focus-visible) { background-color: var(--c-fill-hover); }
 @media (hover: hover) {
   :is(.context-menu-item, .menu-item):hover:where(:not(:disabled, [aria-disabled="true"], [aria-busy="true"])) { background-color: var(--c-fill-hover); }

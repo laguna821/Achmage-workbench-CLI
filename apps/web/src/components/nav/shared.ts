@@ -37,7 +37,7 @@ export type SidebarActions = {
   docRemoval?: (artifact: Artifact) => Promise<DocumentRemovalPlan>;
   openMenu: (request: MenuRequest) => void;
   /** Blank documents/designs and parallel sessions in this project, also from empty space. */
-  creationMenu?: (work: Work | null, x: number, y: number, folderId?: string | null) => void;
+  creationMenu?: (work: Work | null, x: number, y: number, folderId?: string | null, options?: { leadProject?: boolean }) => void;
   archive: (target: { kind: "folder" | "work" | "session"; id: string }) => void;
   openSearch: () => void;
   openArchive: () => void;

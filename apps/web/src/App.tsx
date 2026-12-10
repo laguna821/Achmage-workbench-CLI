@@ -2201,7 +2201,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       afterLeaving(paneId, { kind: "work" }, () => updateLayout(current => ({ ...setPane(current, paneId, { workId: project.id, sessionId: session.id, view: { kind: "work" } }), focus: paneId })));
     }).catch(fail);
   }, [api, afterLeaving, updateLayout, setViewOf, fail, savePrefs, createProject]);
-  const creationMenu = useCallback((paneId: PaneId, owner: Work | null, x: number, y: number, folderId?: string | null): MenuRequest => {
+  const creationMenu = useCallback((paneId: PaneId, owner: Work | null, x: number, y: number, folderId?: string | null, leadProject = false): MenuRequest => {
     const target = creationTarget(paneId, owner);
     const project = target.workId ? stateRef.current.works[target.workId] : undefined;
     const at = paneById(layoutRef.current, paneId)?.view;
@@ -2210,10 +2210,14 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     const folder = folderId ? stateRef.current.folders[folderId] : undefined;
     // Skin 2 · B: a new web page belongs to the project; the menu says which.
     const entry = (action: CreateAction): MenuEntry => ({ kind: "item", label: action.kind === "browser" && project ? `「${project.title}」에 새 웹 페이지` : action.kind === "project" && folder ? `「${folder.name}」에 새 프로젝트` : action.label, icon: action.icon, onSelect: () => runCreateAction(paneId, action) });
+    // 0.6.3 (the owner): on the list of projects (its blank area, an open folder) 새 프로젝트 만들기 leads, in the key colour.
+    const newProject = leadProject ? commands.find(action => action.kind === "project") : undefined;
+    const lead: MenuEntry[] = newProject ? [{ kind: "item", label: "새 프로젝트 만들기", icon: "project", accent: true, ...(folder ? { hint: `「${folder.name}」에` } : {}), onSelect: () => runCreateAction(paneId, newProject) }, { kind: "separator" }] : [];
     return { x, y, title: project ? project.title : "새로 만들기", items: [
+      ...lead,
       { kind: "submenu", label: "새 문서", icon: "file", items: commands.filter(action => action.kind === "document").map(entry) },
       ...commands.filter(action => action.kind === "session" || action.kind === "browser").map(entry), { kind: "separator" },
-      ...commands.filter(action => action.kind === "directory" || action.kind === "folder" || action.kind === "project").map(entry),
+      ...commands.filter(action => action.kind === "directory" || action.kind === "folder" || (action.kind === "project" && !newProject)).map(entry),
     ] };
   }, [creationTarget, runCreateAction, api]);
   openCreate.current = anchor => {
@@ -2371,15 +2375,14 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "카드로 보기", icon: "grid" as const, onSelect: () => setView({ kind: "pkm", target: { kind: "folder", id: folder.id } }) }]),
           ...(single || api.isRemote ? [] : [{ kind: "item" as const, label: "오른쪽에 카드로 보기", icon: "columns" as const, hint: "Ctrl+클릭", onSelect: () => panesRef.current.placeItem({ kind: "folder", id: folder.id }, "right") }]),
           { kind: "item", label: "이 폴더에 새 작업", icon: "plus", onSelect: () => startNew(folder.id) },
-          // 0.6.2 A2: made at once in this folder (it unfolds), its row waiting for a name.
-          { kind: "item", label: "이 폴더에 새 프로젝트", icon: "project", onSelect: () => createProject(folder.id) },
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "폴더 노트 템플릿…", icon: "page" as const, onSelect: () => setFolderTemplateId(folder.id) }]),
           { kind: "item", label: "하위 정리 폴더 만들기", icon: "folder", onSelect: () => setSidebarPending({ createIn: folder.id }) },
           { kind: "item", label: "이름 바꾸기", icon: "edit", hint: "F2", onSelect: () => setSidebarPending({ rename: folder.id }) },
           // Archiving a folder with what is in it (other projects too) stays on the PC.
           ...(api.isRemote ? [] : [{ kind: "separator" as const }, { kind: "item" as const, label: "보관 (안의 것 포함)", icon: "archive" as const, hint: "Delete", onSelect: () => archive({ kind: "folder", id: folder.id }) }]),
         ];
-        return { x, y, title: folder.name, items: renameFirst(items) };
+        // 0.6.3 (the owner): 새 프로젝트 만들기 leads, in the key colour; made at once in this folder (0.6.2 A2), its row waiting for a name.
+        return { x, y, title: folder.name, items: [{ kind: "item", label: "새 프로젝트 만들기", icon: "project", accent: true, hint: "이 폴더에", onSelect: () => createProject(folder.id) }, { kind: "separator" }, ...renameFirst(items)] };
       }
       if (row.type === "doc") {
         const artifact = row.artifact;
@@ -2604,7 +2607,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       if (owner) void actions.newSession(owner, provider ?? engine).then(session => { if (session) actions.selectSession(owner, session); });
       else startNew(folderId ?? null);
     },
-    creationMenu: (owner, x, y, folderId) => setContextMenu(creationMenu(layoutRef.current.focus, owner, x, y, folderId)),
+    creationMenu: (owner, x, y, folderId, options) => setContextMenu(creationMenu(layoutRef.current.focus, owner, x, y, folderId, options?.leadProject === true)),
     createFolder: async (name, parentId) => {
       await api?.createFolder(name, parentId).catch(fail);
     },
