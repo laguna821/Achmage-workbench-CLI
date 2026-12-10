@@ -574,7 +574,12 @@ export type TranscriptItem = (
     }
   | { kind: "notice"; id: string; level: "info" | "error"; text: string; at: number;
       /** 0.5.7 B6: a project team step waits for this person's answer (`open`, one attention item) / was answered. */
-      ask?: "open" | "answered" }
+      ask?: "open" | "answered";
+      /**
+       * 0.6.2 E2: the engine asked for an app window (workbench-desktop) before one was chosen for this conversation. `open`:
+       * the card lets the person pick one here; `picked` once a window is connected; `closed` when it is no longer asked for.
+       */
+      desktopPick?: "open" | "picked" | "closed" }
   /** A document this turn created or changed, opened in the central area. */
   | { kind: "artifact"; id: string; artifactId: string; revision: number; change: "created" | "modified"; at: number }
   | { kind: "proposal"; id: string; proposalId: string; at: number }

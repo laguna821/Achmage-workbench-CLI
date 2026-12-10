@@ -18,6 +18,7 @@ import { AttachmentStrip, ConversationPictures, MessageImage, asPicture, isPictu
 import { PlanApproval } from "./PlanFirst.tsx";
 import { OfficeQuestion } from "./OfficeQuestion.tsx";
 import { ImageCard } from "./ImageGen.tsx";
+import { DesktopPickCard } from "./DesktopPickCard.tsx";
 import { LinkEndCard, LinkHopBadge, LinkRequestText } from "./LinkCards.tsx";
 import { NoteChips } from "./pkm/NoteChips.tsx";
 import { MessageActions } from "./pkm/MessageActions.tsx";
@@ -509,6 +510,8 @@ function blockContent(block: Block, ctx: TurnContext) {
     case "plan":
       return <PlanCard key={block.item.id} item={block.item} />;
     case "notice":
+      // 0.6.2 E2: the engine waits for an app window: the card to pick one.
+      if (block.item.desktopPick) return <DesktopPickCard key={block.item.id} item={block.item} sessionId={sessionId} />;
       return (
         <div key={block.item.id} className={`notice notice-${block.item.level}`} role={block.item.level === "error" ? "alert" : "status"}>
           {block.item.text}
@@ -658,6 +661,7 @@ function turnIsLive(turn: Turn, last: boolean, running: boolean) {
       case "assistant": return block.item.streaming;
       case "work": return block.items.some((step) => step.kind === "tool" && step.status === "running");
       case "approval": return block.item.decision === null || Boolean(block.item.plan) || Boolean(block.item.officeInteraction);
+      case "notice": return block.item.desktopPick === "open";
       case "plan": case "proposal": case "handoff": case "image": case "link": return true;
       default: return false;
     }

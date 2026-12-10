@@ -58,3 +58,72 @@ describe("official desktop adapter session boundary and delivery", () => {
     expect(f.calls.filter(args => args.includes("click"))).toHaveLength(1);
   });
 });
+
+// 0.6.2 E2: the engine asked for the conversation's app window before one was chosen: a card asks the person.
+describe("the window-picker card", () => {
+  function cards(windows = [{ id: "window-1", app_name: "Editor", title: "Draft", pid: 123, process_instance: "p1" }]) {
+    const dir = mkdtempSync(join(tmpdir(), "workbench-desktop-pick-")), meta = new Map<string, string>();
+    const shown = new Map<string, TranscriptItem>(), resumed: [string, string][] = [];
+    let turn = "request-1";
+    const run: DesktopRunner = async (args) => args.includes("list-windows") ? { version: "2.6", command: "list-windows", ok: true, data: windows }
+      : args.includes("snapshot") ? { version: "2.6", command: "snapshot", ok: true, data: { app: "Editor", window: { id: "window-1" }, snapshot_id: "snap1", complete: true } }
+      : { version: "2.6", command: "status", ok: true };
+    const store = { getMeta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => { meta.set(key, value); }, metaEntries: () => [] };
+    const service = new DesktopService(dir, store, {
+      session: id => ({ id, archivedAt: id === "archived" ? 1 : null }) as Session,
+      item: (_id, item) => { shown.set(item.id, item); },
+      turn: () => turn,
+      resume: (id, text) => { resumed.push([id, text]); },
+      findItem: (_id, itemId) => shown.get(itemId),
+    }, run);
+    cleanup.push(() => { service.close(); rmSync(dir, { recursive: true, force: true }); });
+    return { service, shown, resumed, next: () => { turn = "request-2"; } };
+  }
+  const notice = (item: TranscriptItem | undefined) => item as Extract<TranscriptItem, { kind: "notice" }>;
+
+  it("shows one card per request, asking the person, and never picks a window", async () => {
+    const f = cards();
+    await expect(f.service.observe("one")).rejects.toMatchObject({ code: "desktop_target" });
+    const card = f.service.askForWindow("one");
+    expect(card).toMatchObject({ kind: "notice", level: "info", text: "이 대화가 쓸 앱 창을 골라 주세요.", desktopPick: "open" });
+    expect(f.service.askForWindow("one").id).toBe(card.id);
+    expect(f.service.targetFor("one")).toBeNull();
+    f.next();
+    const later = f.service.askForWindow("one");
+    expect(later.id).not.toBe(card.id);
+    expect(notice(f.shown.get(card.id)).desktopPick).toBe("closed");
+    expect(() => f.service.askForWindow("archived")).toThrow();
+  });
+
+  it("a pick on the card connects the window, settles the card and continues the conversation", async () => {
+    const f = cards();
+    const card = f.service.askForWindow("one");
+    await f.service.bind("one", "window-1", false, card.id);
+    expect(f.service.targetFor("one")?.window.app_name).toBe("Editor");
+    expect(notice(f.shown.get(card.id))).toMatchObject({ desktopPick: "picked", text: expect.stringContaining("Editor") });
+    expect(f.resumed).toEqual([["one", expect.stringContaining("이어서 진행해 주세요")]]);
+    const view = await f.service.observe("one");
+    expect(view.targetId).toBe(f.service.targetFor("one")?.id);
+  });
+
+  it("a pick in the 외부 앱 menu while the engine waits settles the card too; a pick with nothing waiting continues nothing", async () => {
+    const f = cards();
+    await f.service.bind("two", "window-1", true);
+    expect(f.resumed).toEqual([]);
+    const card = f.service.askForWindow("one");
+    await f.service.bind("one", "window-1", false);
+    expect(notice(f.shown.get(card.id)).desktopPick).toBe("picked");
+    expect(f.resumed).toHaveLength(1);
+  });
+
+  it("a card from before a restart is still answered by its pick; a window gone leaves the card open", async () => {
+    const f = cards();
+    const stale: TranscriptItem = { kind: "notice", id: "desktop-pick:old", level: "info", text: "이 대화가 쓸 앱 창을 골라 주세요.", at: 1, desktopPick: "open" };
+    f.shown.set(stale.id, stale);
+    await expect(f.service.bind("one", "window-gone", false, stale.id)).rejects.toMatchObject({ code: "desktop_window_gone" });
+    expect(notice(f.shown.get(stale.id)).desktopPick).toBe("open");
+    await f.service.bind("one", "window-1", false, stale.id);
+    expect(notice(f.shown.get(stale.id))).toMatchObject({ desktopPick: "picked", at: 1 });
+    expect(f.resumed).toHaveLength(1);
+  });
+});

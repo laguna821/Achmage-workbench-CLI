@@ -35,6 +35,7 @@
 //          request text (asked again with the same words, it answers; marks in $FAKE_ENGINE_STATE)
 //   "[[cp <from> <to>]]"  copies a file with a command (asking first unless "never"), as Codex
 //          writing a document through the shell would
+//   "앱 창 명령: <args>"  runs `workbench-desktop <args>` from its PATH under the thread's sandbox and names its status (0.6.2 E2)
 //   "찾아 줘: <질의>"  runs `workbench-find "<질의>"` from its PATH (leading --flags stay flags) like a
 //          model would, under the thread's sandbox as Codex runs commands: workspace-write lets it write
 //          only into the work folder, the writable roots the turn named and the temporary folders, and
@@ -491,6 +492,26 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
     notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
     findLine = decision === "accept" ? `workbench-find 결과 (${sandbox.note}, 종료 코드 ${result.code}):\n\n\`\`\`text\n${result.output.trimEnd()}\n\`\`\`` : "workbench-find: 거절됨";
   }
+  // "앱 창 명령: <args>": `workbench-desktop <args>` from its PATH under the thread's sandbox, as a model working an app
+  // window would (0.6.2 E2: with no window chosen for the conversation, the tool answers that it waits for the pick).
+  let desktopLine = null;
+  const desktopArgs = /앱 창 명령:\s*([^\n]+)/.exec(text)?.[1]?.trim();
+  if (desktopArgs) {
+    const line = `workbench-desktop ${desktopArgs}`;
+    const itemId = `cmd_${++counter}`;
+    let decision = "accept";
+    if (thread.approvalPolicy === "untrusted") {
+      const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId, startedAtMs: Date.now(), environmentId: null, reason: null, command: line, cwd: thread.cwd });
+      decision = answer?.decision ?? "decline";
+    }
+    const command = { type: "commandExecution", id: itemId, command: line, cwd: thread.cwd, processId: null, source: "agent", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+    notify("item/started", { threadId, turnId, item: command });
+    const sandbox = decision === "accept" ? sandboxed(line, thread, threadId) : null;
+    const result = sandbox ? await sandbox.run : { code: null, output: null };
+    notify("item/completed", { threadId, turnId, item: { ...command, status: decision !== "accept" ? "declined" : result.code === 0 ? "completed" : "failed", aggregatedOutput: result.output, exitCode: result.code } });
+    const status = /"status":"([a-z_]+)"/.exec(result.output ?? "")?.[1];
+    desktopLine = decision === "accept" ? `workbench-desktop (종료 코드 ${result.code})${status ? ` · ${status}` : ""}: ${status === "waiting_for_window" ? "앱 창을 골라 주시면 이어서 진행하겠습니다." : (result.output ?? "").trim().split("\n")[0]}` : "workbench-desktop: 거절됨";
+  }
   // A project team member (fake-team.mjs, 0.5.7 B5): workbench-team through the thread's sandbox.
   const teamLine = text.includes("[프로젝트 팀 단계") ? await teamTurn(text, async (line) => {
     const itemId = `cmd_${++counter}`;
@@ -583,6 +604,10 @@ async function runTurn(threadId, thread, turnId, text, images = "") {
   let full = `${forkSaid}${browserLine ? `${browserLine}\n\n` : ""}`;
   if (browserLine) {
     notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${browserLine}\n\n` });
+  }
+  if (desktopLine) {
+    full += `${desktopLine}\n\n`;
+    notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${desktopLine}\n\n` });
   }
   if (findLine) {
     full += `${findLine}\n\n`;

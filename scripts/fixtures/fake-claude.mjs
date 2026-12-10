@@ -30,6 +30,7 @@
 //          for something only the person has), and answers with its one line; a continuation
 //          request ("[자동 이어 하기] '<이름>'가 준비되었습니다…") runs `workbench-credential need --name <이름>`
 //   "화면 명령: <args>"  runs `playwright-cli -s=<name> <args>` after the above (with the browser's instructions)
+//   "앱 창 명령: <args>"  runs `workbench-desktop <args>` through Bash from its PATH and names its status (0.6.2 E2)
 //   "고쳐"  appends to the working copy the request names
 //   "[[hold:<name>]]"  the turn lasts until the file <name> exists in $FAKE_ENGINE_HOLD_DIR (or a stop)
 //   "[[tool <Name> <json>]]"  a tool use decided as Claude Code would (hooks, mode, can_use_tool) — grant checks
@@ -458,6 +459,24 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
     credentialLine = allowed ? `workbench-credential: ${result.output.trim().split("\n")[0]}` : "workbench-credential: 거절됨";
   }
+  // "앱 창 명령: <args>": `workbench-desktop <args>` through Bash from its PATH, as a model working an app window would
+  // (0.6.2 E2: with no window chosen for the conversation, the tool answers that it waits for the person's pick).
+  let desktopLine = null;
+  const desktopArgs = /앱 창 명령:\s*([^\n]+)/.exec(text)?.[1]?.trim();
+  if (desktopArgs) {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: `workbench-desktop ${desktopArgs}`, description: "외부 앱 창" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(input.command) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    const status = /"status":"([a-z_]+)"/.exec(result.output)?.[1];
+    desktopLine = allowed ? `workbench-desktop (종료 코드 ${result.code})${status ? ` · ${status}` : ""}: ${status === "waiting_for_window" ? "앱 창을 골라 주시면 이어서 진행하겠습니다." : result.output.trim().split("\n")[0]}` : "workbench-desktop: 거절됨";
+  }
   // "화면 명령: <args>": one more agent browser command after the above (a snapshot after a fill), as a model would.
   let pageLine = null;
   const pageArgs = /화면 명령:\s*([^\n]+)/.exec(text)?.[1]?.trim();
@@ -671,6 +690,7 @@ async function runTurn(text) {
     if (browserLine) chunks.push({ text: `${browserLine}\n\n`, wait: 30 });
     if (findLine) chunks.push({ text: `${findLine}\n\n`, wait: 30 });
     if (credentialLine) chunks.push({ text: `${credentialLine}\n\n`, wait: 30 });
+    if (desktopLine) chunks.push({ text: `${desktopLine}\n\n`, wait: 30 });
     if (pageLine) chunks.push({ text: `${pageLine}\n\n`, wait: 30 });
     if (steer) chunks.push({ text: steer, wait: 30 });
     if (text.includes("작업 폴더")) chunks.push({ text: `작업 폴더: ${process.cwd()}\n\n`, wait: 30 });

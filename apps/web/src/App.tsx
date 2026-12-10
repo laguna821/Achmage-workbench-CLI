@@ -1,6 +1,7 @@
 import { withParticle } from "@workbench/contracts";
 import { recentFramesFor, warmTabsFor } from "./editor-pool.ts";
 import { DesktopTargetPicker } from "./components/DesktopTargetPicker.tsx";
+import { DesktopPickContext } from "./components/DesktopPickCard.tsx";
 import { createShownReporter, SHOWN_CLIENT } from "./engine-shown.ts";
 import { teamApi } from "./team/team-api.ts";
 import { PLAN_MIN, PlanPanel } from "./team/PlanPanel.tsx";
@@ -3477,6 +3478,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
 
   return (
     <VoiceEnvironment.Provider value={api}>
+    {/* 0.6.2 E2: a conversation's window-picker card asks this PC's gateway (never from a phone). */}
+    <DesktopPickContext.Provider value={api && !api.isRemote ? api : null}>
     <ResourcesContext.Provider value={state.resources}>
     <AppearanceContext.Provider value={appearanceApi}>
     <UnseenContext.Provider value={unseen}>
@@ -3866,6 +3869,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     </UnseenContext.Provider>
     </AppearanceContext.Provider>
     </ResourcesContext.Provider>
+    </DesktopPickContext.Provider>
     </VoiceEnvironment.Provider>
   );
 }

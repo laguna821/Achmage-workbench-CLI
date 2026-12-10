@@ -1,0 +1,8 @@
+/* 0.6.2 E2: the window-picker card in a conversation (DesktopPickCard.tsx) — an entry (work-entry.css) holding the
+   외부 앱 dialog's window fields (DesktopTargetPicker.tsx), laid out as that dialog lays them out. */
+.desktop-pick-fields fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.desktop-pick-fields label { display: grid; gap: 6px; margin: var(--space-xs) 0; color: var(--text); font-size: var(--text-sm); }
+.desktop-pick-fields label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: var(--space-xs); }
+.desktop-pick-fields p { margin: var(--space-2xs) 0; }
+.desktop-pick-fields .sheet-hint { margin: 0 0 var(--space-xs); }
+.desktop-pick-done { display: flex; align-items: center; gap: var(--space-2xs); }

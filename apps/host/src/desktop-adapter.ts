@@ -7,7 +7,20 @@ import { HttpError } from "./errors.ts";
 import type { Store } from "./store.ts";
 import { guiEnvironment } from "./gui-env.ts";
 
-type Hooks = { session(id: string): Session | undefined; item(sessionId: string, item: TranscriptItem): void; image?(data: Buffer, name: string, mime: string): { attachment: Attachment; path: string } };
+type Hooks = {
+  session(id: string): Session | undefined; item(sessionId: string, item: TranscriptItem): void; image?(data: Buffer, name: string, mime: string): { attachment: Attachment; path: string };
+  /** 0.6.2 E2: the request the conversation is on now (one window-picker card per request), or null. */
+  turn?(sessionId: string): string | null;
+  /** 0.6.2 E2: the person picked a window on the card: the conversation goes on with this request (as the person's). */
+  resume?(sessionId: string, text: string): void;
+  /** 0.6.2 E2: a stored item of the conversation (a card from before a restart). */
+  findItem?(sessionId: string, itemId: string): TranscriptItem | undefined;
+};
+type NoticeItem = Extract<TranscriptItem, { kind: "notice" }>;
+/** The card's words (0.6.2 E2). */
+export const DESKTOP_PICK_TEXT = "이 대화가 쓸 앱 창을 골라 주세요.";
+/** What the engine hears while no window is chosen for its conversation: not a failure, a wait for the person. */
+export const DESKTOP_WAITING = "이 대화에 연결된 앱 창이 아직 없습니다. 대화에 '앱 창 고르기' 카드를 띄웠습니다. 앱 창을 골라 달라고 사람에게 말하고 이번 차례를 마치세요. 사람이 카드에서 창을 고르면 Workbench가 이어서 하라는 요청을 보냅니다. 그 전에는 workbench-desktop을 다시 부르지 마세요.";
 export type DesktopRunner = (args: string[], signal: AbortSignal) => Promise<DesktopEnvelope>;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -18,6 +31,8 @@ export class DesktopService {
   readonly installer: DesktopInstall;
   readonly input = new DesktopInputLease();
   private targets = new Map<string, DesktopTarget>();
+  /** 0.6.2 E2: the open window-picker card of a conversation (by session), and the request it was shown for. */
+  private picks = new Map<string, { item: NoticeItem; turn: string | null }>();
   private active = new Map<string, AbortController>();
   private permissionStatus: DesktopEnvelope | null = null;
   private readonly store: Pick<Store, "getMeta" | "setMeta" | "metaEntries">;
@@ -59,15 +74,50 @@ export class DesktopService {
     if (!Array.isArray(result.data)) throw new Error("앱 창 목록 형식을 확인하지 못했습니다.");
     return result.data.filter((row): row is DesktopWindow => !!row && typeof row.id === "string" && !!row.id && typeof row.app_name === "string" && typeof row.pid === "number");
   }
-  async bind(sessionId: string, windowId: string, headed: boolean) {
+  /**
+   * `cardId`: picked on the conversation's window-picker card (0.6.2 E2). Picking a window — on the card or in the 외부 앱
+   * menu — while the engine waits for one settles the card and the conversation goes on (`resume`); a window is never
+   * picked for the person.
+   */
+  async bind(sessionId: string, windowId: string, headed: boolean, cardId?: string) {
     this.session(sessionId);
     const window = (await this.windows()).find(row => row.id === windowId);
     if (!window) throw new HttpError(409, "desktop_window_gone", "선택한 앱 창이 사라졌습니다. 창 목록을 새로 불러오세요.");
+    const cards = this.openCards(sessionId, cardId);
     this.release(sessionId);
     const target: DesktopTarget = { id: randomUUID(), sessionId, window, headed, createdAt: Date.now(), observation: null, needsReconcile: false };
-    this.targets.set(sessionId, target); return target;
+    this.targets.set(sessionId, target);
+    for (const card of cards) this.hooks.item(sessionId, { ...card, text: `이 대화에 앱 창을 연결했습니다: ${window.app_name}`, desktopPick: "picked" });
+    if (cards.length) this.hooks.resume?.(sessionId, `앱 창(${window.app_name})을 이 대화에 연결했습니다. 이어서 진행해 주세요.`);
+    return target;
   }
   release(sessionId: string) { const target = this.targets.get(sessionId); if (target) this.active.get(target.id)?.abort(); this.targets.delete(sessionId); }
+
+  /**
+   * 0.6.2 E2: the engine asked for the conversation's app window before one was chosen. A card in the conversation lets
+   * the person pick one (once per request: asked again in the same request, the same card); the engine is told to wait.
+   */
+  askForWindow(sessionId: string): NoticeItem {
+    this.session(sessionId);
+    const turn = this.hooks.turn?.(sessionId) ?? null;
+    const open = this.picks.get(sessionId);
+    if (open && open.turn === turn) return open.item;
+    if (open) this.hooks.item(sessionId, { ...open.item, desktopPick: "closed" });
+    const item: NoticeItem = { kind: "notice", id: `desktop-pick:${randomUUID()}`, level: "info", text: DESKTOP_PICK_TEXT, at: Date.now(), desktopPick: "open" };
+    this.picks.set(sessionId, { item, turn });
+    this.hooks.item(sessionId, item);
+    return item;
+  }
+
+  /** The open cards a pick settles: the one shown in this run, and the stored card it was picked on (one from before a restart). */
+  private openCards(sessionId: string, cardId?: string): NoticeItem[] {
+    const open = this.picks.get(sessionId);
+    this.picks.delete(sessionId);
+    const cards = open ? [open.item] : [];
+    const stored = cardId && cardId !== open?.item.id ? this.hooks.findItem?.(sessionId, cardId) : undefined;
+    if (stored?.kind === "notice" && stored.desktopPick === "open") cards.push(stored);
+    return cards;
+  }
   takeOver() { this.input.takeOver(); for (const active of this.active.values()) active.abort(); this.targets.clear(); return this.state(); }
   private session(id: string) { const session = this.hooks.session(id); if (!session || session.archivedAt) throw new HttpError(404, "desktop_session", "사용할 수 있는 세션이 없습니다."); return session; }
   private target(sessionId: string) { this.session(sessionId); const target = this.targets.get(sessionId); if (!target) throw new HttpError(403, "desktop_target", "외부 앱 메뉴에서 이 세션이 사용할 앱 창을 먼저 연결하세요."); return target; }

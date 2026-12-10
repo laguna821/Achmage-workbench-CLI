@@ -4,6 +4,17 @@ import type { Api } from "../api.ts";
 import { FeatureDialog, featureError, featureTime } from "./FeatureDialog.tsx";
 import { Select } from "./ui/Select.tsx";
 
+/**
+ * Choosing an app window: the window and whether the screen may be driven (keyboard·mouse). The 외부 앱 dialog below and
+ * the conversation's window-picker card (DesktopPickCard.tsx, 0.6.2 E2) ask it the same way.
+ */
+export function DesktopWindowFields({ windows, windowId, onWindow, headed, onHeaded }: { windows: DesktopWindow[]; windowId: string; onWindow(id: string): void; headed: boolean; onHeaded(on: boolean): void }) {
+  return <>
+    <label>앱 창<Select label="앱 창" required placeholder="창 목록을 불러와 선택하세요" value={windowId} onChange={onWindow} options={windows.map(window => ({ value: window.id, label: window.title || "제목 없음", hint: window.app_name }))} /></label>
+    <label><input type="checkbox" checked={headed} onChange={event => onHeaded(event.target.checked)} />화면 앞으로 가져오기와 키보드·마우스 사용 허용</label><p className="sheet-hint">기본은 앱이 제공하는 접근성 기능으로 조작합니다. 화면 조작을 켜면 작업 중 포인터나 초점이 바뀔 수 있습니다.</p>
+  </>;
+}
+
 export function DesktopTargetPicker({ api, sessions, onClose }: { api: Api; sessions: { id: string; label: string }[]; onClose(): void }) {
   const [state, setState] = useState<DesktopState | null>(null), [windows, setWindows] = useState<DesktopWindow[]>([]);
   const [sessionId, setSessionId] = useState(sessions[0]?.id ?? ""), [windowId, setWindowId] = useState(""), [headed, setHeaded] = useState(false);
@@ -26,8 +37,7 @@ export function DesktopTargetPicker({ api, sessions, onClose }: { api: Api; sess
         <div className="feature-actions"><button type="button" className="button small" disabled={busy} onClick={() => void perform(loadWindows)}>열린 앱 창 새로고침</button><button type="button" className="button small" disabled={busy} onClick={() => void perform(() => api.request("POST", "/api/desktop/status"))}>접근 권한 확인</button><button type="button" className="button small" disabled={busy} onClick={() => void perform(() => api.request("POST", "/api/desktop/permissions"))}>운영체제 권한 요청</button></div>
         <form className="feature-form" onSubmit={event => { event.preventDefault(); void perform(async () => { await api.request("PUT", `/api/desktop/sessions/${encodeURIComponent(sessionId)}`, { windowId, headed }); if (live.current) setObservation(null); }); }}>
           <fieldset disabled={busy}><label>작업할 채팅 대화<Select label="작업할 채팅 대화" required placeholder="대화 선택" value={sessionId} onChange={value => { setSessionId(value); setObservation(null); }} options={sessions.map(session => ({ value: session.id, label: session.label }))} /></label>
-          <label>앱 창<Select label="앱 창" required placeholder="창 목록을 불러와 선택하세요" value={windowId} onChange={setWindowId} options={windows.map(window => ({ value: window.id, label: window.title || "제목 없음", hint: window.app_name }))} /></label>
-          <label><input type="checkbox" checked={headed} onChange={event => setHeaded(event.target.checked)} />화면 앞으로 가져오기와 키보드·마우스 사용 허용</label><p className="sheet-hint">기본은 앱이 제공하는 접근성 기능으로 조작합니다. 화면 조작을 켜면 작업 중 포인터나 초점이 바뀔 수 있습니다.</p>
+          <DesktopWindowFields windows={windows} windowId={windowId} onWindow={setWindowId} headed={headed} onHeaded={setHeaded} />
           <button type="submit" className="button primary" disabled={!sessionId || !windowId}>이 대화에 연결</button></fieldset>
         </form>
         {!sessions.length ? <p>프로젝트에서 채팅 대화를 먼저 만드세요.</p> : null}

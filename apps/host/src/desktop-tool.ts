@@ -4,15 +4,16 @@ import type { DesktopAction, Session } from "@workbench/contracts";
 import type { BrowserEngineHooks } from "./browse.ts";
 import { launcherSource, cmdLauncherSource } from "./browse-wrapper.ts";
 import { findSessionName, findWrapperSource, isPlainFindCommand } from "./find-tool.ts";
-import type { DesktopService } from "./desktop-adapter.ts";
+import { DESKTOP_WAITING, type DesktopService } from "./desktop-adapter.ts";
 import type { EventBus } from "./bus.ts";
+import { HttpError } from "./errors.ts";
 import { readSpoolRequest, SpoolFolders, writeSpoolAnswer } from "./spool-folders.ts";
 
 const USAGE = `workbench-desktop snapshot
 workbench-desktop screenshot
 workbench-desktop act '<JSON DesktopAction>'
 workbench-desktop reconcile <commandId>
-Only the app window selected by the person in Workbench is available. snapshot returns observationId (id), snapshotId and qualified refs. act JSON: {commandId: unique ID (8-100 letters/digits/_/-), observationId, action, ref, value?}. Actions: click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, press. press uses value as key combination; other actions require a ref from the current observation. After any action, get a new snapshot. An unknown outcome must be reconciled, never blindly retried. Reusing commandId returns the saved receipt without performing it again. A delivered action does not prove the app saved a file.`;
+Only the app window selected by the person in Workbench is available; while none is selected for this conversation, a command answers status waiting_for_window and a window-picker card appears in the conversation for the person. snapshot returns observationId (id), snapshotId and qualified refs. act JSON: {commandId: unique ID (8-100 letters/digits/_/-), observationId, action, ref, value?}. Actions: click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, press. press uses value as key combination; other actions require a ref from the current observation. After any action, get a new snapshot. An unknown outcome must be reconciled, never blindly retried. Reusing commandId returns the saved receipt without performing it again. A delivered action does not prove the app saved a file.`;
 
 /** Reuses the existing sandbox-compatible Workbench file transport, without exposing owner tokens. */
 export class DesktopTool {
@@ -61,7 +62,16 @@ export class DesktopTool {
       else if (command === "reconcile" && request.args.length === 2) response = await this.service.reconcile(sessionId, payload!);
       else throw new Error(USAGE);
       result = { code: 0, stdout: JSON.stringify(response) + "\n", stderr: "" };
-    } catch (error) { result = { code: 1, stdout: "", stderr: `${error instanceof Error ? error.message : String(error)}\n` }; }
+    } catch (error) {
+      // 0.6.2 E2: no window chosen for this conversation yet: a card asks the person in the conversation, and the engine
+      // hears that it waits for them (not a failure). A window is never picked for the person.
+      if (error instanceof HttpError && error.code === "desktop_target") {
+        try {
+          const card = this.service.askForWindow(sessionId);
+          result = { code: 0, stdout: JSON.stringify({ status: "waiting_for_window", card: card.id, message: DESKTOP_WAITING }) + "\n", stderr: "" };
+        } catch (asked) { result = { code: 1, stdout: "", stderr: `${asked instanceof Error ? asked.message : String(asked)}\n` }; }
+      } else result = { code: 1, stdout: "", stderr: `${error instanceof Error ? error.message : String(error)}\n` };
+    }
     writeSpoolAnswer(dir, request.id, result);
   }
   hooks(base: BrowserEngineHooks): BrowserEngineHooks {
@@ -70,7 +80,7 @@ export class DesktopTool {
       writableRoots: session => [...base.writableRoots(session), this.spool(session)],
       // The server still requires a current human-selected target and exact observation for every action.
       allowsCommand: (id, command) => base.allowsCommand(id, command) || isPlainFindCommand(command.replaceAll("workbench-desktop", "workbench-find")) && command.includes("workbench-desktop"),
-      extraInstructions: session => [base.extraInstructions?.(session), `External app interaction uses workbench-desktop. If no app window is connected, ask the person to select it from the 외부 앱 menu. Do not bypass that selection with a raw desktop executable. ${USAGE}`].filter(Boolean).join("\n\n") };
+      extraInstructions: session => [base.extraInstructions?.(session), `External app interaction uses workbench-desktop. If no app window is connected to this conversation yet, workbench-desktop shows a window-picker card in the conversation and answers status "waiting_for_window": ask the person to pick the window on that card and end your turn; Workbench continues the conversation once they pick. Never pick a window yourself or bypass that selection with a raw desktop executable. ${USAGE}`].filter(Boolean).join("\n\n") };
   }
   close() { this.folders.stop(); this.unsubscribe(); }
 }

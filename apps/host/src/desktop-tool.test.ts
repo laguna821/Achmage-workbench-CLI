@@ -8,6 +8,7 @@ import { EventBus } from "./bus.ts";
 import { DesktopTool } from "./desktop-tool.ts";
 import type { DesktopService } from "./desktop-adapter.ts";
 import { findSessionName } from "./find-tool.ts";
+import { HttpError } from "./errors.ts";
 
 const dirs: string[] = [];
 const tools: DesktopTool[] = [];
@@ -78,5 +79,37 @@ describe("workbench-desktop's spool (A9): only live conversations, by a watcher"
     await new Promise((done) => setTimeout(done, 300));
     expect(existsSync(answer)).toBe(false);
     expect(asked).toEqual([]);
+  });
+});
+
+// 0.6.2 E2: no app window chosen for the conversation yet.
+describe("workbench-desktop before a window is chosen", () => {
+  it("answers that it waits for the person on the card (not a failure)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-desktoptool-"));
+    dirs.push(dir);
+    const sessions = new Map([["live", session("live")]]);
+    const asked: string[] = [];
+    const service = {
+      observe: async () => { throw new HttpError(403, "desktop_target", "외부 앱 메뉴에서 이 세션이 사용할 앱 창을 먼저 연결하세요."); },
+      askForWindow: (id: string) => { asked.push(id); return { id: "desktop-pick:card" }; },
+      release: () => undefined,
+    } as unknown as DesktopService;
+    const tool = new DesktopTool(dir, service, sessions, new EventBus(), { pollMs: 50 });
+    tools.push(tool);
+    tool.hooks(base).sessionEnv(sessions.get("live")!);
+    const answer = request(dir, "live");
+    expect(await until(() => existsSync(answer))).toBe(true);
+    const result = JSON.parse(readFileSync(answer, "utf8")) as { code: number; stdout: string; stderr: string };
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "waiting_for_window", card: "desktop-pick:card", message: expect.stringContaining("카드") });
+    expect(asked).toEqual(["live"]);
+  });
+
+  it("tells the engine about the card, and never to pick a window itself", () => {
+    const { hooks, sessions } = setup();
+    const text = hooks.extraInstructions?.(sessions.get("live")!) ?? "";
+    expect(text).toContain("waiting_for_window");
+    expect(text).toContain("Never pick a window yourself");
   });
 });

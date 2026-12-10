@@ -19,7 +19,7 @@ export async function handleDesktopHttp(req: IncomingMessage, res: ServerRespons
   else if (method === "POST" && p.join("/") === "take-over") value = service.takeOver();
   else if (p[0] === "sessions" && p[1]) {
     const id = decodeURIComponent(p[1]);
-    if (method === "PUT" && p.length === 2) { const input = await body(); value = await service.bind(id, String(input.windowId ?? ""), input.headed === true); }
+    if (method === "PUT" && p.length === 2) { const input = await body(); value = await service.bind(id, String(input.windowId ?? ""), input.headed === true, typeof input.cardId === "string" ? input.cardId : undefined); }
     else if (method === "DELETE" && p.length === 2) { service.release(id); value = { ok: true }; }
     else if (method === "POST" && p[2] === "snapshot" && p.length === 3) value = await service.observe(id);
     else if (method === "POST" && p[2] === "screenshot" && p.length === 3) value = await service.screenshot(id);

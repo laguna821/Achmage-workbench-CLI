@@ -220,7 +220,13 @@ const archived = new Map(manager.snapshot().works.map((work) => [work.id, Boolea
 // "찾는 길": vault notes join the search index (and follow the mirror); engines search it with workbench-find.
 void manager.finder.useVault(pkm.vault, bus);
 const find = new FindTool({ dataDir, finder: manager.finder, sessions: () => manager.view.sessions, bus });
-const desktop = new DesktopService(dataDir, store, { session: id => manager.view.sessions.get(id), item: (id, item) => manager.sink.upsertItem(id, item), image: (data, name, mime) => { const attachment = manager.attachments.save(data, name, mime); return { attachment, path: manager.attachments.path(attachment.id) }; } });
+const desktop = new DesktopService(dataDir, store, { session: id => manager.view.sessions.get(id), item: (id, item) => manager.sink.upsertItem(id, item), image: (data, name, mime) => { const attachment = manager.attachments.save(data, name, mime); return { attachment, path: manager.attachments.path(attachment.id) }; },
+  // 0.6.2 E2: the window-picker card — one per request; a pick on it continues the conversation as the person's request.
+  turn: id => manager.grantView(id)?.requestId ?? null,
+  findItem: (id, itemId) => manager.items(id).items.find(item => item.id === itemId),
+  resume: (id, text) => void manager.send(id, `desktop-${randomBytes(8).toString("hex")}`, text, [], null, null, "auto", { activate: false }).catch((error: unknown) => {
+    manager.sink.upsertItem(id, { kind: "notice", id: `desktop-resume:${randomBytes(6).toString("hex")}`, level: "error", text: `앱 창은 연결했지만 이어서 하라는 요청을 보내지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, at: Date.now() });
+  }) });
 const desktopTool = new DesktopTool(dataDir, desktop, manager.view.sessions, bus);
 const credentialTool = new CredentialTool({ dataDir, sessions: manager.view.sessions, bus, run: (sessionId, args) => credentials.run(sessionId, args), instructions: loginInstructions });
 // "리모콘" (channels/remote-tool.ts): workbench-remote, only for the conversations of a messenger's place; it answers through the channel (made below).
