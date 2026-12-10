@@ -106,7 +106,9 @@ const CODEX_KEY = /^[A-Za-z0-9_-]+$/;
 /**
  * Codex (`config` of thread/start, resume and fork). `configured`: the effective config's `mcp_servers` (config/read).
  * Without the person's tools every configured server is off for the thread, hooks are off (as 0.5.3), and so are Codex's
- * account connectors (`features.apps`, on by default in Codex 0.153; checked with `codex features list`). A local team
+ * account connectors and plugins (`features.apps`, `features.plugins`: both on by default in Codex 0.153 and able to bring
+ * their own tools; checked with `codex features list`). A kept list (고르기, one switch) turns them off too — the person
+ * chose servers, not them (0.6.2 re-check R1/R2). A local team
  * member: every server as the person configured it, minus the off list and outside a kept list; hooks off (0.5.8).
  * Otherwise only what the choice removes (outside a kept list, or off), and hooks unless kept; null when nothing.
  */
@@ -116,9 +118,10 @@ export function codexThreadOverrides(plan: ToolPlan, local: boolean, configured:
   const denied = new Set(plan.denied);
   const kept = (name: string) => (plan.only ? plan.only.includes(name) : true) && !denied.has(name);
   const key = (name: string) => `mcp_servers.${name}.enabled`;
-  if (!plan.personal) return { ...Object.fromEntries(listed.map((name) => [key(name), false])), "features.codex_hooks": false, "features.apps": false };
-  if (local) return { ...Object.fromEntries(listed.map((name) => [key(name), kept(name) && servers[name]?.enabled !== false])), "features.codex_hooks": false };
-  const out: Record<string, boolean> = { ...Object.fromEntries(listed.filter((name) => !kept(name)).map((name) => [key(name), false])), ...(plan.hooks ? {} : { "features.codex_hooks": false }) };
+  const extras = { "features.apps": false, "features.plugins": false };
+  if (!plan.personal) return { ...Object.fromEntries(listed.map((name) => [key(name), false])), "features.codex_hooks": false, ...extras };
+  if (local) return { ...Object.fromEntries(listed.map((name) => [key(name), kept(name) && servers[name]?.enabled !== false])), "features.codex_hooks": false, ...(plan.only ? extras : {}) };
+  const out: Record<string, boolean> = { ...Object.fromEntries(listed.filter((name) => !kept(name)).map((name) => [key(name), false])), ...(plan.hooks ? {} : { "features.codex_hooks": false }), ...(plan.only ? extras : {}) };
   return Object.keys(out).length ? out : null;
 }
 

@@ -313,7 +313,7 @@ describe("fourth look F3: under a grant the engine starts without the person's o
     const rows = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.method);
     expect(rows.map((row) => [row.method, row.config])).toEqual([
       ["thread/start", null],
-      ["thread/fork", { "mcp_servers.fixture.enabled": false, "features.codex_hooks": false, "features.apps": false }],
+      ["thread/fork", { "mcp_servers.fixture.enabled": false, "features.codex_hooks": false, "features.apps": false, "features.plugins": false }],
     ]);
   }, 60_000);
 

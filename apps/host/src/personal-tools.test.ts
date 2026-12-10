@@ -139,8 +139,8 @@ describe("Claude: what is configured for a folder, and the status probe (M3)", (
 describe("Codex: thread config overrides", () => {
   const configured = { achmage: { command: "a" }, lightpanda: { command: "b" }, "odd.name": { command: "c" }, sleeping: { command: "d", enabled: false } };
   it("without the person's tools: every server off, hooks off (as 0.5.3), and Codex's account apps off (M2)", () => {
-    expect(codexThreadOverrides(toolPlan(false, plain), false, configured)).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false, "features.codex_hooks": false, "features.apps": false });
-    expect(codexThreadOverrides(toolPlan(true, { local: false, concerned: true }), false, configured)).toMatchObject({ "features.apps": false, "features.codex_hooks": false });
+    expect(codexThreadOverrides(toolPlan(false, plain), false, configured)).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false, "features.codex_hooks": false, "features.apps": false, "features.plugins": false });
+    expect(codexThreadOverrides(toolPlan(true, { local: false, concerned: true }), false, configured)).toMatchObject({ "features.apps": false, "features.plugins": false, "features.codex_hooks": false });
   });
   it("예: nothing to pass", () => {
     expect(codexThreadOverrides(toolPlan(true, plain), false, configured)).toBeNull();
@@ -150,8 +150,8 @@ describe("Codex: thread config overrides", () => {
     expect(codexThreadOverrides(toolPlan({ on: true, hooks: true, off: ["lightpanda"] }, plain), false, configured)).toEqual({ "mcp_servers.lightpanda.enabled": false });
   });
   it("a kept list (M1): every configured name not kept is off, whether the screen ever showed it or not", () => {
-    expect(codexThreadOverrides(toolPlan(kept(["achmage"], true), plain), false, configured)).toEqual({ "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false });
-    expect(codexThreadOverrides(toolPlan(kept([], true), plain), false, configured)).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false });
+    expect(codexThreadOverrides(toolPlan(kept(["achmage"], true), plain), false, configured)).toEqual({ "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false, "features.apps": false, "features.plugins": false });
+    expect(codexThreadOverrides(toolPlan(kept([], true), plain), false, configured)).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "mcp_servers.sleeping.enabled": false, "features.apps": false, "features.plugins": false });
   });
   it("a local team member: each server as configured (on unless disabled there) minus the off list, hooks off (as 0.5.8)", () => {
     expect(codexThreadOverrides(toolPlan({ on: false, hooks: false, off: ["lightpanda"] }, { local: true, concerned: true }), true, configured)).toEqual({

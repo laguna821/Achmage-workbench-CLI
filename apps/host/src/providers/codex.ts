@@ -309,15 +309,18 @@ export class CodexAdapter implements ProviderAdapter {
     return { plan, local, key: `${local}|${planKey(plan)}` };
   }
 
-  /** thread/start or thread/resume with the overrides; a Codex that refuses the hooks key is asked again without it. */
+  /**
+   * thread/start or thread/resume with the overrides; a Codex that refuses a feature key (hooks, apps, plugins — older
+   * versions do not know all of them) is asked again with the server switches only.
+   */
   private async threadRequest(method: "thread/start" | "thread/resume" | "thread/fork", params: Record<string, unknown>, config: Record<string, boolean> | null) {
     const rpc = this.rpc!;
     if (!config) return rpc.request<ThreadStartResponse>(method, params);
     try {
       return await rpc.request<ThreadStartResponse>(method, { ...params, config });
     } catch (error) {
-      if (!("features.codex_hooks" in config) || !rpc.running) throw error;
-      const { ["features.codex_hooks"]: _hooks, ...servers } = config;
+      if (!Object.keys(config).some((name) => name.startsWith("features.")) || !rpc.running) throw error;
+      const servers = Object.fromEntries(Object.entries(config).filter(([name]) => !name.startsWith("features.")));
       return rpc.request<ThreadStartResponse>(method, { ...params, ...(Object.keys(servers).length ? { config: servers } : {}) });
     }
   }
@@ -423,7 +426,8 @@ export class CodexAdapter implements ProviderAdapter {
     return this.outsideTurn(async (rpc) => {
       const read = await rpc.request<ConfigReadResponse>("config/read", {});
       const config = read.config as { mcp_servers?: unknown; features?: { apps?: unknown } };
-      return { servers: config.mcp_servers && typeof config.mcp_servers === "object" ? config.mcp_servers as Record<string, unknown> : {}, apps: config.features?.apps === true };
+      // config/read leaves defaults out, and apps are on by default in Codex 0.153: on unless the config says false.
+      return { servers: config.mcp_servers && typeof config.mcp_servers === "object" ? config.mcp_servers as Record<string, unknown> : {}, apps: config.features?.apps !== false };
     });
   }
 

@@ -230,7 +230,7 @@ describe("the public default loads no personal MCP servers or hooks (owner 2026-
     const s = session("s-cx-mcp", "codex");
     await adapter.send(s, work(cwd), "안녕", "x-1");
     expect(await until(() => turnEnds(items, s.id) === 1)).toBe(true);
-    expect(starts().filter((entry) => entry.engine === "codex")[0]!.config).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "features.codex_hooks": false, "features.apps": false });
+    expect(starts().filter((entry) => entry.engine === "codex")[0]!.config).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "features.codex_hooks": false, "features.apps": false, "features.plugins": false });
     expect(adapter.status().personalTools).toBe(false);
     personal = true;
     adapter.personalToolsChanged();
