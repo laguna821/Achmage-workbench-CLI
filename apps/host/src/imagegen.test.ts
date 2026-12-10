@@ -81,6 +81,15 @@ function setup(dir = tempDir("wb-imagegen-")) {
 const images = (manager: SessionManager, sessionId: string) =>
   manager.items(sessionId).items.filter((item): item is ImageItem => item.kind === "image");
 
+const until = async (what: () => boolean, ms = 5_000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (what()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
+};
+
 describe("picture bytes", () => {
   it("takes the file Codex saved, else the base64 data, and only real images", () => {
     const dir = tempDir("wb-imagegen-bytes-");
@@ -230,10 +239,17 @@ describe("drawing", () => {
     await manager.images.draw(chat.id, { requestId: "d3", brief: "두 번째" });
     expect(codex.sent[1]?.sessionId).toBe(helper.id);
     expect(manager.snapshot().sessions.filter((session) => session.provider === "codex")).toHaveLength(1);
-    // While it draws, another drawing waits for it (unless a new session is asked for).
-    await expect(manager.images.draw(chat.id, { requestId: "d4", brief: "세 번째" })).rejects.toThrow(/앞선 그림/);
+    // While it draws, another drawing waits its turn (0.6.2; it was refused before) — unless a new session is asked for.
+    const queued = await manager.images.draw(chat.id, { requestId: "d4", brief: "세 번째" });
+    expect(queued.image).toMatchObject({ status: "drawing", queued: true, drawSessionId: helper.id });
+    expect(codex.sent).toHaveLength(2);
     const parallel = await manager.images.draw(chat.id, { requestId: "d5", brief: "세 번째", via: "new" });
     expect(parallel.image.drawSessionId).not.toBe(helper.id);
+    // The drawing it waited for ends (without a picture): it goes to the same drawing session.
+    codex.end(helper.id);
+    expect(await until(() => codex.sent.length === 4)).toBe(true);
+    expect(codex.sent[3]).toMatchObject({ sessionId: helper.id });
+    expect(manager.images.get("d4").queued).toBeUndefined();
     // The new session is the work's drawing session from now on; a busy Codex conversation can
     // draw through it too.
     codex.end(parallel.image.drawSessionId);
@@ -259,6 +275,43 @@ describe("drawing", () => {
     const again = new SessionManager(new Store(join(dir, "state.sqlite")), new EventBus(), { hostId: "h", hostLabel: "노트북", managedWorksDir: join(dir, "works"), dataDir: dir });
     expect(again.images.get("e3")).toMatchObject({ status: "failed", error: expect.stringContaining("다시 시작") });
     expect(again.items(session.id).items.find((item): item is ImageItem => item.kind === "image" && item.image.id === "e3")?.image.status).toBe("failed");
+  });
+
+  it("the work's drawing session takes drawings one after another in a bounded line (0.6.2)", async () => {
+    const { manager, codex, work, dir, store } = setup();
+    const chat = manager.createSession(work.id, { provider: "claude" });
+    const helper = (await manager.images.draw(chat.id, { requestId: "q0", brief: "첫째" })).image.drawSessionId;
+    manager.images.queueLimit = 2;
+    for (const n of [1, 2]) expect((await manager.images.draw(chat.id, { requestId: `q${n}`, brief: `${n}번째` })).image).toMatchObject({ queued: true, drawSessionId: helper });
+    await expect(manager.images.draw(chat.id, { requestId: "q3", brief: "셋째" })).rejects.toThrow(/2장이 이미 기다립니다/);
+    // "다시 그리기" names the drawing session itself: it waits too (the line is full, so here it is refused the same way).
+    await expect(manager.images.draw(chat.id, { requestId: "q3b", brief: "다시", via: helper })).rejects.toThrow(/기다립니다/);
+    expect(codex.sent).toHaveLength(1);
+    // The cards say which wait; the drawing session has no card of a drawing before its turn.
+    expect(images(manager, chat.id).map((item) => [item.image.id, item.image.queued ?? false])).toEqual([["q0", false], ["q1", true], ["q2", true]]);
+    expect(images(manager, helper).map((item) => item.image.id)).toEqual(["q0"]);
+
+    // The first is drawn: the next goes, in order.
+    manager.sink.image?.(helper, { id: "ig_q0", status: "completed", result: png(8, 8).toString("base64"), savedPath: null, revisedPrompt: null, failure: null });
+    codex.end(helper);
+    expect(await until(() => codex.sent.length === 2)).toBe(true);
+    expect(codex.sent[1]!.text).toContain("1번째");
+    expect(images(manager, helper).map((item) => item.image.id)).toEqual(["q0", "q1"]);
+
+    // One that waits too long fails with why, and never reaches the drawing session.
+    manager.images.queueWaitMs = 0;
+    expect(await until(() => manager.images.get("q2").status === "failed", 3_000)).toBe(true);
+    expect(manager.images.get("q2")).toMatchObject({ error: expect.stringContaining("오래 끝나지 않아") });
+    expect(manager.images.get("q2").queued).toBeUndefined();
+    expect(images(manager, helper).map((item) => item.image.id)).toEqual(["q0", "q1"]);
+
+    // A drawing still waiting when the app stops says so after the restart (in the conversation that asked).
+    manager.images.queueWaitMs = 600_000;
+    await manager.images.draw(chat.id, { requestId: "q4", brief: "넷째" });
+    store.close();
+    const again = new SessionManager(new Store(join(dir, "state.sqlite")), new EventBus(), { hostId: "h", hostLabel: "노트북", managedWorksDir: join(dir, "works"), dataDir: dir });
+    expect(again.images.get("q4")).toMatchObject({ status: "failed", error: expect.stringContaining("다시 시작") });
+    expect(again.images.get("q4").queued).toBeUndefined();
   });
 
   it("a busy Codex conversation does not take a drawing, and nothing is steered in", async () => {

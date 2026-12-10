@@ -67,6 +67,7 @@ import { EventHub } from "./event-hub.ts";
 import { gatewayChannels } from "./channels/gateway.ts";
 import { RemoteTool } from "./channels/remote-tool.ts";
 import { PeerDesk, PeerTool, peerScrub } from "./peer-read.ts";
+import { DrawTool } from "./draw-tool.ts";
 import { gatewayBots } from "./bots/gateway.ts";
 import { GrantBroker } from "./bots/grant-broker.ts";
 import { handleGrants, type GrantRig } from "./bots/grant-http.ts";
@@ -250,7 +251,11 @@ const bots = gatewayBots({ dataDir, store, bus, manager, projects, scrub: peerSc
     offerLesson: (expertId, text, evidence, by) => { experts.offer(expertId, text, evidence, by); return { name: experts.get(expertId).name }; },
     present: (sessionId) => manager.notifications.visible(sessionId),
   } });
-const engineHooks = bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks())))))));
+// "그림을 말로" (0.6.2 B3, draw-tool.ts): workbench-draw for Claude and Gemini conversations (the work's Codex drawing session
+// draws; the card shows where it was asked) and one line for Codex conversations, while Codex can draw.
+const drawTool = new DrawTool({ dataDir, sessions: () => manager.view.sessions, bus, images: manager.images, codex: () => manager.engineStatus("codex"),
+  hide: (id, name, value) => (value ? credentials.scrubber.set(id, name, [value]) : credentials.scrubber.remove(id)) });
+const engineHooks = drawTool.hooks(bots.team.hooks(bots.tool.hooks(peerTool.hooks(remoteTool.hooks(credentialTool.hooks(desktopTool.hooks(withFindTool(browse.engineHooks(), find.engineHooks()))))))));
 pkm.findInstructions = findToolInstructions;
 
 // 허락 범위 (0.5.7 B2, bots/grant-broker.ts): grants, the conversations under them, the one rule function the three
@@ -306,7 +311,7 @@ const grantBroker = new GrantBroker({
   member: (sessionId) => Boolean(manager.view.sessions.get(sessionId)?.teamMember),
   gatewayServers: (sessionId) => {
     const session = manager.view.sessions.get(sessionId);
-    return session?.provider === "gemini" ? [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)].map((server) => server.name) : [];
+    return session?.provider === "gemini" ? [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session), ...drawTool.mcpServers(session)].map((server) => server.name) : [];
   },
 });
 bots.provisions.hooks.inspectMembers = async (team, approvedRoles, memberId) => {
@@ -528,7 +533,8 @@ manager.registerAdapter(
     // Workbench's own tools reach every engine as commands on its PATH (workbench-find, workbench-peers, …);
     // "이 프로젝트의 다른 대화 읽기" also goes to agy as an MCP server in session/new (list_conversations /
     // read_conversation, peer-read.ts), named for this conversation.
-    mcpServers: (session) => [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session)],
+    // (0.6.2 B3) workbench-draw too, while Codex can draw (draw_picture describes itself: agy's instructions stay two lines).
+    mcpServers: (session) => [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session), ...drawTool.mcpServers(session)],
     launch: pkm.codexLaunch,
     protectedRoots: () => pkm.protectedRoots(),
     sessionRoots: (sessionId) => experts.sessionRoots(manager.view.sessions.get(sessionId)),
@@ -886,6 +892,7 @@ async function stop() {
   credentialTool.close();
   remoteTool.close();
   peerTool.close();
+  drawTool.close();
   talkWire.close();
   askWire.close();
   tableWire.close();

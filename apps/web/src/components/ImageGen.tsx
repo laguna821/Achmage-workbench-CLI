@@ -36,7 +36,8 @@ export type DrawState = { on: boolean; choice: DrawChoice; via: string | null };
 /**
  * "그림" in the composer's left slot. On, the next request is drawn with GPT Image through Codex
  * (then it turns off again; the template and shape are remembered). In a Claude conversation the
- * work's Codex session draws, and the picture still shows here.
+ * work's Codex session draws, and the picture still shows here. (0.6.2) Asked in words, every
+ * engine draws too (Claude and Gemini with workbench-draw): the switch is for choosing up front.
  */
 export function DrawPill({
   state,
@@ -75,7 +76,7 @@ export function DrawPill({
         className={`plain-select feature-pill draw-pill${value.on ? " on" : ""}`}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        title={value.on ? `다음 요청을 그림으로 그립니다 · ${drawerLabel(state, provider, value.via)}` : "그림 그리기 · GPT Image (Codex 전용)"}
+        title={value.on ? `다음 요청을 그림으로 그립니다 · ${drawerLabel(state, provider, value.via)}` : "그림 그리기 · GPT Image (Codex 전용) · 말로 그려 달라고 해도 그립니다"}
       >
         <Icon name="image" size={14} />
         <span className="pill-label">그림</span>
@@ -92,7 +93,11 @@ export function DrawPill({
               <span className="draw-switch-track" aria-hidden />
               <span>다음 요청을 그림으로</span>
             </label>
-            {unavailable ? <div className="draw-note warn">이 컴퓨터의 Codex에서는 그림 기능을 쓸 수 없습니다. 연결에서 Codex 로그인과 버전을 확인해 주세요.</div> : null}
+            {unavailable ? (
+              <div className="draw-note warn">이 컴퓨터의 Codex에서는 그림 기능을 쓸 수 없습니다. 연결에서 Codex 로그인과 버전을 확인해 주세요.</div>
+            ) : (
+              <div className="draw-note draw-words">말로 「그려 줘」라고 해도 그립니다. 이 스위치는 템플릿·비율을 미리 고를 때 씁니다.</div>
+            )}
             <div className="menu-label draw-label">
               템플릿
               <button type="button" className="link" onClick={() => setManaging(true)}>
@@ -287,7 +292,9 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
     }
   };
   const shape = info.aspect === "landscape" ? "3 / 2" : info.aspect === "portrait" ? "2 / 3" : "1 / 1";
-  const status = info.status === "drawing" ? (drawer?.status === "awaitingApproval" ? "Codex 대화가 승인을 기다립니다" : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
+  // (0.6.2) Waiting for an earlier picture of the same drawing session: not drawing yet, and nothing of its own to stop.
+  const waiting = info.status === "drawing" && info.queued === true;
+  const status = info.status === "drawing" ? (waiting ? "앞선 그림을 기다리는 중…" : drawer?.status === "awaitingApproval" ? "Codex 대화가 승인을 기다립니다" : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
   const meta = [info.template, info.aspect !== "auto" ? ASPECT_LABEL[info.aspect] : null, info.transparent ? "투명" : null, info.width ? `${info.width}×${info.height}` : null].filter(Boolean).join(" · ");
   return (
     <figure className={`image-card status-${info.status}`} data-image-id={info.id}>
@@ -301,8 +308,8 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
           {picture.url && !imageFailed ? <img src={picture.url} alt={info.brief} onError={() => setImageFailed(true)} decoding="async" /> : <span className="image-card-wait" role={picture.error || imageFailed ? "alert" : "status"}>{picture.error ?? (imageFailed ? "그림을 표시하지 못했습니다. 원본 파일을 확인해 주세요." : "그림을 불러오는 중…")}</span>}
         </button>
       ) : info.status === "drawing" ? (
-        <div className="image-card-wait drawing" style={{ aspectRatio: shape }} role="status" aria-label="그림을 그리는 중">
-          <span className="spinner" /> GPT Image
+        <div className="image-card-wait drawing" style={{ aspectRatio: shape }} role="status" aria-label={waiting ? "앞선 그림을 기다리는 중" : "그림을 그리는 중"}>
+          <span className="spinner" /> {waiting ? "차례를 기다림" : "GPT Image"}
         </div>
       ) : (
         <div className="image-card-error" role="alert">{info.error ?? "그리지 못했습니다."}</div>
@@ -350,7 +357,7 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
             </button>
           </>
         ) : null}
-        {info.status === "drawing" && drawer ? (
+        {info.status === "drawing" && drawer && !waiting ? (
           <button type="button" className="button small" onClick={() => void stopSession(drawer.id).catch((error: Error) => say(error.message))}>
             멈춤
           </button>

@@ -41,6 +41,8 @@
 //          rest of fake-remote.mjs — workbench-remote through Bash, then one line (or [[선택: …]])
 //   "코덱스에서 한 작업 보고 이어서" (or 클로드 / 다른 대화): fake-peers.mjs — workbench-peers list and read
 //          through Bash, then an answer naming what it read and whether it was told about the tool
+//   "… 개념도 그려 줘" (a picture word and 그려 줘): fake-draw.mjs — workbench-draw through Bash when told about it
+//          (and `wait` while it is drawing), then the saved file's path
 //   "[[crash]]"  the process dies in the middle of the turn: it adds part of an edit to the working
 //          copy the request names, streams a few lines (about 2.5 s), then exits without a result.
 //          "[[crash-once]]", or "충돌:N" in a linked-session goal at hand-over N: the same, once per
@@ -78,6 +80,7 @@ import { casesTurn } from "./fake-cases.mjs";
 import { talkTurn } from "./fake-talk.mjs";
 import { askTurn } from "./fake-ask.mjs";
 import { tableTurn } from "./fake-table.mjs";
+import { drawTurn } from "./fake-draw.mjs";
 /** A talk or the creator 해 보자 starts (fake-talk.mjs): their words name 명령 and 맥락, so the demos leave them alone. */
 const talkText = (text) => text.includes("[커피챗 · 대화 지침") || text.includes("입구: 커피챗에서") || /* 0.5.8 54a 원탁 (fake-table.mjs) */ text.includes("[원탁 · ");
 import { SAMPLE_COMMAND, SAMPLE_FILE, SAMPLE_FILE_TEXT, SAMPLE_OUTPUT, SAMPLE_PLAN, SAMPLE_REPLY, SAMPLE_THINKING } from "./sample-reply.mjs";
@@ -642,6 +645,20 @@ async function runTurn(text) {
     send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
     return result;
   }) : null;
+  // "… 개념도 그려 줘" (fake-draw.mjs, 0.6.2 B3): workbench-draw through Bash when told about it, then the saved path.
+  const drawAnswer = remoteAnswer === null && peerAnswer === null && talkAnswer === null && creatorAnswer === null && teamAnswer === null && casesAnswer === null ? await drawTurn(text, async (line) => {
+    const toolId = `toolu_${randomUUID().slice(0, 8)}`;
+    const input = { command: line, description: "그림 그리기" };
+    send({ type: "assistant", message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model: MODEL, content: [{ type: "tool_use", id: toolId, name: "Bash", input }], stop_reason: "tool_use", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: used } }, parent_tool_use_id: null, ...base() });
+    let allowed = permissionMode === "bypassPermissions" || permissionMode === "dontAsk";
+    if (!allowed) {
+      const answerToTool = await ask({ subtype: "can_use_tool", tool_name: "Bash", input, tool_use_id: toolId, decision_reason: "명령 실행은 확인이 필요합니다" });
+      allowed = answerToTool?.behavior === "allow";
+    }
+    const result = allowed ? await runCommand(line) : { code: 1, output: "The user declined this action." };
+    send({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: result.output, is_error: result.code !== 0 }] }, parent_tool_use_id: null, ...base() });
+    return result;
+  }, appendSystemPrompt) : null;
   if (!(text.trim() === "/compact")) {
     const steer = text.startsWith("[steer]") ? `이어서 받은 요청을 반영합니다: ${text.slice(7)}\n\n` : "";
     const skill = text.match(/^\/정리(?:\s+(.*))?$/s);
@@ -686,6 +703,8 @@ async function runTurn(text) {
       chunks.push({ text: teamAnswer, wait: 30 });
     } else if (casesAnswer !== null) {
       chunks.push({ text: casesAnswer, wait: 30 });
+    } else if (drawAnswer !== null) {
+      chunks.push({ text: drawAnswer, wait: 30 });
     } else if (linked) {
       for (const line of linked) chunks.push({ text: `${line}\n`, wait: 40 });
       // "천천히" / "길게": the same reply, then a tail (about 2 s / 8 s) to have time to act meanwhile.

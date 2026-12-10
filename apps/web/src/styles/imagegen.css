@@ -156,6 +156,14 @@
   color: var(--amber-text);
 }
 
+/* (0.6.2) Under the switch: a plain hint that asking in words draws too. */
+.draw-note.draw-words {
+  margin-top: 0;
+  padding-top: 0;
+  padding-bottom: var(--space-2xs);
+  background: none;
+}
+
 .draw-manager {
   display: flex;
   flex-direction: column;

@@ -89,7 +89,7 @@ function ask(args, input) {
   } catch {
     return { code: 1, stdout: "", stderr: "__NAME__: 이 턴은 읽기 전용이라 쓸 수 없습니다. 다음 요청에서 다시 해 보세요.\n" };
   }
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + __WAIT_MS__;
   while (Date.now() < deadline) {
     if (existsSync(response)) {
       let result;
@@ -100,7 +100,7 @@ function ask(args, input) {
     Atomics.wait(sleeper, 0, 0, 30);
   }
   rmSync(request, { force: true });
-  return { code: 1, stdout: "", stderr: "__NAME__: Workbench가 1분 동안 답하지 않았습니다. 사용자에게 알리세요.\n" };
+  return { code: 1, stdout: "", stderr: "__NAME__: Workbench가 __WAIT_TEXT__ 동안 답하지 않았습니다. 사용자에게 알리세요.\n" };
 }
 
 /** MCP over stdio (newline-delimited JSON-RPC): initialize, tools/list, tools/call (the tail's TOOLS and call), ping. */
@@ -284,7 +284,12 @@ export type ConversationToolSpec = {
   kindsOf?: (session: Session) => string[];
   /** (0.5.7 D1) More environment for an eligible conversation (not authority: a listing hint for the wrapper). */
   moreEnv?: (session: Session) => Record<string, string>;
+  /** (0.6.2) How long the command waits for the gateway's answer; absent: one minute (workbench-draw waits for a picture). */
+  waitMs?: number;
 };
+
+/** A wait in the wrapper's words: "1분", "100초". */
+const waitText = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000}분` : `${Math.round(ms / 1000)}초`);
 
 /** (0.5.7 D1) Which expert conversations the tool reaches: set by the cases unit (`BotTool.attachExperts`); none before. */
 type ExpertReach = { eligible: ((session: Session) => boolean) | null;
@@ -348,6 +353,7 @@ export class ConversationTool {
     const script = join(this.bin, `${spec.name}.mjs`);
     const source = (WRAPPER_CORE + spec.tail)
       .replace("__ROOT__", () => JSON.stringify(this.root)).replace("__USAGE__", () => JSON.stringify(spec.usage)).replace("__MAX_INPUT__", () => String(spec.maxInput))
+      .replace("__WAIT_MS__", () => String(spec.waitMs ?? 60_000)).replace("__WAIT_TEXT__", () => waitText(spec.waitMs ?? 60_000))
       .replaceAll("__NAME__", () => spec.name).replaceAll("__ENV__", () => spec.env).replaceAll("__NOT_HERE__", () => spec.notHere);
     writeFileSync(script, source);
     writeFileSync(join(this.bin, spec.name), launcherSource(process.execPath, script), { mode: 0o755 });

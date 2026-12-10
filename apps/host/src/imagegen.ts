@@ -29,6 +29,9 @@ import type { EngineImage } from "./providers/types.ts";
 // the gateway copies it into the work folder (images/<date>-<slug>.png) and shows it as a card in
 // the conversation that asked — also when that is a Claude conversation, which draws through a
 // Codex session of the same work.
+// (0.6.2 B3) A Claude or Gemini conversation's engine asks for a drawing itself (`workbench-draw`, draw-tool.ts), and the
+// work's drawing session takes drawings one after another: a drawing that comes while it draws waits for it (bounded in
+// number and time) instead of being refused.
 
 /** What drawing needs from the session manager (sessions.ts wires it). */
 export type ImageHost = {
@@ -57,6 +60,8 @@ const MAX_JOBS = 300;
 const MAX_IMAGE_BYTES = 60_000_000;
 /** Name of the Codex session that draws for a work's Claude conversations. */
 export const HELPER_PURPOSE = "그림";
+
+const free = (session: Session) => session.status === "idle" || session.status === "error";
 
 /** What the bytes are, by their first bytes (never by a name an engine chose). */
 export function sniffImage(data: Buffer): ImageKind | null {
@@ -217,6 +222,17 @@ export class ImageGen {
   private readonly turns = new Map<string, string>();
   /** Image items of the engine already taken (a repeated notification draws no second card) */
   private readonly handled = new Set<string>();
+  /** (0.6.2) Drawing session -> the drawings waiting for it, oldest first. */
+  private readonly waiting = new Map<string, string[]>();
+  private waitTimer: NodeJS.Timeout | null = null;
+  /** (0.6.2) Drawing -> whoever waits for it to end (workbench-draw). */
+  private readonly settlers = new Map<string, Set<() => void>>();
+  /** (0.6.2) Drawing -> the further pictures its turn drew (the image tool called again). */
+  private readonly extras = new Map<string, string[]>();
+  /** How many drawings may wait for one drawing session, how long one may wait, how often the line is looked at. */
+  queueLimit = 4;
+  queueWaitMs = 10 * 60_000;
+  queueTickMs = 500;
 
   constructor(host: ImageHost, dataDir: string) {
     this.host = host;
@@ -263,10 +279,40 @@ export class ImageGen {
     return job;
   }
 
+  /** (0.6.2) The drawings a conversation asked for that are still drawing (or waiting to). */
+  drawing(originId: string): ImageInfo[] {
+    return [...this.jobs.values()].filter((job) => job.originSessionId === originId && job.status === "drawing");
+  }
+
+  /** (0.6.2) A drawing and the further pictures its turn drew, as they are now. */
+  pictures(id: string): ImageInfo[] {
+    const job = this.jobs.get(id);
+    return job ? [job, ...(this.extras.get(id) ?? []).flatMap((extra) => this.jobs.get(extra) ?? [])] : [];
+  }
+
+  /** (0.6.2) The drawing once it is drawn or failed, or as it is after `ms` (still drawing). */
+  settle(id: string, ms: number): Promise<ImageInfo> {
+    const job = this.get(id);
+    if (job.status !== "drawing" || ms <= 0) return Promise.resolve(job);
+    return new Promise((resolve) => {
+      const waiters = this.settlers.get(id) ?? new Set<() => void>();
+      this.settlers.set(id, waiters);
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        if (!waiters.size && this.settlers.get(id) === waiters) this.settlers.delete(id);
+        resolve(this.jobs.get(id) ?? job);
+      };
+      const timer = setTimeout(done, ms);
+      waiters.add(done);
+    });
+  }
+
   /**
    * Draw: Codex conversations draw themselves; Claude conversations through the work's drawing
    * session (or the Codex session the user picked). The card shows in the conversation that asked
-   * at once, and in the drawing session after its request.
+   * at once, and in the drawing session after its request. (0.6.2) While the work's drawing session
+   * draws, a drawing for it waits its turn (its card says so) instead of being refused.
    */
   async draw(originId: string, request: DrawRequest): Promise<DrawResult> {
     const origin = this.host.session(originId);
@@ -288,7 +334,11 @@ export class ImageGen {
     if (request.templateId && !template) throw new HttpError(404, "template_not_found", "그림 템플릿을 찾지 못했습니다.");
     const aspect = isImageAspect(request.aspect) ? request.aspect : "auto";
     const transparent = Boolean(request.transparent);
-    const drawer = this.drawerFor(origin, work, request.via ?? null);
+    const { session: drawer, shared } = this.drawerFor(origin, work, request.via ?? null);
+    // (0.6.2) The work's drawing session is drawing (or drawings wait for it already): this one waits its turn.
+    const line = this.waiting.get(drawer.id) ?? [];
+    const wait = shared && (!free(drawer) || this.turns.has(drawer.id) || line.length > 0);
+    if (wait && line.length >= this.queueLimit) throw new HttpError(409, "draw_queue_full", `앞선 그림 뒤에 ${line.length}장이 이미 기다립니다. 그 그림들이 끝난 뒤에 다시 그려 주세요.`);
     const prompt = assembleImagePrompt({ brief, template, rules, aspect });
     const info: ImageInfo = {
       id,
@@ -297,6 +347,7 @@ export class ImageGen {
       originSessionId: origin.id,
       drawSessionId: drawer.id,
       status: "drawing",
+      ...(wait ? { queued: true } : {}),
       brief,
       template: template?.name ?? null,
       templateId: template?.id ?? null,
@@ -313,55 +364,124 @@ export class ImageGen {
       error: null,
       createdAt: Date.now(),
       finishedAt: null,
+      ...(request.by === "engine" ? { by: "engine" as const } : {}),
     };
     this.save(info);
-    this.turns.set(drawer.id, id);
-    if (drawer.id !== origin.id) this.host.upsertItem(origin.id, this.item(info));
-    const from = drawer.id !== origin.id ? { sessionId: origin.id, label: `${work.title} · ${origin.purpose} (${PROVIDER_LABEL[origin.provider]})` } : null;
+    if (wait) {
+      // Shown at once where it was asked; the drawing session shows it when its turn comes.
+      this.host.upsertItem(origin.id, this.item(info));
+      this.waiting.set(drawer.id, [...line, id]);
+      this.watchLine();
+      return { duplicate: false, image: info };
+    }
+    await this.start(id);
+    return { duplicate: false, image: this.jobs.get(id)! };
+  }
+
+  /**
+   * Send a drawing to its drawing session: at once, or when its turn in the line came. Throws when it could not be
+   * sent (its card says why).
+   */
+  private async start(id: string) {
+    let job = this.jobs.get(id)!;
+    const drawerId = job.drawSessionId;
+    // Before anything is awaited: from now on the session counts as drawing this one.
+    this.turns.set(drawerId, id);
+    if (job.queued) {
+      job = { ...job };
+      delete job.queued;
+      this.save(job);
+    }
+    const origin = this.host.session(job.originSessionId);
+    if (drawerId !== job.originSessionId && origin) this.host.upsertItem(origin.id, this.item(job));
+    const work = this.host.work(job.workId, job.workspaceId);
+    const from = drawerId !== job.originSessionId && origin ? { sessionId: origin.id, label: `${work?.title ?? ""} · ${origin.purpose} (${PROVIDER_LABEL[origin.provider]})` } : null;
     try {
-      const sent = await this.host.send(drawer.id, id, brief, from, { engineText: drawingInstruction({ prompt, transparent }), draw: { template: info.template, aspect } });
+      const sent = await this.host.send(drawerId, id, job.brief, from, { engineText: drawingInstruction({ prompt: job.prompt, transparent: job.transparent }), draw: { template: job.template, aspect: job.aspect, ...(job.by ? { by: job.by } : {}) } });
       if (sent.duplicate) throw new HttpError(409, "request_id_conflict", "같은 요청을 이미 보냈습니다.");
     } catch (error) {
-      this.turns.delete(drawer.id);
+      if (this.turns.get(drawerId) === id) this.turns.delete(drawerId);
       this.finish(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
-    const after = this.host.session(drawer.id);
+    const after = this.host.session(drawerId);
     if (after?.status === "error" && this.jobs.get(id)?.status === "drawing") {
-      this.turns.delete(drawer.id);
+      if (this.turns.get(drawerId) === id) this.turns.delete(drawerId);
       this.finish(id, { status: "failed", error: `Codex에 보내지 못했습니다${after.lastError ? `: ${after.lastError}` : "."}` });
     } else {
       // The picture may already be in (a quick engine): show what the drawing is now.
       this.publish(this.jobs.get(id)!);
     }
-    return { duplicate: false, image: this.jobs.get(id)! };
   }
 
-  private drawerFor(origin: Session, work: Work, via: string | null): Session {
+  /**
+   * (0.6.2) The line of a drawing session: drawings that can no longer be drawn fail with why, and the oldest goes once
+   * the session is free (no turn running, none of the drawings on its way).
+   */
+  private pump(drawerId: string) {
+    const line = this.waiting.get(drawerId);
+    if (!line) return;
+    const drawer = this.host.session(drawerId);
+    const now = Date.now();
+    const kept: string[] = [];
+    for (const id of line) {
+      const job = this.jobs.get(id);
+      if (!job || job.status !== "drawing") continue;
+      const why = !drawer || drawer.archivedAt ? "그림을 그릴 Codex 대화가 없어져 그리지 못했습니다. 다시 그려 주세요." : now - job.createdAt > this.queueWaitMs ? "앞선 그림이 오래 끝나지 않아 그리지 않았습니다. 다시 그려 주세요." : null;
+      if (why) this.finish(id, { status: "failed", error: why });
+      else kept.push(id);
+    }
+    const next = drawer && !drawer.archivedAt && free(drawer) && !this.turns.has(drawerId) ? kept.shift() : undefined;
+    if (kept.length) this.waiting.set(drawerId, kept);
+    else this.waiting.delete(drawerId);
+    this.watchLine();
+    // One that could not be sent says why on its card.
+    if (next) void this.start(next).catch(() => undefined);
+  }
+
+  /** (0.6.2) While drawings wait, their lines are also looked at now and then (a turn's end looks at once). */
+  private watchLine() {
+    if (this.waiting.size && !this.waitTimer) {
+      this.waitTimer = setInterval(() => {
+        for (const drawerId of [...this.waiting.keys()]) this.pump(drawerId);
+      }, this.queueTickMs);
+      this.waitTimer.unref();
+    } else if (!this.waiting.size && this.waitTimer) {
+      clearInterval(this.waitTimer);
+      this.waitTimer = null;
+    }
+  }
+
+  /** Who draws, and whether it is the work's drawing session (which takes drawings in turn, 0.6.2). */
+  private drawerFor(origin: Session, work: Work, via: string | null): { session: Session; shared: boolean } {
     const codex = this.host.sessions().filter((session) => session.workId === work.id && session.workspaceId === origin.workspaceId && session.provider === "codex" && !session.archivedAt);
-    const free = (session: Session) => session.status === "idle" || session.status === "error";
-    if (via === "new") return this.newHelper(work, origin.workspaceId);
-    if (via === "helper") return this.helperOf(work, codex, origin.workspaceId);
+    if (via === "new") return { session: this.newHelper(work, origin.workspaceId), shared: true };
+    if (via === "helper") return { session: this.helperOf(work, codex, origin.workspaceId), shared: true };
     if (via) {
       const chosen = codex.find((session) => session.id === via);
       if (!chosen) throw new HttpError(404, "draw_session_not_found", "그릴 Codex 세션을 찾지 못했습니다.");
+      if (this.isHelper(chosen)) return { session: chosen, shared: true };
       if (!free(chosen)) throw new HttpError(409, "session_busy", `「${chosen.purpose}」 Codex 세션이 일하는 중입니다. 끝난 뒤에 그리거나 다른 세션을 고르세요.`);
-      return chosen;
+      return { session: chosen, shared: false };
     }
     if (origin.provider === "codex") {
+      if (this.isHelper(origin)) return { session: origin, shared: true };
       if (!free(origin)) throw new HttpError(409, "session_busy", "Codex가 일하는 중입니다. 끝난 뒤에 그리거나, 그림 메뉴에서 다른 Codex 세션을 고르세요.");
-      return origin;
+      return { session: origin, shared: false };
     }
     // Claude cannot draw: the work's drawing session does, apart from Codex conversations about other things.
-    return this.helperOf(work, codex, origin.workspaceId);
+    return { session: this.helperOf(work, codex, origin.workspaceId), shared: true };
   }
 
-  /** The work's drawing session (made on first use). */
+  /** The work's drawing session (made on first use). Busy, it still is the one: the drawing waits for it (0.6.2). */
   private helperOf(work: Work, codex: Session[], workspaceId?: string) {
     const helper = codex.find((session) => session.id === this.helpers.get(workspaceId ?? work.id)) ?? codex.findLast((session) => session.purpose === HELPER_PURPOSE);
-    if (!helper) return this.newHelper(work, workspaceId);
-    if (helper.status !== "idle" && helper.status !== "error") throw new HttpError(409, "session_busy", "Codex가 앞선 그림을 그리는 중입니다. 끝나면 다시 보내거나, 그림 메뉴에서 다른 Codex 세션을 고르세요.");
-    return helper;
+    return helper ?? this.newHelper(work, workspaceId);
+  }
+
+  /** A work's drawing session ("그림"): it takes drawings one after another. */
+  private isHelper(session: Session) {
+    return session.purpose === HELPER_PURPOSE || [...this.helpers.values()].includes(session.id);
   }
 
   private newHelper(work: Work, workspaceId?: string) {
@@ -404,8 +524,11 @@ export class ImageGen {
         error: null,
         createdAt: Date.now(),
         finishedAt: null,
+        ...(job?.by ? { by: job.by } : {}),
       };
       this.save(info);
+      // (0.6.2) A further picture of a drawing's turn: whoever waits for that drawing hears of it too (workbench-draw).
+      if (job && jobId) this.extras.set(jobId, [...(this.extras.get(jobId) ?? []), info.id]);
     }
     if (image.failure || image.status === "failed") {
       this.finish(info.id, { status: "failed", error: failureText(image.failure), revisedPrompt: image.revisedPrompt });
@@ -445,6 +568,8 @@ export class ImageGen {
     this.turns.delete(sessionId);
     const job = jobId ? this.jobs.get(jobId) : undefined;
     if (job && job.originSessionId !== sessionId) this.host.markSeen(sessionId);
+    // (0.6.2) The next drawing waiting for this session goes as soon as the session is free again.
+    if (this.waiting.has(sessionId)) setTimeout(() => this.pump(sessionId), 0).unref();
     if (!job || job.status !== "drawing") return;
     this.finish(job.id, {
       status: "failed",
@@ -493,8 +618,14 @@ export class ImageGen {
     const job = this.jobs.get(id);
     if (!job) return;
     const next: ImageInfo = { ...job, ...patch, finishedAt: Date.now() };
+    delete next.queued;
     this.save(next);
-    this.publish(next);
+    // (0.6.2) A drawing that never left the line has no card in the drawing session.
+    if (job.queued) {
+      if (this.host.session(next.originSessionId)) this.host.upsertItem(next.originSessionId, this.item(next));
+    } else this.publish(next);
+    // Whoever waits for it hears now (workbench-draw).
+    if (next.status !== "drawing") for (const done of [...(this.settlers.get(id) ?? [])]) done();
   }
 
   private save(info: ImageInfo) {
@@ -507,6 +638,7 @@ export class ImageGen {
       const keep = [...this.jobs.values()].sort((a, b) => a.createdAt - b.createdAt).slice(-MAX_JOBS);
       this.jobs.clear();
       for (const job of keep) this.jobs.set(job.id, job);
+      for (const id of [...this.extras.keys()]) if (!this.jobs.has(id)) this.extras.delete(id);
     }
     this.host.setMeta(JOBS_KEY, JSON.stringify({ jobs: [...this.jobs.values()], helpers: Object.fromEntries(this.helpers) }));
   }
