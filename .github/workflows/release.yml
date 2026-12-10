@@ -288,7 +288,11 @@ jobs:
           file=$(curl -fsSL "$NODE_DIST/SHASUMS256.txt" | awk '/win-x64.zip$/ {print $2}')
           curl -fsSLO "$NODE_DIST/$file"
           curl -fsSL "$NODE_DIST/SHASUMS256.txt" | grep " $file\$" | sha256sum -c -
-          unzip -q "$file"
+          # Git Bash on the 2026-12 Windows image has no unzip (run 48517482763): 7-Zip, then PowerShell.
+          if command -v unzip >/dev/null 2>&1; then unzip -q "$file"
+          elif command -v 7z >/dev/null 2>&1; then 7z x -y -bd "$file" >/dev/null
+          elif [ -x "/c/Program Files/7-Zip/7z.exe" ]; then "/c/Program Files/7-Zip/7z.exe" x -y -bd "$file" >/dev/null
+          else ps=$(command -v pwsh || command -v powershell); "$ps" -NoProfile -Command "Expand-Archive -LiteralPath '$file' -DestinationPath . -Force"; fi
           mkdir -p apps/desktop/src-tauri/node
           cp "${file%.zip}/node.exe" apps/desktop/src-tauri/node/node.exe
           # npm from the same checked release, beside node.exe (node/npm/bin/npm-cli.js).
