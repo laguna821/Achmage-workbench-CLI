@@ -6,16 +6,20 @@ import type { BrowserEngineHooks } from "./browse.ts";
 //   1. what a person brought or made (the first revision is the person's or an outside editor's), asked for with 「새 문서」,
 //      or edited themselves → 문서;
 //   2. a team's hand-over file, or a file in a work folder (`_work/`, …) → AI 작업 산출물, even when an answer names it;
-//   3. what the AI handed over: a team step's result, or a file the last answer of the request that made it names → 문서;
+//   3. what the AI handed over: a team step's result, or a file its answers name — from the request that made it on, in
+//      the same conversation (an AI often hands a result over a turn later) → 문서;
 //   4. no record to compare with (the conversation is gone, no request) → 문서 ("판별 근거 부족": never hidden without evidence);
 //   5. anything else the AI made → AI 작업 산출물.
 
-/** What the records say about one document. `lastAnswer`: the last answer of the request that made it, null without a record. */
+/**
+ * What the records say about one document. `answers`: the conversation's answers from the request that made it on (the
+ * text of every answer part), null without a record to compare with.
+ */
 export type ShelfEvidence = {
   firstAuthor: ArtifactRevision["author"] | null;
   personEdited: boolean;
   askedNew: boolean;
-  lastAnswer: string | null;
+  answers: string | null;
   path: string;
   relPath: string;
   name: string;
@@ -95,7 +99,7 @@ export function shelfOf(evidence: ShelfEvidence): { place: ShelfPlace; reason: S
   if (evidence.handover) return { place: "work", reason: "handover-doc" };
   if (inWorkFolder(evidence.relPath)) return { place: "work", reason: "work-folder" };
   if (evidence.teamResult) return { place: "docs", reason: "team-result" };
-  if (evidence.lastAnswer === null) return { place: "docs", reason: "no-evidence" };
-  if (answerNames(evidence.lastAnswer, evidence)) return { place: "docs", reason: "handed-over" };
+  if (evidence.answers === null) return { place: "docs", reason: "no-evidence" };
+  if (answerNames(evidence.answers, evidence)) return { place: "docs", reason: "handed-over" };
   return { place: "work", reason: "not-handed-over" };
 }

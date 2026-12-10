@@ -3326,25 +3326,21 @@ export class SessionManager {
   }
 
   /**
-   * (0.6.3 D) The last answer of one request (the text of its last answer part), "" when it said nothing, null when there
-   * is no record to compare with (no request, or the conversation is gone).
+   * (0.6.3 D) The conversation's answers from one request on: the text of every answer part after it, to the end of the
+   * conversation (at a turn's end that is the turn's answer). "" when nothing was said, null without a record to compare
+   * with (no request, or the conversation is gone).
    */
-  lastAnswerOf(sessionId: string | null | undefined, requestId: string | null | undefined): string | null {
+  answersFrom(sessionId: string | null | undefined, requestId: string | null | undefined): string | null {
     if (!sessionId || !requestId || !this.sessions.has(sessionId)) return null;
     const items = this.loadItems(sessionId);
     const start = items.findIndex((item) => item.id === `user:${requestId}`);
     if (start < 0) return null;
-    let answer = "";
-    for (const item of items.slice(start + 1)) {
-      if (item.kind === "user" || item.kind === "turnEnd") break;
-      if (item.kind === "assistant" && item.text.trim()) answer = item.text;
-    }
-    return answer;
+    return items.slice(start + 1).flatMap((item) => (item.kind === "assistant" && item.text.trim() ? [item.text] : [])).join("\n\n");
   }
 
   /**
    * (0.6.3 D) What the stored records say about one document (doc-shelf.ts): who wrote its first revision and whether a
-   * person wrote a later one, whether 「새 문서」 made it, the last answer of the request that made it, its name's
+   * person wrote a later one, whether 「새 문서」 made it, the conversation's answers from the request that made it on, its name's
    * uniqueness in the project, and the team steps that passed it on. `made`: the conversation and request of its first
    * revision. `cache` is shared across many documents (one sort).
    */
@@ -3365,12 +3361,12 @@ export class SessionManager {
     }
     const mine = outputs.filter((output) => output.artifactId === artifact.id || (output.path && work && resolve(work.cwd, output.path) === artifact.path));
     const key = `${first?.sessionId ?? ""}\u0000${first?.requestId ?? ""}`;
-    let lastAnswer: string | null = null;
+    let answers: string | null = null;
     if (first?.author === "engine") {
-      if (cache.answers?.has(key)) lastAnswer = cache.answers.get(key)!;
+      if (cache.answers?.has(key)) answers = cache.answers.get(key)!;
       else {
-        lastAnswer = this.lastAnswerOf(first.sessionId, first.requestId);
-        cache.answers?.set(key, lastAnswer);
+        answers = this.answersFrom(first.sessionId, first.requestId);
+        cache.answers?.set(key, answers);
       }
     }
     return {
@@ -3378,7 +3374,7 @@ export class SessionManager {
         firstAuthor: first?.author ?? null,
         personEdited: revisions.some((revision) => revision.revision > 1 && revision.author === "user"),
         askedNew: first?.author === "engine" && /^새 문서( ·|$)/.test(first.note ?? ""),
-        lastAnswer,
+        answers,
         path: artifact.path,
         relPath: artifact.relativePath ?? (work ? relative(work.cwd, artifact.path) : artifact.name),
         name: artifact.name,
@@ -3392,7 +3388,7 @@ export class SessionManager {
 
   /**
    * (0.6.3 D) The documents this turn made or changed: a document this request made goes to 문서 or AI 작업 산출물 by the
-   * rules; a work file the rules or 문서 정리 placed goes to 문서 when this turn's last answer hands it over. A person's
+   * rules; a work file the rules or 문서 정리 placed goes to 문서 when this turn's answer hands it over. A person's
    * choice stays, and a document made before (no placement yet) waits for 문서 정리.
    */
   private shelveTurn(sessionId: string, requestId: string | null) {
@@ -3409,7 +3405,7 @@ export class SessionManager {
         const { place, reason } = shelfOf(evidence);
         this.documents.setShelf(id, { place, by: "rule", reason, at: Date.now(), sessionId });
       } else if (artifact.shelf.place === "work" && requestId) {
-        const answer = this.lastAnswerOf(sessionId, requestId);
+        const answer = this.answersFrom(sessionId, requestId);
         if (answer && !evidence.handover && !inWorkFolder(evidence.relPath) && answerNames(answer, evidence)) {
           this.documents.setShelf(id, { place: "docs", by: "rule", reason: "handed-over", at: Date.now(), sessionId: artifact.shelf.sessionId ?? sessionId });
         }
@@ -3432,7 +3428,10 @@ export class SessionManager {
     return changed;
   }
 
-  /** (0.6.3 D) The documents 「문서 정리…」 looks at: every project's, a folder's (with its subfolders) or one project's. */
+  /**
+   * (0.6.3 D) The documents 「문서 정리…」 looks at: every project's (archived ones too: they come back as they were), a
+   * folder's (with its subfolders) or one project's.
+   */
   private sortScope(scope: DocSortScope): Artifact[] {
     let works: Set<string>;
     if (scope.kind === "work") {
@@ -3446,7 +3445,7 @@ export class SessionManager {
         for (const folder of this.folders.values()) if (folder.parentId && inside.has(folder.parentId) && !inside.has(folder.id)) { inside.add(folder.id); grew = true; }
       }
       works = new Set([...this.works.values()].filter((work) => work.folderId && inside.has(work.folderId)).map((work) => work.id));
-    } else works = new Set([...this.works.values()].filter((work) => !work.archivedAt).map((work) => work.id));
+    } else works = new Set([...this.works.values()].map((work) => work.id));
     return this.documents.list().filter((artifact) => works.has(artifact.workId) && !artifact.removed && artifact.role !== "project-note");
   }
 

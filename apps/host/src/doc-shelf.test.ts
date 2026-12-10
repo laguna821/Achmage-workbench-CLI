@@ -4,31 +4,31 @@ import type { BrowserEngineHooks } from "./browse.ts";
 import { RESULT_FILE_LINE, answerNames, inWorkFolder, resultFileHooks, shelfOf, type ShelfEvidence } from "./doc-shelf.ts";
 
 const made = (patch: Partial<ShelfEvidence> = {}): ShelfEvidence => ({
-  firstAuthor: "engine", personEdited: false, askedNew: false, lastAnswer: "끝냈습니다.", path: "/p/w/report.md", relPath: "report.md", name: "report.md", nameUnique: true, teamResult: false, handover: false, ...patch,
+  firstAuthor: "engine", personEdited: false, askedNew: false, answers: "끝냈습니다.", path: "/p/w/report.md", relPath: "report.md", name: "report.md", nameUnique: true, teamResult: false, handover: false, ...patch,
 });
 
 describe("문서 or AI 작업 산출물 (0.6.3 D)", () => {
   it("a person's documents stay documents", () => {
     expect(shelfOf(made({ firstAuthor: "user" }))).toEqual({ place: "docs", reason: "person-made" });
     expect(shelfOf(made({ firstAuthor: "external" }))).toEqual({ place: "docs", reason: "person-made" });
-    expect(shelfOf(made({ askedNew: true, lastAnswer: "" }))).toEqual({ place: "docs", reason: "asked-new" });
-    expect(shelfOf(made({ personEdited: true, lastAnswer: "" }))).toEqual({ place: "docs", reason: "person-edited" });
+    expect(shelfOf(made({ askedNew: true, answers: "" }))).toEqual({ place: "docs", reason: "asked-new" });
+    expect(shelfOf(made({ personEdited: true, answers: "" }))).toEqual({ place: "docs", reason: "person-edited" });
   });
 
-  it("what the AI hands over in its last answer is a document; the rest of what it made is a work file", () => {
-    expect(shelfOf(made({ lastAnswer: "보고서를 report.md에 정리했습니다." }))).toEqual({ place: "docs", reason: "handed-over" });
-    expect(shelfOf(made({ lastAnswer: "다 했습니다." }))).toEqual({ place: "work", reason: "not-handed-over" });
-    expect(shelfOf(made({ teamResult: true, lastAnswer: "" }))).toEqual({ place: "docs", reason: "team-result" });
+  it("what the AI hands over in its answers is a document; the rest of what it made is a work file", () => {
+    expect(shelfOf(made({ answers: "보고서를 report.md에 정리했습니다." }))).toEqual({ place: "docs", reason: "handed-over" });
+    expect(shelfOf(made({ answers: "다 했습니다." }))).toEqual({ place: "work", reason: "not-handed-over" });
+    expect(shelfOf(made({ teamResult: true, answers: "" }))).toEqual({ place: "docs", reason: "team-result" });
   });
 
   it("work folder wins over a mention, and a team's hand-over file is a work file", () => {
-    expect(shelfOf(made({ path: "/p/w/_work/ledger.md", relPath: "_work/ledger.md", name: "ledger.md", lastAnswer: "기록은 _work/ledger.md에 있습니다." }))).toEqual({ place: "work", reason: "work-folder" });
-    expect(shelfOf(made({ handover: true, teamResult: false, lastAnswer: "인계/1-자료 점검.md" }))).toEqual({ place: "work", reason: "handover-doc" });
+    expect(shelfOf(made({ path: "/p/w/_work/ledger.md", relPath: "_work/ledger.md", name: "ledger.md", answers: "기록은 _work/ledger.md에 있습니다." }))).toEqual({ place: "work", reason: "work-folder" });
+    expect(shelfOf(made({ handover: true, teamResult: false, answers: "인계/1-자료 점검.md" }))).toEqual({ place: "work", reason: "handover-doc" });
   });
 
   it("no record stays in docs", () => {
-    expect(shelfOf(made({ lastAnswer: null }))).toEqual({ place: "docs", reason: "no-evidence" });
-    expect(shelfOf(made({ firstAuthor: null, lastAnswer: null }))).toEqual({ place: "docs", reason: "no-evidence" });
+    expect(shelfOf(made({ answers: null }))).toEqual({ place: "docs", reason: "no-evidence" });
+    expect(shelfOf(made({ firstAuthor: null, answers: null }))).toEqual({ place: "docs", reason: "no-evidence" });
   });
 
   it("name match only when unique; a path always counts", () => {
