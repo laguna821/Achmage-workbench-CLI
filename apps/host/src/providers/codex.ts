@@ -382,9 +382,21 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private async outsideTurn<T>(work: (rpc: CodexRpc) => Promise<T>): Promise<T> {
     const since = this.idleTimer ? this.idleSince : null;
-    await this.ensureRunning();
     try {
-      return await work(this.rpc!);
+      for (let attempt = 0; ; attempt++) {
+        await this.ensureRunning();
+        const rpc = this.rpc!;
+        try {
+          return await work(rpc);
+        } catch (error) {
+          // An idle stop a moment ago (a changed choice closes idle engines): the request met the app-server on its
+          // way out. Once more on a fresh one, after the old one has gone.
+          if (attempt > 0 || !/app-server exited/.test(error instanceof Error ? error.message : String(error))) throw error;
+          for (let waited = 0; rpc.running && waited < 5000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+          // Its exit cleared it here (onExit); one that has not gone is left alone.
+          if (rpc.running) throw error;
+        }
+      }
     } finally {
       if (this.rpc?.running && this.engineIdle()) {
         if (since !== null) this.scheduleIdle(since);

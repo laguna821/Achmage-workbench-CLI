@@ -301,7 +301,12 @@ export class Connections {
       if (!configured.enabled) return { state: "off", reason: "Codex 설정에서 꺼져 있습니다.", on, source: "config", at: null };
       if (signIn?.state === "waiting") return { state: "checking", reason: signIn.message, on, source: "config", at };
       const row = codexRows.get(name);
-      if (!row) return { state: this.gates.codex.note ? "unknown" : "checking", reason: this.gates.codex.note, on, source: "config", at: null };
+      if (!row) {
+        if (this.gates.codex.note) return { state: "unknown", reason: this.gates.codex.note, on, source: "config", at: null };
+        // Read already, and Codex did not name it: say so rather than "확인 중" for good.
+        if (this.codexStatus && !this.gates.codex.running && !this.gates.codex.pending) return { state: "unknown", reason: "Codex가 이 서버를 알려 주지 않았습니다.", on, source: "config", at };
+        return { state: "checking", reason: null, on, source: "config", at: null };
+      }
       const failed = signIn?.state === "failed" ? signIn.message : null;
       const state = codexState(row);
       return { state, reason: state === "failed" ? (row.toolsError ? oneLine(row.toolsError) : null) : failed, on, source: "config", at };

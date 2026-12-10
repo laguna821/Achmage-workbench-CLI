@@ -52,6 +52,7 @@ export function PickList({ view, checks, onChange }: { view: ConnectionsView; ch
       {group.servers.map((row) => <label key={row.name} className="conn-pick"><input type="checkbox" checked={checks.servers[group.provider].has(row.name)} onChange={() => flip(group.provider, row.name)} />{row.name}</label>)}
       {group.connectors.length ? <p className="conn-pick-kind">계정 커넥터</p> : null}
       {group.connectors.map((row) => <label key={row.name} className="conn-pick"><input type="checkbox" checked={checks.servers[group.provider].has(row.name)} onChange={() => flip(group.provider, row.name)} />{row.name.replace(/^claude\.ai /, "")}</label>)}
+      {group.hooks && group.provider !== "gemini" && (group.servers.length || group.connectors.length) ? <p className="conn-pick-kind">훅</p> : null}
       {group.hooks && group.provider !== "gemini" ? <label className="conn-pick"><input type="checkbox" checked={checks.hooks[group.provider]} onChange={() => onChange({ ...checks, hooks: { ...checks.hooks, [group.provider]: !checks.hooks[group.provider as "claude" | "codex"] } })} />훅 {group.hooks}개</label> : null}
     </fieldset>)}
   </div>;

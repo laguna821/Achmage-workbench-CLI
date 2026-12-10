@@ -4,8 +4,9 @@ import type { DropboxState } from "../../../../packages/contracts/src/dropbox.ts
 import type { TailscaleState } from "../host-connections.ts";
 import { ENGINE_NAME, ENGINES, STATE_TONE, STATE_WORD, type ConnectionsApi } from "../connections.ts";
 import { BrowserLogin, type BrowserActions } from "./BrowserPill.tsx";
-import { EngineCard, type EngineActions } from "./EngineSetup.tsx";
-import { GeminiCard, type GeminiActions } from "./GeminiSetup.tsx";
+import { EngineCard, engineState, type EngineActions } from "./EngineSetup.tsx";
+import { EngineMark } from "./EngineMark.tsx";
+import type { GeminiActions } from "./GeminiSetup.tsx";
 import { Icon } from "./Icon.tsx";
 import { NewConnection } from "./NewConnection.tsx";
 import { PersonalToolsQuestion } from "./PersonalToolsQuestion.tsx";
@@ -132,7 +133,10 @@ export function ConnectionsSection({ connections, providers, engineActions, gemi
 
     <SettingsGroup title="AI 엔진">
       {(["claude", "codex"] as const).map((provider) => <EngineCard key={provider} provider={provider} status={providers[provider]} actions={engineActions} />)}
-      {gemini ? <GeminiCard status={providers.gemini} actions={gemini} /> : null}
+      {/* Gemini's full card (its opt-in and Google's terms) stays in AI 엔진; here its state and the way there. */}
+      {gemini ? <div className="setup-engine" data-provider="gemini"><SettingsRow mark={<EngineMark provider="gemini" size={16} />} label="Gemini" state={engineState(providers.gemini)}
+        hint={providers.gemini?.gemini?.googleOptIn ? "Google 계정으로 씁니다. 동의와 로그인은 AI 엔진에서 합니다." : "쓰려면 AI 엔진에서 안내를 읽고 동의해 주세요."}
+        control={<button type="button" className="button small" onClick={pc.onEngines}>AI 엔진에서 열기</button>} /></div> : null}
     </SettingsGroup>
 
     <SettingsGroup title="내 도구" action={<button type="button" className="text-button" disabled={!view} onClick={() => void connections.check()}>다시 확인</button>}>

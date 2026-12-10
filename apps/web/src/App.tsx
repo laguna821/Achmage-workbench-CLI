@@ -660,7 +660,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     if (start.kind === "url") void openExternal(start.url).catch(fail);
     else if (start.kind === "terminal") setSetupTerminal({ id: start.terminalId, label: start.label, description: start.message });
   }, [fail]);
-  const connections = useConnections(api, state.pkm.connections ?? 0, onConnectStart);
+  const engineKey = (["claude", "codex", "gemini"] as const).map((provider) => `${state.providers[provider]?.installed ?? "-"}:${state.providers[provider]?.loggedIn ?? "-"}`).join("|");
+  const connections = useConnections(api, `${state.pkm.connections ?? 0}|${engineKey}`, onConnectStart);
   const [connectionsNew, setConnectionsNew] = useState(false);
   const [toolsCardClosed, setToolsCardClosed] = useState(false);
   /** Tabs whose conversation is covered by its companion (no room for both): it is not on screen. */

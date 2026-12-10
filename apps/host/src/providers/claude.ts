@@ -875,10 +875,11 @@ export class ClaudeAdapter implements ProviderAdapter {
       for await (const message of runtime.query) {
         if (runtime.children.observe(message, runtime.requestId)) continue;
         this.noteModel(runtime, message);
-        this.watchSignIn(runtime, message);
         for (const output of runtime.mapper.handle(message, runtime.turnKey)) {
           this.apply(runtime, output);
         }
+        // 0.6.2 E1: after the step it is about, so the card follows the failed call in the conversation.
+        this.watchSignIn(runtime, message);
       }
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);

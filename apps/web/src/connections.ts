@@ -60,8 +60,11 @@ export type ConnectionsApi = {
 export const ConnectionsContext = createContext<ConnectionsApi | null>(null);
 export const useConnectionsContext = () => useContext(ConnectionsContext);
 
-/** The window's one copy; `version` is the state's `connections.changed` counter. */
-export function useConnections(api: Api | null, version: number, onStart: ConnectHandler): ConnectionsApi | null {
+/**
+ * The window's one copy. `version`: the state's `connections.changed` counter with the engines' install and sign-in
+ * state (an engine found or signed in a moment after the window opened changes what the view can say).
+ */
+export function useConnections(api: Api | null, version: number | string, onStart: ConnectHandler): ConnectionsApi | null {
   const [view, setView] = useState<ConnectionsView | null>(null);
   const [error, setError] = useState("");
   const live = useRef(true);
