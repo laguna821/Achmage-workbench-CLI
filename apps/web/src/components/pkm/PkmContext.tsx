@@ -48,6 +48,8 @@ export type PkmApi = {
   openMenu: (request: MenuRequest) => void;
   /** Open a page just made, unfolding its work's documents in the tree. */
   openArtifact: (artifact: Artifact) => void;
+  /** A new project made at once in a folder (a folder's cards: 이 폴더에 새 프로젝트, 0.6.2 A2); absent where the app cannot. */
+  newProject?: (folderId: string | null) => void;
 };
 
 /** Exported for the light conversation view: a finished turn woken into components gets the same context (Transcript). */
@@ -79,9 +81,11 @@ export function PkmProvider({
   onMenu = () => undefined,
   handle,
   onOpenArtifact = () => undefined,
+  onNewProject,
   children,
 }: {
   onOpenArtifact?: (artifact: Artifact) => void;
+  onNewProject?: (folderId: string | null) => void;
   /** Filled with the current context, for the app's menus (which live outside the provider). */
   handle?: MutableRefObject<PkmApi | null>;
   onShowWork?: (work: Work) => void;
@@ -199,6 +203,7 @@ export function PkmProvider({
     showWork: onShowWork,
     openMenu: onMenu,
     openArtifact: onOpenArtifact,
+    ...(onNewProject ? { newProject: onNewProject } : {}),
   };
   if (handle) handle.current = value;
   return <PkmContext.Provider value={value}>{children}</PkmContext.Provider>;

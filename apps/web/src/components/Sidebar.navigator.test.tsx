@@ -998,3 +998,21 @@ describe("composer-056: a project that comes into a folder shows; folds act ever
     expect([...onOpen.mock.calls.at(-1)![0].closedFolders].sort()).toEqual(["빈 폴더", "수업"].sort());
   });
 });
+
+// 0.6.2 A2, the owner: after making a project folder, a right-click in it offered no new project.
+describe("a new project in a folder: a right-click on the list's empty space", () => {
+  it("asks for the creation menu with the folder the pointer is in (the nearest row above it says); at the top level, with none", () => {
+    const creationMenu = vi.fn();
+    render(<Frame actions={{ creationMenu }} />);
+    // jsdom has no layout: each row its own 32px line (28px and a 4px gap), the projects' section around them.
+    const rows = [...sidebar().querySelectorAll<HTMLElement>(".nav-projects .nav-tree [data-row-id]")];
+    rows.forEach((element, index) => { element.getBoundingClientRect = () => ({ top: 100 + index * 32, bottom: 128 + index * 32 }) as DOMRect; });
+    sidebar().querySelector<HTMLElement>(".nav-projects")!.getBoundingClientRect = () => ({ top: 60, bottom: 100 + rows.length * 32 }) as DOMRect;
+    const tree = rows[0]!.closest<HTMLElement>(".nav-tree")!;
+    const gapUnder = (id: string) => 100 + rows.findIndex((element) => element.dataset.rowId === id) * 32 + 30;
+    for (const [id, expected] of [["빈 폴더", "빈 폴더"], ["강의 준비", "수업"], ["과제 채점", "2026-2"], ["논문 메모", null]] as const) {
+      fireEvent.contextMenu(tree, { clientX: 40, clientY: gapUnder(id) });
+      expect(creationMenu.mock.calls.at(-1)!.slice(3), id).toEqual([expected]);
+    }
+  });
+});

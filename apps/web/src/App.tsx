@@ -2142,6 +2142,23 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     } catch (error) { fail(error); return false; }
     finally { browserOpening.current = false; }
   };
+  /**
+   * "새 프로젝트…" makes the project at once (it used to lead to home's input, where nothing visibly happened; the owner,
+   * 2026-11-15): it opens, and its row in the list waits for its name. In a folder (a folder's "이 폴더에 새 프로젝트",
+   * 0.6.2 A2) it is made there and the folder unfolds.
+   */
+  const createProject = useCallback((folderId: string | null) => {
+    if (!api) return;
+    void api.createWork("새 프로젝트", folderId, null).then(async (work) => {
+      // On a phone the project arrives with the view it reloads (the gateway adds it to the phone's projects): wait longer there.
+      for (let end = Date.now() + (api.isRemote ? 15_000 : 3_000); Date.now() < end && !stateRef.current.works[work.id];) await new Promise((done) => setTimeout(done, 30));
+      if (!stateRef.current.works[work.id]) return;
+      navigateTo({ workId: work.id, sessionId: null, view: { kind: "project", workId: work.id } });
+      // After the list has followed the opened project: back to the list of projects, the new row being named.
+      // `reveal`: in a folder, its folders unfold and the row is named at level 1 (composer-056).
+      window.setTimeout(() => { showSidebarRef.current(); setSidebarPending({ rename: work.id, reveal: work.id }); }, 120);
+    }).catch(fail);
+  }, [api, navigateTo, fail]);
   const runCreateAction = useCallback((paneId: PaneId, action: CreateAction) => {
     const { target } = action;
     if (action.kind === "document") { setNewDocument({ ...target, paneId, format: action.format }); return; }
@@ -2154,35 +2171,23 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       return;
     }
     const project = target.workId ? stateRef.current.works[target.workId] : undefined;
-    if (action.kind === "project") {
-      // "새 프로젝트…" makes the project at once (it used to lead to home's input, where nothing visibly happened;
-      // the owner, 2026-11-15): it opens, and its row in the list waits for its name.
-      if (!api) return;
-      void api.createWork("새 프로젝트", target.folderId, null).then(async (work) => {
-        // On a phone the project arrives with the view it reloads (the gateway adds it to the phone's projects): wait longer there.
-        for (let end = Date.now() + (api.isRemote ? 15_000 : 3_000); Date.now() < end && !stateRef.current.works[work.id];) await new Promise((done) => setTimeout(done, 30));
-        if (!stateRef.current.works[work.id]) return;
-        navigateTo({ workId: work.id, sessionId: null, view: { kind: "project", workId: work.id } });
-        // After the list has followed the opened project: back to the list of projects, the new row being named.
-        // `reveal`: in a folder, its folders unfold and the row is named at level 1 (composer-056).
-        window.setTimeout(() => { showSidebar(); setSidebarPending({ rename: work.id, reveal: work.id }); }, 120);
-      }).catch(fail);
-      return;
-    }
+    if (action.kind === "project") { createProject(target.folderId); return; }
     if (!project || !action.provider) { setViewOf(paneId, { kind: "new", folderId: target.folderId }); return; }
     if (!api) return;
     void api.createSession(project.id, action.provider, { workspaceId: target.workspaceId }).then(session => {
       dispatch({ type: "focus", work: project, session });
       afterLeaving(paneId, { kind: "work" }, () => updateLayout(current => ({ ...setPane(current, paneId, { workId: project.id, sessionId: session.id, view: { kind: "work" } }), focus: paneId })));
     }).catch(fail);
-  }, [api, afterLeaving, updateLayout, setViewOf, fail, savePrefs]);
+  }, [api, afterLeaving, updateLayout, setViewOf, fail, savePrefs, createProject]);
   const creationMenu = useCallback((paneId: PaneId, owner: Work | null, x: number, y: number, folderId?: string | null): MenuRequest => {
     const target = creationTarget(paneId, owner);
     const project = target.workId ? stateRef.current.works[target.workId] : undefined;
     const at = paneById(layoutRef.current, paneId)?.view;
     const commands = createActions({ ...target, folderId: folderId !== undefined ? folderId : project?.folderId ?? (at?.kind === "new" ? at.folderId : null) }, { remote: Boolean(api?.isRemote), engines: engineChoices(stateRef.current.providers) });
+    // 0.6.2 A2: asked for a folder (a right-click in an open folder of the list), the new project goes there and says so.
+    const folder = folderId ? stateRef.current.folders[folderId] : undefined;
     // Skin 2 · B: a new web page belongs to the project; the menu says which.
-    const entry = (action: CreateAction): MenuEntry => ({ kind: "item", label: action.kind === "browser" && project ? `「${project.title}」에 새 웹 페이지` : action.label, icon: action.icon, onSelect: () => runCreateAction(paneId, action) });
+    const entry = (action: CreateAction): MenuEntry => ({ kind: "item", label: action.kind === "browser" && project ? `「${project.title}」에 새 웹 페이지` : action.kind === "project" && folder ? `「${folder.name}」에 새 프로젝트` : action.label, icon: action.icon, onSelect: () => runCreateAction(paneId, action) });
     return { x, y, title: project ? project.title : "새로 만들기", items: [
       { kind: "submenu", label: "새 문서", icon: "file", items: commands.filter(action => action.kind === "document").map(entry) },
       ...commands.filter(action => action.kind === "session" || action.kind === "browser").map(entry), { kind: "separator" },
@@ -2344,6 +2349,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "카드로 보기", icon: "grid" as const, onSelect: () => setView({ kind: "pkm", target: { kind: "folder", id: folder.id } }) }]),
           ...(single || api.isRemote ? [] : [{ kind: "item" as const, label: "오른쪽에 카드로 보기", icon: "columns" as const, hint: "Ctrl+클릭", onSelect: () => panesRef.current.placeItem({ kind: "folder", id: folder.id }, "right") }]),
           { kind: "item", label: "이 폴더에 새 작업", icon: "plus", onSelect: () => startNew(folder.id) },
+          // 0.6.2 A2: made at once in this folder (it unfolds), its row waiting for a name.
+          { kind: "item", label: "이 폴더에 새 프로젝트", icon: "project", onSelect: () => createProject(folder.id) },
           ...(api.isRemote ? [] : [{ kind: "item" as const, label: "폴더 노트 템플릿…", icon: "page" as const, onSelect: () => setFolderTemplateId(folder.id) }]),
           { kind: "item", label: "하위 정리 폴더 만들기", icon: "folder", onSelect: () => setSidebarPending({ createIn: folder.id }) },
           { kind: "item", label: "이름 바꾸기", icon: "edit", hint: "F2", onSelect: () => setSidebarPending({ rename: folder.id }) },
@@ -2391,7 +2398,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       return null;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [api, state, actions, archive, exportSession, openPath, openSession, visibleIds, startNew, docActions, fail, setToast, linkApi, single, creationMenu, detachSessionWindow, sharedBrowser, savePrefs],
+    [api, state, actions, archive, exportSession, openPath, openSession, visibleIds, startNew, docActions, fail, setToast, linkApi, single, creationMenu, detachSessionWindow, sharedBrowser, savePrefs, createProject],
   );
 
   /**
@@ -3487,6 +3494,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       onMenu={setContextMenu}
       handle={pkmHandle}
       onOpenArtifact={revealPage}
+      onNewProject={createProject}
     >
     <div
       className={`app look-scope${single ? "" : " with-rail"}`}

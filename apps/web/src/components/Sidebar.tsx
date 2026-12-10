@@ -20,6 +20,7 @@ import type { LayerAnchor } from "./ui/AnchoredLayer.tsx";
 import { FolderDeleteDialog, FolderStylePanel, TagPrompt } from "./nav/dialogs.tsx";
 import { onNavigatorFocus, takeNavigatorFocus } from "./nav/focus.ts";
 import { addNoteTags, tagsNotice } from "./nav/tags.ts";
+import { folderAtPoint } from "./nav/folder-at.ts";
 import { ProjectsLevel, type LevelOneState } from "./nav/ProjectsLevel.tsx";
 import { ProjectLevel } from "./nav/ProjectLevel.tsx";
 import { ActivityList, DocsList, NowList, VaultList } from "./nav/Lists.tsx";
@@ -757,10 +758,13 @@ export function Sidebar({
       aria-label="프로젝트 탐색"
       onContextMenu={(event) => {
         if (event.defaultPrevented || !(event.target instanceof Element) || event.target.closest("input,textarea,[contenteditable=true]")) return;
-        if (!event.target.closest(".nav-scroll")) return;
+        const scroll = event.target.closest(".nav-scroll");
+        if (!scroll) return;
         if (!actions.creationMenu) return;
         event.preventDefault();
-        actions.creationMenu(insideWork ?? (currentWorkId ? state.works[currentWorkId] ?? null : null), event.clientX, event.clientY);
+        // 0.6.2 A2: on the list of projects, the menu's new project goes where the pointer is (an open folder, or the top level).
+        const folderId = nav.rail === "projects" && level === "projects" && nav.groupBy === "folder" ? folderAtPoint(scroll, event.clientY, state.folders, state.works) : undefined;
+        actions.creationMenu(insideWork ?? (currentWorkId ? state.works[currentWorkId] ?? null : null), event.clientX, event.clientY, folderId);
       }}
       onKeyDown={(event) => {
         // Alt+← while the column has the focus: back to every project (the list only).

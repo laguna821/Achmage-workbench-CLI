@@ -4,6 +4,7 @@
 //   1. A new project in a FOLDED folder shows: 새로 만들기 › 새 프로젝트… (the open project in that folder),
 //      the folder's ⋯ › 이 폴더에 새 작업, a project moved in by its menu — the folders unfold, the row is
 //      listed, in view and current, and a click on it opens it (level 2). Two folders clicked at once both fold.
+//      0.6.2 A2: the folded folder's ⋯ › 이 폴더에 새 프로젝트 makes it there at once; the folder unfolds, the row is named.
 //   2. 첨부 shows the conversation's working folder first (name, path on hover) and 작업 폴더 바꾸기…; for a
 //      conversation not started the folder is set (the gateway's session cwd), for one with turns it says what
 //      happens; 파일 첨부… / 사진 below.
@@ -40,7 +41,8 @@ const wait = async (what: () => boolean | Promise<boolean>, ms = 30_000) => {
 
 let child: ChildProcess | null = null, browser: Browser | null = null, page: Page | null = null;
 const errors: string[] = [];
-const started = gatewayLaunch("apps/host/dist/host.mjs", resolve("scripts/fixtures/fake-secret.mjs"));
+// The built gateway, or WORKBENCH_CHECK_HOST (e.g. apps/host/src/main.ts: the source, no host build needed).
+const started = gatewayLaunch(process.env.WORKBENCH_CHECK_HOST || "apps/host/dist/host.mjs", resolve("scripts/fixtures/fake-secret.mjs"));
 try {
   child = spawn(started.command, started.args, {
     env: {
@@ -173,6 +175,23 @@ try {
     check("1d: ← folds it", await wait(() => folded(lecture.id), 5_000));
     await p.keyboard.press("ArrowRight");
     check("1d: → unfolds it", await wait(async () => !(await folded(lecture.id)), 5_000));
+
+    // ── 1e (0.6.2 A2). the folded folder's ⋯ › 이 폴더에 새 프로젝트: made there at once, the folder unfolds, the row is named ──
+    if (await p.locator(".sidebar[data-level=project]").count()) await toList();
+    await fold(term.id);
+    const before5 = new Set((await snapshot()).works.map((work) => work.id));
+    await row(term.id).hover();
+    await row(term.id).locator(".row-more").click();
+    await p.getByRole("menuitem", { name: "이 폴더에 새 프로젝트" }).click();
+    let made5 = "";
+    await wait(async () => { made5 = (await snapshot()).works.find((work) => !before5.has(work.id))?.id ?? ""; return Boolean(made5); });
+    check("1e: 이 폴더에 새 프로젝트 makes the project in 2026-2 at once (no request needed)", (await snapshot()).works.find((work) => work.id === made5)?.folderId === term.id);
+    const naming = p.locator(`.sidebar [data-row-id="${made5}"] input.side-rename`);
+    const asked = await naming.waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    check("1e: 2026-2 unfolds and the new row waits for its name at level 1", asked && !(await folded(term.id)) && (await p.locator(".sidebar[data-level=projects]").count()) === 1);
+    await p.screenshot({ path: join(out, "1440-light-1e-folder-new-project-naming.png") });
+    if (asked) { await naming.fill("기말 채점표"); await naming.press("Enter"); }
+    check("1e: the name is kept and the row is listed in the folder", await wait(async () => (await snapshot()).works.find((work) => work.id === made5)?.title === "기말 채점표" && (await row(made5).count()) === 1 && (await row(made5).getAttribute("aria-level")) === "3", 10_000));
   }
 
   // ── 2 and 3: a conversation of 글쓰기 수업 (outside folders) ──

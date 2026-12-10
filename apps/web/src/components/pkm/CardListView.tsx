@@ -353,7 +353,13 @@ export function CardListView({ target }: { target: Exclude<PkmTarget, { kind: "n
           </span>
         </div>
       </header>
-      <div className="pkm-scroll">
+      <div className="pkm-scroll" onContextMenu={(event) => {
+        // A folder's cards (0.6.2 A2): a right-click beside the cards makes a project in this folder, as the folder's own menu does.
+        const newProject = pkm.newProject;
+        if (target.kind !== "folder" || !newProject || event.defaultPrevented || (event.target as Element).closest(".pkm-card, a, input, textarea, [contenteditable=true]")) return;
+        event.preventDefault();
+        pkm.openMenu({ x: event.clientX, y: event.clientY, title: list?.title ?? pkm.state.folders[target.id]?.name ?? "폴더", items: [{ kind: "item", label: "이 폴더에 새 프로젝트", icon: "project", onSelect: () => newProject(target.id) }] });
+      }}>
         <div className="column pkm-cards" role="list" aria-label={`${list?.title ?? ""} 카드`} data-picture={look.picture} style={{ "--pkm-thumb": `${PICTURE_PX[look.picture]}px`, "--pkm-lines": look.lines } as CSSProperties}>
           {error ? <div className="notice notice-error">{error}</div> : null}
           {list?.problems?.length ? <div className="notice notice-info">읽지 못한 조건은 빼고 보입니다: {list.problems.join(" ")}</div> : null}
