@@ -49,6 +49,28 @@ it("produces once with no UI, keeps exact child/run identity and sends no sensit
   await f.end(); expect(restored.list().unread).toBe(1); expect(deliver).toHaveBeenCalledTimes(1);
 });
 
+it("(0.6.2) a picture drawn for an engine still at work raises no second notice; one the person asked for still does", async () => {
+  const f = fixture();
+  const asker: Session = { ...f.session, id: "asker", provider: "claude", documentAgent: undefined, status: "running" };
+  f.hooks.session = (id: string) => (id === f.session.id ? f.session : id === asker.id ? asker : undefined);
+  const request = (by?: "engine"): TranscriptItem => ({ kind: "user", id: "user:request", text: "물의 순환 개념도", at: 1, from: { sessionId: "asker", label: "강의 · 수업 (Claude)" }, draw: { template: "개념도", aspect: "landscape", ...(by ? { by } : {}) } });
+  f.items.splice(0, f.items.length, request("engine"));
+  await f.end("drawn");
+  expect(f.service.list().events).toHaveLength(0);
+  // An approval in the drawing session still needs the person.
+  await f.publish({ kind: "approval", id: "approval", title: "명령", detail: null, reason: null, decision: null, at: 2 });
+  expect(f.service.list().events.map((row) => row.kind)).toEqual(["input_needed"]);
+  // The engine stopped waiting (its turn ended): the late picture is told.
+  asker.status = "idle";
+  await f.end("late");
+  expect(f.service.list().events.map((row) => row.kind).sort()).toEqual(["completed", "input_needed"]);
+  // Asked by the person with the 그림 switch while the asking conversation works on something else: told as before.
+  asker.status = "running";
+  f.items.splice(0, f.items.length, request());
+  await f.end("switch");
+  expect(f.service.list().events.filter((row) => row.kind === "completed")).toHaveLength(2);
+});
+
 it("expires screen presence and keeps pending approval after an idempotent read", async () => {
   const deliver = vi.fn(async (_payload: AttentionPayload) => ({ status: "sent" as const }));
   const f = fixture(deliver);

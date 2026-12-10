@@ -22,7 +22,7 @@ import { ExtensionLibrary } from "./components/ExtensionLibrary.tsx";
 import { EventHub } from "./components/EventHub.tsx";
 import { PhoneMessenger } from "./components/PhoneMessenger.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
-import { AttentionInbox, CompletionNotifications, ShownPanels, ShownPanelsContext, completionSurface, sessionsOnScreen, visibleSessionIds, watchAttentionPresence } from "./completion-notifications.ts";
+import { AttentionInbox, CompletionNotifications, EngineDrawings, ShownPanels, ShownPanelsContext, completionSurface, sessionsOnScreen, visibleSessionIds, watchAttentionPresence } from "./completion-notifications.ts";
 import { SharedBrowser, type BrowserNativeCommand } from "./browser-state.ts";
 import { BrowserView, NewBrowserDialog, openBrowserTab, type BrowserTarget } from "./components/BrowserView.tsx";
 import type { AttentionPayload, SequencedEvent } from "@workbench/contracts";
@@ -710,6 +710,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   // Only this window's explicit creation requests open result tabs. Replayed events open once.
   const creatingRequests = useRef(new Map<string, { workId: string; sessionId: string; tabId: string }>());
   const completedTurns = useRef(new CompletionNotifications());
+  const engineDrawings = useRef(new EngineDrawings());
   const tellCompletion = useRef<(event: SequencedEvent) => void>(() => {});
   // 완료 소리: played by this (main) window's web view, also while it is hidden; one sound per ~1.5 s.
   const playSound = useRef(soundPlayer());
@@ -1681,6 +1682,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   // Completion follows the actual event, even when a quick running→idle transition
   // is batched into one render. Main and document chats use the same notification path.
   tellCompletion.current = event => {
+    // (0.6.2) A picture another conversation's engine asked for: that conversation, still at work, tells it.
+    if (engineDrawings.current.quiet(event, (id) => { const asker = stateRef.current.sessions[id]; return Boolean(asker && asker.status !== "idle" && asker.status !== "error"); })) return;
     const session = event.type === "item.upserted" ? stateRef.current.sessions[event.sessionId] : undefined;
     // A detached window stays quiet (the main one sounds); a browser on a phone has its own push sound.
     if (!single && (desktopRuntime || !compactInput())) {

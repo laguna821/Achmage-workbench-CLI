@@ -17,6 +17,31 @@ export class CompletionNotifications {
   }
 }
 
+/**
+ * (0.6.2) The work's drawing session ("그림") drawing a picture another conversation's engine asked for (workbench-draw):
+ * while that conversation is still at work, its own end tells the person, so the drawing session's turn end makes no
+ * toast or sound (the gateway's notifications do the same). Learned from the drawing session's own picture items.
+ */
+export class EngineDrawings {
+  private readonly asked = new Map<string, string>();
+  /** True for the end of such a turn; notes each drawing session's latest picture on the way. */
+  quiet(event: SequencedEvent, atWork: (sessionId: string) => boolean): boolean {
+    if (event.type !== "item.upserted") return false;
+    const { item } = event;
+    if (item.kind === "image") {
+      if (item.image.drawSessionId !== event.sessionId) return false;
+      if (item.image.by === "engine" && item.image.originSessionId !== event.sessionId) this.asked.set(event.sessionId, item.image.originSessionId);
+      else this.asked.delete(event.sessionId);
+      if (this.asked.size > 256) this.asked.delete(this.asked.keys().next().value!);
+      return false;
+    }
+    if (item.kind !== "turnEnd") return false;
+    const asker = this.asked.get(event.sessionId);
+    this.asked.delete(event.sessionId);
+    return Boolean(asker && atWork(asker));
+  }
+}
+
 export type CompletionSurface = "inline" | "toast";
 /** An answer arriving on screen speaks for itself; anything else is announced. */
 export const completionSurface = (sessionId: string, visibleSessionIds: ReadonlySet<string>): CompletionSurface =>

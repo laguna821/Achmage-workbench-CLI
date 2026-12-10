@@ -161,6 +161,11 @@ export class Notifications {
     this.expirePresence();
     return [...this.presence.values()].some(entry => entry.visible && entry.sessionId === sessionId);
   }
+  /** A conversation whose turn is still going (its end will be told). */
+  private atWork(sessionId: string) {
+    const session = this.hooks.session(sessionId);
+    return Boolean(session && session.status !== "idle" && session.status !== "error");
+  }
   private payload(row: AttentionEvent): AttentionPayload {
     return { title: "Achmage Workbench", body: ATTENTION_LABEL[row.kind], attentionId: row.id };
   }
@@ -198,6 +203,9 @@ export class Notifications {
     const items = this.hooks.items(session.id), index = items.findIndex(entry => entry.id === item.id);
     const before = index < 0 ? [] : items.slice(0, index);
     const request = before.findLast(entry => entry.kind === "user" && !entry.steered);
+    // (0.6.2 B3) A picture the work's drawing session drew because another conversation's engine asked (workbench-draw)
+    // while that conversation is still at work: its own turn end tells the person, not a second 새 답 from here.
+    if (kind !== "input_needed" && request?.kind === "user" && request.draw?.by === "engine" && request.from && this.atWork(request.from.sessionId)) return;
     const requestId = item.kind === "turnEnd" && item.requestId ? item.requestId : request?.id.replace(/^user:/, "");
     if (!requestId) return;
     const runId = `${session.id}/${requestId}`, parent = this.store.getMeta(`task-parent:${runId}`), now = this.now();
