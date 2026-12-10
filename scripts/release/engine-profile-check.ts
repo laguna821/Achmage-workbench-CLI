@@ -58,7 +58,7 @@ async function check() {
   assert(!existsSync(path));
   assert.equal(readFileSync(join(companion, "unrelated.txt"), "utf8"), "keep");
   assert((await again<Snapshot>("GET", "/api/snapshot")).sessions.some(s => s.id === first.id));
-  console.log("PASS · existing 0.6.0 profile, Gemini model catalog, persisted model + effort, single conversation and native recycle");
+  console.log("PASS · existing previous-release profile, Gemini model catalog, persisted model + effort, single conversation and native recycle");
 }
 try { await check(); } finally {
   if (gateway) await (gateway as Gateway).stop();
