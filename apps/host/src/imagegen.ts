@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   BUILT_IN_IMAGE_TEMPLATES,
@@ -12,6 +12,7 @@ import {
   type DrawRequest,
   type DrawResult,
   type ImageInfo,
+  type ImageMore,
   type ImageTemplate,
   type ImageTemplates,
   type RequestDraw,
@@ -201,13 +202,41 @@ export function cleanTemplates(value: unknown, strict: boolean): { templates: Im
   return { templates, rules };
 }
 
-function failureText(failure: EngineImage["failure"]) {
+function failureText(failure: EngineImage["failure"], label = "Codex") {
   if (failure?.type === "usageLimitExceeded") {
     const resets = failure.resetsAt ? (failure.resetsAt < 1e12 ? failure.resetsAt * 1000 : failure.resetsAt) : null;
     const when = resets ? ` ${new Date(resets).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}부터 다시 그릴 수 있습니다.` : "";
     return `이미지 생성 한도를 다 써서 그리지 못했습니다.${when}`;
   }
-  return "Codex가 그림을 그리지 못했습니다.";
+  return `${label}가 그림을 그리지 못했습니다.`;
+}
+
+/** (0.6.3) A turn shows its pictures as cards up to this many; the rest go into one bundle card. */
+export const MAX_TURN_CARDS = 4;
+
+/** (0.6.3) The pictures of the turn running in a session: its cards, its bundle card, the pictures it already has. */
+type TurnPictures = { cards: number; bundle: string | null; hashes: Set<string> };
+
+const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** (0.6.3) A file right in `folder` with exactly these bytes (the same size first, then the hash), or null. */
+function sameFile(folder: string, data: Buffer, hash: string): string | null {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return null;
+  }
+  for (const name of names.sort()) {
+    const path = join(folder, name);
+    try {
+      const stat = statSync(path);
+      if (stat.isFile() && stat.size === data.length && sha256(readFileSync(path)) === hash) return path;
+    } catch {
+      // Gone or unreadable: not the same file.
+    }
+  }
+  return null;
 }
 
 const firstLine = (text: string | null) => (text?.split("\n").find((line) => line.trim()) ?? "").trim().slice(0, 80);
@@ -229,6 +258,10 @@ export class ImageGen {
   private readonly settlers = new Map<string, Set<() => void>>();
   /** (0.6.2) Drawing -> the further pictures its turn drew (the image tool called again). */
   private readonly extras = new Map<string, string[]>();
+  /** (0.6.3) Session -> the cards its engine started on its own (agy's image subagent) still waiting for a picture. */
+  private readonly open = new Map<string, string[]>();
+  /** (0.6.3) Session -> the pictures of the turn it runs (cards, bundle, content hashes). */
+  private readonly turnPictures = new Map<string, TurnPictures>();
   /** How many drawings may wait for one drawing session, how long one may wait, how often the line is looked at. */
   queueLimit = 4;
   queueWaitMs = 10 * 60_000;
@@ -407,7 +440,7 @@ export class ImageGen {
     const after = this.host.session(drawerId);
     if (after?.status === "error" && this.jobs.get(id)?.status === "drawing") {
       if (this.turns.get(drawerId) === id) this.turns.delete(drawerId);
-      this.finish(id, { status: "failed", error: `Codex에 보내지 못했습니다${after.lastError ? `: ${after.lastError}` : "."}` });
+      this.finish(id, { status: "failed", error: `${PROVIDER_LABEL[after.provider]}에 보내지 못했습니다${after.lastError ? `: ${after.lastError}` : "."}` });
     } else {
       // The picture may already be in (a quick engine): show what the drawing is now.
       this.publish(this.jobs.get(id)!);
@@ -427,7 +460,7 @@ export class ImageGen {
     for (const id of line) {
       const job = this.jobs.get(id);
       if (!job || job.status !== "drawing") continue;
-      const why = !drawer || drawer.archivedAt ? "그림을 그릴 Codex 대화가 없어져 그리지 못했습니다. 다시 그려 주세요." : now - job.createdAt > this.queueWaitMs ? "앞선 그림이 오래 끝나지 않아 그리지 않았습니다. 다시 그려 주세요." : null;
+      const why = !drawer || drawer.archivedAt ? `그림을 그릴 ${drawer ? PROVIDER_LABEL[drawer.provider] : ""} 대화가 없어져 그리지 못했습니다. 다시 그려 주세요.`.replace("그릴  대화", "그릴 대화") : now - job.createdAt > this.queueWaitMs ? "앞선 그림이 오래 끝나지 않아 그리지 않았습니다. 다시 그려 주세요." : null;
       if (why) this.finish(id, { status: "failed", error: why });
       else kept.push(id);
     }
@@ -491,69 +524,163 @@ export class ImageGen {
     return session;
   }
 
-  /** Codex finished a picture: copy it into the work folder and show it in both conversations. */
+  /** (0.6.3) The pictures of a session's running turn (made on first use, dropped when the turn ends). */
+  private turnOf(sessionId: string): TurnPictures {
+    let turn = this.turnPictures.get(sessionId);
+    if (!turn) this.turnPictures.set(sessionId, (turn = { cards: 0, bundle: null, hashes: new Set() }));
+    return turn;
+  }
+
+  /** (0.6.3) A card for a picture its engine drew without a drawing Workbench asked for. */
+  private engineCard(session: Session, work: Work, id: string, brief: string, prompt: string, job?: ImageInfo): ImageInfo {
+    return {
+      id,
+      workId: work.id,
+      workspaceId: session.workspaceId,
+      originSessionId: job?.originSessionId ?? session.id,
+      drawSessionId: session.id,
+      status: "drawing",
+      brief: job?.brief ?? brief,
+      template: job?.template ?? null,
+      aspect: job?.aspect ?? "auto",
+      transparent: job?.transparent ?? false,
+      prompt: job?.prompt ?? prompt,
+      revisedPrompt: null,
+      path: null,
+      relPath: null,
+      width: null,
+      height: null,
+      bytes: null,
+      insertInto: null,
+      error: null,
+      createdAt: Date.now(),
+      finishedAt: null,
+      ...(job?.by ? { by: job.by } : {}),
+      ...(session.provider === "gemini" ? { engine: "gemini" as const } : {}),
+    };
+  }
+
+  /**
+   * (0.6.3) The engine started drawing on its own (agy's image subagent, G2): a card in the conversation says so at
+   * once, and the next picture of the turn fills it. A drawing Workbench sent (its card shows already) makes none; after
+   * the turn's fourth card one bundle card stands for the rest.
+   */
+  onEngineDrawing(sessionId: string, drawing: { key: string; brief: string | null }) {
+    const session = this.host.session(sessionId);
+    const work = session ? this.host.work(session.workId, session.workspaceId) : undefined;
+    if (!session || !work || this.turns.has(sessionId)) return;
+    const id = `${session.provider}:${sessionId}:${drawing.key}`;
+    if (this.jobs.has(id)) return;
+    const turn = this.turnOf(sessionId);
+    if (turn.cards >= MAX_TURN_CARDS && turn.bundle) return;
+    const label = PROVIDER_LABEL[session.provider];
+    const info = this.engineCard(session, work, id, drawing.brief ?? `${label}가 그리는 그림`, drawing.brief ?? "");
+    this.save(info);
+    if (turn.cards >= MAX_TURN_CARDS) turn.bundle = id;
+    else {
+      turn.cards += 1;
+      this.open.set(sessionId, [...(this.open.get(sessionId) ?? []), id]);
+    }
+    this.publish(info);
+  }
+
+  /** (0.6.3) The turn ended: its engine's drawings (by their keys) that got no picture say why; drawn ones stay. */
+  onEngineDrawingsEnd(sessionId: string, keys: string[], reason: string) {
+    const session = this.host.session(sessionId);
+    if (!session) return;
+    for (const key of keys) {
+      const id = `${session.provider}:${sessionId}:${key}`;
+      if (this.jobs.get(id)?.status === "drawing") this.finish(id, { status: "failed", error: reason });
+    }
+    const open = (this.open.get(sessionId) ?? []).filter((id) => this.jobs.get(id)?.status === "drawing");
+    if (open.length) this.open.set(sessionId, open);
+    else this.open.delete(sessionId);
+  }
+
+  /** (0.6.3) The oldest card of the session's engine still waiting for its picture. */
+  private takeOpen(sessionId: string): ImageInfo | null {
+    const open = (this.open.get(sessionId) ?? []).filter((id) => this.jobs.get(id)?.status === "drawing");
+    const next = open.shift();
+    if (open.length) this.open.set(sessionId, open);
+    else this.open.delete(sessionId);
+    return next ? this.jobs.get(next)! : null;
+  }
+
+  /**
+   * (0.6.3) The picture's file in `images/`: one with exactly these bytes that is there already (agy's own copy, the
+   * same picture again), else a new file that never overwrites.
+   */
+  private keep(work: Work, brief: string, bytes: { data: Buffer; kind: ImageKind }, hash: string): ImageMore {
+    const folder = join(work.cwd, "images");
+    mkdirSync(folder, { recursive: true });
+    let path = sameFile(folder, bytes.data, hash);
+    if (!path) {
+      path = reserveImagePath(work.cwd, brief, Date.now(), bytes.kind);
+      writeFileSync(path, bytes.data, { flag: "wx" });
+    }
+    const size = imageSize(bytes.data, bytes.kind);
+    return { path, relPath: relative(work.cwd, path), width: size?.width ?? null, height: size?.height ?? null, bytes: bytes.data.length };
+  }
+
+  /**
+   * An engine finished a picture (Codex's image tool, or agy's subagent as the Gemini adapter finds its file): copy it
+   * into the work folder and show it — in the drawing it was asked for, in a card the engine's drawing opened, or in a
+   * card of its own (after the turn's fourth, in the turn's one bundle card). The same picture twice in a turn is one.
+   */
   onEngineImage(sessionId: string, image: EngineImage) {
     const session = this.host.session(sessionId);
     const work = session ? this.host.work(session.workId, session.workspaceId) : undefined;
     if (!session || !work || this.handled.has(image.id)) return;
     this.handled.add(image.id);
+    const label = PROVIDER_LABEL[session.provider];
+    const failed = Boolean(image.failure) || image.status === "failed";
+    const bytes = failed ? null : engineImageBytes(image);
+    const hash = bytes ? sha256(bytes.data) : null;
+    const turn = this.turnOf(sessionId);
+    if (hash && turn.hashes.has(hash)) return;
     const jobId = this.turns.get(sessionId);
     const job = jobId ? this.jobs.get(jobId) : undefined;
     let info = job?.status === "drawing" ? job : null;
+    if (!info && !failed) info = this.takeOpen(sessionId);
+    let bundle = false;
+    if (!info && turn.cards >= MAX_TURN_CARDS) {
+      const current = turn.bundle ? this.jobs.get(turn.bundle) : undefined;
+      if (current?.status === "done" && bytes && hash) {
+        try {
+          const more = this.keep(work, current.brief, bytes, hash);
+          turn.hashes.add(hash);
+          this.save({ ...current, more: [...(current.more ?? []), more] });
+          this.publish(this.jobs.get(current.id)!);
+        } catch {
+          // Not saved: the bundle card stays as it is (the picture is still agy's or Codex's own).
+        }
+        return;
+      }
+      if (current?.status === "drawing") info = current;
+      else bundle = true;
+    }
     if (!info) {
-      // A second picture of the same turn, or one Codex drew on its own when asked in words.
-      info = {
-        id: `codex:${image.id}`,
-        workId: work.id,
-        workspaceId: session.workspaceId,
-        originSessionId: job?.originSessionId ?? sessionId,
-        drawSessionId: sessionId,
-        status: "drawing",
-        brief: job?.brief ?? (firstLine(image.revisedPrompt) || "Codex가 그린 그림"),
-        template: job?.template ?? null,
-        aspect: job?.aspect ?? "auto",
-        transparent: job?.transparent ?? false,
-        prompt: job?.prompt ?? image.revisedPrompt ?? "",
-        revisedPrompt: null,
-        path: null,
-        relPath: null,
-        width: null,
-        height: null,
-        bytes: null,
-        insertInto: null,
-        error: null,
-        createdAt: Date.now(),
-        finishedAt: null,
-        ...(job?.by ? { by: job.by } : {}),
-      };
+      // A further picture of the turn, or one the engine drew on its own when asked in words.
+      const id = session.provider === "codex" ? `codex:${image.id}` : `${session.provider}:${image.id}`;
+      info = this.engineCard(session, work, id, firstLine(image.revisedPrompt) || `${label}가 그린 그림`, image.revisedPrompt ?? "", job);
       this.save(info);
       // (0.6.2) A further picture of a drawing's turn: whoever waits for that drawing hears of it too (workbench-draw).
       if (job && jobId) this.extras.set(jobId, [...(this.extras.get(jobId) ?? []), info.id]);
+      if (bundle) turn.bundle = info.id;
+      else turn.cards += 1;
     }
-    if (image.failure || image.status === "failed") {
-      this.finish(info.id, { status: "failed", error: failureText(image.failure), revisedPrompt: image.revisedPrompt });
+    if (failed) {
+      this.finish(info.id, { status: "failed", error: failureText(image.failure, label), revisedPrompt: image.revisedPrompt });
       return;
     }
-    const bytes = engineImageBytes(image);
-    if (!bytes) {
-      this.finish(info.id, { status: "failed", error: "Codex가 보낸 그림 파일을 받지 못했습니다.", revisedPrompt: image.revisedPrompt });
+    if (!bytes || !hash) {
+      this.finish(info.id, { status: "failed", error: `${label}가 보낸 그림 파일을 받지 못했습니다.`, revisedPrompt: image.revisedPrompt });
       return;
     }
     try {
-      mkdirSync(join(work.cwd, "images"), { recursive: true });
-      const path = reserveImagePath(work.cwd, info.brief, Date.now(), bytes.kind);
-      writeFileSync(path, bytes.data, { flag: "wx" });
-      const size = imageSize(bytes.data, bytes.kind);
-      this.finish(info.id, {
-        status: "done",
-        path,
-        relPath: relative(work.cwd, path),
-        width: size?.width ?? null,
-        height: size?.height ?? null,
-        bytes: bytes.data.length,
-        revisedPrompt: image.revisedPrompt,
-        error: null,
-      });
+      const kept = this.keep(work, info.brief, bytes, hash);
+      turn.hashes.add(hash);
+      this.finish(info.id, { status: "done", ...kept, revisedPrompt: image.revisedPrompt, error: null });
     } catch (error) {
       this.finish(info.id, { status: "failed", error: `그림을 작업 폴더에 저장하지 못했습니다: ${error instanceof Error ? error.message : String(error)}` });
     }
@@ -566,11 +693,15 @@ export class ImageGen {
   afterTurn(sessionId: string, status: "completed" | "interrupted" | "failed") {
     const jobId = this.turns.get(sessionId);
     this.turns.delete(sessionId);
+    // (0.6.3) The next turn counts its own cards (an engine drawing still open is ended by its adapter).
+    this.turnPictures.delete(sessionId);
     const job = jobId ? this.jobs.get(jobId) : undefined;
     if (job && job.originSessionId !== sessionId) this.host.markSeen(sessionId);
     // (0.6.2) The next drawing waiting for this session goes as soon as the session is free again.
     if (this.waiting.has(sessionId)) setTimeout(() => this.pump(sessionId), 0).unref();
     if (!job || job.status !== "drawing") return;
+    const drawer = this.host.session(sessionId);
+    const label = drawer ? PROVIDER_LABEL[drawer.provider] : "Codex";
     this.finish(job.id, {
       status: "failed",
       error:
@@ -578,7 +709,7 @@ export class ImageGen {
           ? "멈춰서 그림을 그리지 않았습니다."
           : status === "failed"
             ? "응답이 끝나지 못해 그림을 받지 못했습니다."
-            : "Codex가 그림 없이 답을 마쳤습니다. Codex의 답을 확인해 주세요.",
+            : `${label}가 그림 없이 답을 마쳤습니다. ${label}의 답을 확인해 주세요.`,
     });
   }
 

@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 import { agyModelList } from "./gemini-model-list.ts";
 import { MODEL_CACHE_TTL } from "./model-cache.ts";
 import { homedir } from "node:os";
+import { extname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AccessMode, ApprovalDecision, EngineCommand, GeminiSetup, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
 const runAgy = promisify(execFile);
 import type { BrowserEngineHooks } from "../browse.ts";
@@ -13,6 +15,7 @@ import {
   VAULT_DECLINED, approvalCard, contentText, editTargets, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
   type AcpConfigOption, type AcpContent, type AcpPermissionOption, type AcpPlanEntry, type AcpToolCall,
 } from "./gemini-map.ts";
+import { PictureWatch, agyBrainRoot, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief, type AgyQuota } from "./gemini-images.ts";
 import { labelledHit } from "../pkm-guard.ts";
 import { geminiRequest } from "../bots/policy-request.ts";
 import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type ProviderAdapter } from "./types.ts";
@@ -71,6 +74,10 @@ export type GeminiAdapterOptions = {
   spawn?: AcpSpawn;
   /** Tests: how long a status probe may take. */
   probeTimeoutMs?: number;
+  /** 0.6.3 G2: agy's folder of conversations, where its image subagent saves pictures (tests; default under HOME). */
+  brainRoot?: string | null;
+  /** 0.6.3 G2 / G3: the remaining quota as `agy usage --json` says it (tests; default runs the located agy). */
+  usage?: () => Promise<AgyQuota[] | null>;
 };
 
 type InitializeResult = {
@@ -89,7 +96,17 @@ type SessionOpened = { sessionId?: string; configOptions?: AcpConfigOption[] | n
 
 type PendingApproval = { recheck?: () => boolean; rpcId: number | string; options: AcpPermissionOption[]; item: Extract<TranscriptItem, { kind: "approval" }> };
 
-type Turn = { key: string; startedAt: number; prompts: number; interrupting: boolean; failed: string | null; steered: string[]; cancelled: boolean; stopGuard: NodeJS.Timeout | null };
+type Turn = {
+  key: string; startedAt: number; prompts: number; interrupting: boolean; failed: string | null; steered: string[]; cancelled: boolean; stopGuard: NodeJS.Timeout | null;
+  /** 0.6.3 G2: new pictures in agy's folder for this conversation; the image subagent's steps (their ids); pictures taken. */
+  pictures: PictureWatch | null; drawings: string[]; drawn: number; poll: NodeJS.Timeout | null;
+};
+
+/** How often agy's picture folder is looked at while its image subagent draws (a picture takes 36–73 s, G0). */
+const PICTURE_POLL_MS = 1_500;
+/** How long `agy usage --json` may take, and how long its answer is reused. */
+const USAGE_TIMEOUT_MS = 15_000;
+const USAGE_CACHE_MS = 60_000;
 
 type Runtime = {
   sessionId: string;
@@ -187,6 +204,30 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   private get env() { return this.options.env ?? process.env; }
+  /** 0.6.3 G2: agy's folder of conversations (its image subagent saves pictures right in a conversation's folder). */
+  private get brainRoot() { return this.options.brainRoot ?? agyBrainRoot(this.env); }
+  private quota: { at: number; value: Promise<AgyQuota[] | null> } | null = null;
+
+  /**
+   * 0.6.3: the remaining Gemini quota as `agy usage --json` says it (the located agy, its own sign-in; nothing is sent),
+   * or null when agy cannot say. Reused for a minute.
+   */
+  usage(): Promise<AgyQuota[] | null> {
+    if (this.quota && Date.now() - this.quota.at < USAGE_CACHE_MS) return this.quota.value;
+    const value = (async () => {
+      if (this.options.usage) return this.options.usage();
+      const binary = this.binary;
+      if (!binary || !agyVersionOk(binary.version)) return null;
+      try {
+        const { stdout } = await runAgy(binary.command, [...binary.args, "usage", "--json"], { env: agyEnv({ base: this.env, launch: binary }), timeout: USAGE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1_000_000 });
+        return parseAgyUsage(String(stdout));
+      } catch {
+        return null;
+      }
+    })();
+    this.quota = { at: Date.now(), value };
+    return value;
+  }
 
   /**
    * Gemini takes only what a person sends: true only when the person switched "예약 · 자동 실행 · 다른 대화가 넘기는
@@ -640,7 +681,11 @@ export class GeminiAdapter implements ProviderAdapter {
     await this.applySettings(runtime, session);
     const images = runtime.init.agentCapabilities?.promptCapabilities?.image === true;
     const blocks = promptBlocks(runtime.role === role ? text : `${role}\n\n${text}`, files, { images });
-    runtime.turn = { key: turnKey, startedAt: Date.now(), prompts: 0, interrupting: false, failed: null, steered: [], cancelled: false, stopGuard: null };
+    runtime.turn = {
+      key: turnKey, startedAt: Date.now(), prompts: 0, interrupting: false, failed: null, steered: [], cancelled: false, stopGuard: null,
+      // 0.6.3 G2: what is in agy's folder for this conversation now is not this turn's.
+      pictures: new PictureWatch(runtime.acpSessionId ? join(this.brainRoot, runtime.acpSessionId) : null, Date.now()), drawings: [], drawn: 0, poll: null,
+    };
     runtime.text = null;
     runtime.thought = null;
     this.sink.updateSession(session.id, { status: "running", activity: "응답 준비 중", lastError: null });
@@ -674,6 +719,10 @@ export class GeminiAdapter implements ProviderAdapter {
     if (turn.stopGuard) clearTimeout(turn.stopGuard);
     runtime.turn = null;
     this.flushText(runtime);
+    // 0.6.3 G2: the pictures agy saved during the turn, before its end is shown.
+    if (turn.poll) clearInterval(turn.poll);
+    turn.poll = null;
+    this.takePictures(runtime, turn);
     for (const [itemId, pending] of runtime.approvals) {
       runtime.approvals.delete(itemId);
       this.sink.upsertItem(runtime.sessionId, { ...pending.item, decision: "expired" });
@@ -687,6 +736,50 @@ export class GeminiAdapter implements ProviderAdapter {
     });
     this.sink.updateSession(runtime.sessionId, { status: "idle", activity: null, lastError: status === "failed" && !stopped ? turn.failed ?? "Gemini 엔진이 종료되었습니다." : null });
     if (!runtime.closing) this.scheduleIdle(runtime);
+    if (turn.drawings.length) void this.endDrawings(runtime.sessionId, turn, status);
+  }
+
+  /** 0.6.3 G2: every new picture in agy's folder for this conversation goes to the picture cards (imagegen.ts). */
+  private takePictures(runtime: Runtime, turn: Turn) {
+    for (const picture of turn.pictures?.fresh() ?? []) {
+      turn.drawn += 1;
+      this.sink.image?.(runtime.sessionId, { id: `brain:${runtime.acpSessionId}:${picture.name}`, status: "completed", result: null, savedPath: picture.path, revisedPrompt: null, failure: null });
+    }
+  }
+
+  /**
+   * 0.6.3 G2: the turn ended — its drawings that got no picture say why: a used-up quota (with what `agy usage` says is
+   * left and when it fills again), a stop, a failure, or an answer in words only. Drawn ones stay as they are.
+   */
+  private async endDrawings(sessionId: string, turn: Turn, status: "completed" | "interrupted" | "failed") {
+    let reason: string;
+    if (status === "interrupted") reason = "멈춰서 그림을 그리지 않았습니다.";
+    else {
+      const quotas = turn.drawn < turn.drawings.length ? await this.usage().catch(() => null) : null;
+      const spent = looksLikeQuota(turn.failed) || Boolean(quotas?.some((quota) => quota.remaining <= 0.01));
+      const line = quotaLine(quotas);
+      reason = spent ? `Gemini 사용 한도에 걸려 그리지 못했습니다.${line ? ` ${line}.` : ""}`
+        : status === "failed" ? "응답이 끝나지 못해 그림을 받지 못했습니다."
+        : "Gemini가 그림 없이 답을 마쳤습니다. Gemini의 답을 확인해 주세요.";
+    }
+    this.sink.drawingsEnded?.(sessionId, [...turn.drawings], reason);
+  }
+
+  /** 0.6.3 G2: an image block, or a link to a picture file in the work folder or agy's folder for this conversation. */
+  private answerPicture(runtime: Runtime, content: AcpContent | undefined) {
+    const turn = runtime.turn;
+    if (!content || !turn) return;
+    if (content.type === "image" && content.data) {
+      this.sink.image?.(runtime.sessionId, { id: `acp-image:${turn.key}:${runtime.seq++}`, status: "completed", result: content.data, savedPath: null, revisedPrompt: null, failure: null });
+      return;
+    }
+    if (content.type !== "resource_link" || !content.uri?.startsWith("file:")) return;
+    let path: string;
+    try { path = fileURLToPath(content.uri); } catch { return; }
+    if (![".png", ".jpg", ".jpeg", ".webp"].includes(extname(path).toLowerCase())) return;
+    const inside = (root: string) => { const way = relative(root, path); return way !== "" && !way.startsWith("..") && !isAbsolute(way); };
+    if (!inside(runtime.cwd) && !(runtime.acpSessionId && inside(join(this.brainRoot, runtime.acpSessionId)))) return;
+    this.sink.image?.(runtime.sessionId, { id: `acp-link:${path}`, status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null });
   }
 
   /**
@@ -825,6 +918,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const key = runtime.turn?.key ?? "idle";
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
+        this.answerPicture(runtime, update.content as AcpContent | undefined);
         const text = contentText(update.content as AcpContent);
         if (!text) return;
         if (runtime.thought) { this.sink.upsertItem(sessionId, { kind: "reasoning", id: runtime.thought.id, text: runtime.thought.body, at: Date.now() }); runtime.thought = null; }
@@ -856,10 +950,22 @@ export class GeminiAdapter implements ProviderAdapter {
         const call = mergeToolCall(runtime.calls.get(String(update.toolCallId)), update as unknown as AcpToolCall);
         runtime.calls.set(call.toolCallId, call);
         this.flushText(runtime);
-        const item = mapToolCall(call, runtime.cwd, Date.now(), runtime.mapped.get(call.toolCallId));
+        const mapped = mapToolCall(call, runtime.cwd, Date.now(), runtime.mapped.get(call.toolCallId));
+        // 0.6.3 G2: agy's image subagent is a drawing: its step says so, a card opens at once and agy's folder is watched.
+        const drawing = isImageSubagent(call);
+        const item = drawing ? { ...mapped, title: "그림 그리기 (Gemini)" } : mapped;
         runtime.mapped.set(call.toolCallId, item);
         this.sink.upsertItem(sessionId, item);
-        if (call.kind && ACTIVITY[call.kind] && item.status === "running") this.sink.updateSession(sessionId, { activity: ACTIVITY[call.kind] });
+        const turn = runtime.turn;
+        if (drawing && turn && !turn.drawings.includes(call.toolCallId)) {
+          turn.drawings.push(call.toolCallId);
+          this.sink.drawing?.(sessionId, { key: call.toolCallId, brief: subagentBrief(call) });
+          this.sink.updateSession(sessionId, { activity: "그림 그리는 중" });
+          if (!turn.poll) {
+            turn.poll = setInterval(() => { if (runtime.turn === turn) this.takePictures(runtime, turn); }, PICTURE_POLL_MS);
+            turn.poll.unref();
+          }
+        } else if (call.kind && ACTIVITY[call.kind] && item.status === "running") this.sink.updateSession(sessionId, { activity: ACTIVITY[call.kind] });
         return;
       }
       case "plan":

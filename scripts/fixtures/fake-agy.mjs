@@ -30,6 +30,10 @@
 //   "코덱스에서 한 작업 보고 이어서" (or 클로드 / 제미나이): starts the "workbench-peers" MCP server the client passed
 //                     in session/new (stdio), calls list_conversations, then read_conversation on the newest
 //                     conversation of that engine, and names what it read (a tool_call of kind other shows it)
+//   "그려 줘" / "그려 주세요" (0.6.3): agy's image subagent — one step "Run invoke_subagent" (kind other) that says it
+//                     completed at once, then the picture appears in <HOME>/.gemini/antigravity-cli/brain/<session id>/
+//                     (as agy 1.5.28 does it) and the answer ends with file:// links. "여러 장": six pictures; "말만": the
+//                     step but no picture; "jpg": a JPEG
 // Images in the prompt are named back first ("받은 그림 N장 · B바이트"). A second session/prompt while
 // one runs is taken into the running turn (agy 1.5.0 "steering"): "끼어든 요청을 받았습니다: …".
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +46,9 @@ import { createInterface } from "node:readline";
 const versionFile = (() => { try { return process.env.FAKE_AGY_VERSION_FILE ? readFileSync(process.env.FAKE_AGY_VERSION_FILE, "utf8").trim() : ""; } catch { return ""; } })();
 const VERSION = versionFile || process.env.FAKE_AGY_VERSION || "1.5.16";
 const args = process.argv.slice(2);
+// A 1x1 PNG and a 3x2 JPEG header for the stand-in's pictures (fixtures, not drawings).
+const STANDIN_PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");
+const STANDIN_JPEG = Buffer.from("ffd8ffe000104a46494600010100000100010000ffc0001108000200030301220002110103110100ffd9", "hex");
 const log = (entry) => { if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify({ at: Date.now(), pid: process.pid, ...entry })}\n`); };
 const authDir = process.env.FAKE_ENGINE_AUTH_DIR || null;
 const stateDir = process.env.FAKE_AGY_STATE || join(tmpdir(), "fake-agy-state");
@@ -290,6 +297,25 @@ function server() {
       const decision = await edit(session, text);
       if (decision === "cancelled" || session.cancelled) return finish("cancelled");
       await say(decision === "allow" ? "파일을 고쳤습니다.\n\n" : "고치지 않았습니다(거절됨).\n\n");
+    }
+    if (/그려 ?(줘|주세요)/.test(text)) {
+      const brain = join(process.env.HOME || process.env.USERPROFILE || tmpdir(), ".gemini", "antigravity-cli", "brain", session.id);
+      const count = /여러 장/.test(text) ? 6 : /말만/.test(text) ? 0 : 1;
+      const jpg = /jpg/.test(text);
+      const toolCallId = `call_${Date.now()}`;
+      const rawInput = { Prompt: "Generate a stand-in picture for the request.\nSave it as a file.", Role: "Image Generator", TypeName: "image-generator" };
+      update(session.id, { sessionUpdate: "tool_call", toolCallId, name: "invoke_subagent", title: "Run invoke_subagent", kind: "other", status: "in_progress", rawInput });
+      update(session.id, { sessionUpdate: "tool_call_update", toolCallId, name: "invoke_subagent", title: "Run invoke_subagent", kind: "other", status: "completed", rawInput });
+      const made = [];
+      for (let index = 1; index <= count; index++) {
+        await sleep(120);
+        if (session.cancelled) return finish("cancelled");
+        mkdirSync(brain, { recursive: true });
+        const path = join(brain, `standin_picture_${index}_${Date.now()}.${jpg ? "jpg" : "png"}`);
+        writeFileSync(path, jpg ? STANDIN_JPEG : Buffer.concat([STANDIN_PNG, Buffer.from(String(index))]));
+        made.push(path);
+      }
+      if (!(await say(made.length ? `그림을 그렸습니다.\n${made.map((path) => `[${path.split(/[\\/]/).pop()}](file://${path})`).join("\n")}\n\n` : "그림은 그리지 않고 말로 설명합니다.\n\n"))) return finish("cancelled");
     }
     if (/길게/.test(text)) {
       for (let line = 1; line <= 60; line++) if (!(await say(`${line}번째 줄입니다.\n`, 80))) return finish("cancelled");

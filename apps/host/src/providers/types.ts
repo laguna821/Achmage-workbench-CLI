@@ -44,6 +44,10 @@ export type AdapterSink = {
 
   /** The engine finished drawing a picture (or failed to). */
   image?(sessionId: string, image: EngineImage): void;
+  /** (0.6.3) The engine started drawing on its own (agy's image subagent): a card says so at once. `key`: the step's id. */
+  drawing?(sessionId: string, drawing: { key: string; brief: string | null }): void;
+  /** (0.6.3) Those drawings (by their keys) that still have no picture now that the turn ended, and why. */
+  drawingsEnded?(sessionId: string, keys: string[], reason: string): void;
 };
 
 /** A conversation an engine keeps on this computer (its id, title, folder and last change). */

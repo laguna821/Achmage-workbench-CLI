@@ -42,7 +42,7 @@ const doc = { id: "doc-1", workId: "w", path: "/w/notes/강의.md", name: "강�
 function renderCard(card: ImageItem, viewer = "claude-1") {
   const state: State = {
     ...initialState,
-    sessions: { "claude-1": session("claude-1", "claude", "질문"), "codex-1": session("codex-1", "codex", "그림") },
+    sessions: { "claude-1": session("claude-1", "claude", "질문"), "codex-1": session("codex-1", "codex", "그림"), "gem-1": session("gem-1", "gemini", "대화") },
     artifacts: { [doc.id]: doc },
   };
   const actions = { openArtifact: vi.fn(), openSession: vi.fn() } as unknown as DocActions;
@@ -80,6 +80,22 @@ describe("picture cards", () => {
     expect(screen.getByText("그리는 중…")).toBeTruthy();
     expect(screen.getByText(/「그림」 Codex 대화가 그림/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "멈춤" })).toBeTruthy();
+  });
+
+  it("a picture agy drew says Gemini drew it, and never names a model (0.6.3)", () => {
+    renderCard(item({ engine: "gemini", originSessionId: "gem-1", drawSessionId: "gem-1", template: null, aspect: "auto" }), "gem-1");
+    expect(screen.getByText(/Gemini가 그림/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Nano Banana|GPT Image/);
+    cleanup();
+    renderCard(item({ engine: "gemini", originSessionId: "gem-1", drawSessionId: "gem-1", status: "drawing", path: null, relPath: null }), "gem-1");
+    expect(screen.getByRole("status", { name: "그림을 그리는 중" }).textContent).toContain("Gemini");
+  });
+
+  it("a bundle card shows its further pictures side by side (0.6.3)", async () => {
+    renderCard(item({ engine: "gemini", originSessionId: "gem-1", drawSessionId: "gem-1", more: [{ path: "/w/images/b.png", relPath: "images/b.png", width: 10, height: 10, bytes: 5 }, { path: "/w/images/c.png", relPath: "images/c.png", width: 10, height: 10, bytes: 5 }] }), "gem-1");
+    expect(screen.getByText(/그림 3장/)).toBeTruthy();
+    expect(screen.getByRole("list", { name: "그림 2장 더" }).querySelectorAll("[role=listitem]")).toHaveLength(2);
+    expect(await screen.findByRole("button", { name: "b.png 크게 보기" })).toBeTruthy();
   });
 
   it("a failure says why and offers to draw again", () => {

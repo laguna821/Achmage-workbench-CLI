@@ -2,7 +2,7 @@ import { withParticle } from "@workbench/contracts";
 import { useCallback, useEffect, useState, type ImgHTMLAttributes } from "react";
 import { Lightbox } from "./Attachments.tsx";
 import type { Components } from "react-markdown";
-import { ASPECT_LABEL, IMAGE_ASPECTS, dirOf, markdownImageLink, relativePath, resolvePath, type ImageItem, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
+import { ASPECT_LABEL, IMAGE_ASPECTS, PROVIDER_LABEL, dirOf, markdownImageLink, relativePath, resolvePath, type ImageInfo, type ImageItem, type ImageMore, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
 import { newRequestId, statusText } from "../format.ts";
 import { copyText, currentDoc, drawImage, putInDoc, saveTemplates, stopSession, useDocVersion, usePicture, useTemplates, type DrawChoice } from "../imagegen.ts";
 import type { State } from "../state.ts";
@@ -294,8 +294,10 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
   const shape = info.aspect === "landscape" ? "3 / 2" : info.aspect === "portrait" ? "2 / 3" : "1 / 1";
   // (0.6.2) Waiting for an earlier picture of the same drawing session: not drawing yet, and nothing of its own to stop.
   const waiting = info.status === "drawing" && info.queued === true;
-  const status = info.status === "drawing" ? (waiting ? "앞선 그림을 기다리는 중…" : drawer?.status === "awaitingApproval" ? "Codex 대화가 승인을 기다립니다" : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
-  const meta = [info.template, info.aspect !== "auto" ? ASPECT_LABEL[info.aspect] : null, info.transparent ? "투명" : null, info.width ? `${info.width}×${info.height}` : null].filter(Boolean).join(" · ");
+  // (0.6.3) Gemini (agy's own image subagent) or Codex (GPT Image): the model itself is never named.
+  const gemini = info.engine === "gemini";
+  const status = info.status === "drawing" ? (waiting ? "앞선 그림을 기다리는 중…" : drawer?.status === "awaitingApproval" ? `${PROVIDER_LABEL[drawer.provider]} 대화가 승인을 기다립니다` : "그리는 중…") : info.status === "failed" ? "그리지 못했습니다" : "그림";
+  const meta = [gemini ? "Gemini가 그림" : null, info.more?.length ? `그림 ${info.more.length + 1}장` : null, info.template, info.aspect !== "auto" ? ASPECT_LABEL[info.aspect] : null, info.transparent ? "투명" : null, info.width ? `${info.width}×${info.height}` : null].filter(Boolean).join(" · ");
   return (
     <figure className={`image-card status-${info.status}`} data-image-id={info.id}>
       <div className="image-card-head">
@@ -309,17 +311,18 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
         </button>
       ) : info.status === "drawing" ? (
         <div className="image-card-wait drawing" style={{ aspectRatio: shape }} role="status" aria-label={waiting ? "앞선 그림을 기다리는 중" : "그림을 그리는 중"}>
-          <span className="spinner" /> {waiting ? "차례를 기다림" : "GPT Image"}
+          <span className="spinner" /> {waiting ? "차례를 기다림" : gemini ? "Gemini" : "GPT Image"}
         </div>
       ) : (
         <div className="image-card-error" role="alert">{info.error ?? "그리지 못했습니다."}</div>
       )}
+      {info.status === "done" && info.more?.length ? <MorePictures info={info} /> : null}
       <figcaption className="image-card-brief" title={info.revisedPrompt ? `그린 프롬프트: ${info.revisedPrompt}` : info.prompt}>
         {info.brief}
       </figcaption>
       {info.drawSessionId !== viewer && drawer ? (
         <div className="image-card-via">
-          <EngineMark provider="codex" size={13} /> 「{drawer.purpose}」 Codex 대화가 그림
+          <EngineMark provider={drawer.provider} size={13} /> 「{drawer.purpose}」 {PROVIDER_LABEL[drawer.provider]} 대화가 그림
           <button type="button" className="link" onClick={() => actions.openSession(drawer.id)}>
             대화 열기
           </button>
@@ -371,6 +374,29 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
       </div>
       {viewing && picture.url ? <Lightbox pictures={[{ kind: "file", id: info.id, name: (info.relPath ?? info.path ?? firstLine(info.brief)).split(/[\\/]/).pop() || "그림", url: picture.url, path: info.path ?? null, ...(info.width ? { detail: `${info.width}×${info.height}` } : {}) }]} index={0} onSelect={() => undefined} onClose={() => setViewing(false)} /> : null}
     </figure>
+  );
+}
+
+/** (0.6.3) A bundle card's further pictures (a turn's fifth onward), side by side; each opens large. */
+function MorePictures({ info }: { info: ImageInfo }) {
+  return (
+    <div className="image-card-more" role="list" aria-label={`그림 ${info.more!.length}장 더`}>
+      {info.more!.map((more) => <MorePicture key={more.path} info={info} more={more} />)}
+    </div>
+  );
+}
+
+function MorePicture({ info, more }: { info: ImageInfo; more: ImageMore }) {
+  const picture = usePicture(info.workId, more.relPath || more.path, info.workspaceId);
+  const [viewing, setViewing] = useState(false);
+  const name = (more.relPath || more.path).split(/[\\/]/).pop() || "그림";
+  return (
+    <div role="listitem" className="image-card-more-item">
+      <button type="button" className="image-card-picture small" onClick={() => picture.url && setViewing(true)} disabled={!picture.url} title={`${name} 크게 보기`} aria-label={`${name} 크게 보기`} aria-haspopup="dialog">
+        {picture.url ? <img src={picture.url} alt={name} decoding="async" /> : <span className="image-card-wait" role={picture.error ? "alert" : "status"}>{picture.error ?? "그림을 불러오는 중…"}</span>}
+      </button>
+      {viewing && picture.url ? <Lightbox pictures={[{ kind: "file", id: `${info.id}:${name}`, name, url: picture.url, path: more.path, ...(more.width ? { detail: `${more.width}×${more.height}` } : {}) }]} index={0} onSelect={() => undefined} onClose={() => setViewing(false)} /> : null}
+    </div>
   );
 }
 

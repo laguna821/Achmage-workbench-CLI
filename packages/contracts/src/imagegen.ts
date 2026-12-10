@@ -128,7 +128,14 @@ export type ImageInfo = {
   finishedAt: number | null;
   /** (0.6.2) Asked by the conversation's engine (workbench-draw). */
   by?: "engine";
+  /** (0.6.3) Who drew: Gemini (agy's own image subagent) or Codex (GPT Image). Absent: Codex, as every earlier picture. */
+  engine?: "codex" | "gemini";
+  /** (0.6.3) A bundle card: the further pictures of one turn after its fourth card (this card's own picture comes first). */
+  more?: ImageMore[];
 };
+
+/** (0.6.3) One further picture of a bundle card, saved in the work folder like the card's own. */
+export type ImageMore = { path: string; relPath: string; width: number | null; height: number | null; bytes: number };
 
 export type DrawResult = { duplicate: boolean; image: ImageInfo };
 

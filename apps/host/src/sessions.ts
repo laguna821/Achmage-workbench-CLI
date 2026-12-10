@@ -994,6 +994,8 @@ export class SessionManager {
       this.requeueDropped(sessionId, lost, unsure);
     },
     image: (sessionId, image) => this.images.onEngineImage(sessionId, image),
+    drawing: (sessionId, drawing) => this.images.onEngineDrawing(sessionId, drawing),
+    drawingsEnded: (sessionId, keys, reason) => this.images.onEngineDrawingsEnd(sessionId, keys, reason),
   };
 
   /** Sessions whose running turn only plans ("계획 먼저"), by the request that asked for it. */

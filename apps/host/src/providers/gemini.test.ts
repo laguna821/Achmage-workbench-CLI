@@ -24,6 +24,8 @@ let statuses: ProviderStatus[];
 let dropped: string[][];
 let spawned: { args: string[]; env: NodeJS.ProcessEnv }[];
 let adapters: GeminiAdapter[];
+/** 0.6.3 G2: what the adapter told the picture cards, in order (with the turn ends, to see which came first). */
+let events: { kind: string; sessionId: string; [key: string]: unknown }[];
 
 const sink = (): AdapterSink => ({
   upsertItem: (id, item) => {
@@ -31,7 +33,11 @@ const sink = (): AdapterSink => ({
     const index = list.findIndex((entry) => entry.id === item.id);
     if (index >= 0) list[index] = item; else list.push(item);
     items.set(id, list);
+    if (item.kind === "turnEnd") events.push({ kind: "turnEnd", sessionId: id });
   },
+  image: (id, image) => events.push({ kind: "image", sessionId: id, image }),
+  drawing: (id, drawing) => events.push({ kind: "drawing", sessionId: id, ...drawing }),
+  drawingsEnded: (id, keys, reason) => events.push({ kind: "drawingsEnded", sessionId: id, keys, reason }),
   delta: (id, itemId, text) => {
     const entry = items.get(id)?.find((item) => item.id === itemId);
     if (entry && (entry.kind === "assistant" || entry.kind === "reasoning")) entry.text += text;
@@ -74,7 +80,7 @@ function make(settings: Partial<GeminiSettings> = {}, env: NodeJS.ProcessEnv = {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "wb-gemini-"));
   mkdirSync(join(dir, "project"), { recursive: true });
-  items = new Map(); sessions = new Map(); statuses = []; dropped = []; spawned = []; adapters = [];
+  items = new Map(); sessions = new Map(); statuses = []; dropped = []; spawned = []; adapters = []; events = [];
 });
 afterEach(async () => {
   for (const adapter of adapters) await adapter.shutdown();
@@ -659,5 +665,46 @@ describe("Gemini: no headless agy anywhere (§ G rule 7)", () => {
     for (const part of sections) expect(part.split("\n")[0]).toBeTruthy();
     for (const part of sections) expect(code(part)).not.toMatch(banned);
     if (sections.length) expect(sections.join("\n")).toContain('"--disable-telemetry"');
+  });
+});
+
+describe("pictures agy draws itself (0.6.3 G2)", () => {
+  const kinds = () => events.map((event) => event.kind);
+  const pictures = () => events.filter((event) => event.kind === "image").map((event) => (event.image as { savedPath: string | null }).savedPath ?? "");
+
+  it("a picture agy draws shows as a card, before the turn's end", async () => {
+    const adapter = make({}, { HOME: join(dir, "home") });
+    await adapter.send(session(), work(), "파란 종이비행기를 그려 줘", "k1");
+    expect(await until(() => kinds().includes("drawingsEnded"))).toBe(true);
+    expect(kinds()).toEqual(["drawing", "image", "turnEnd", "drawingsEnded"]);
+    expect(events[0]).toMatchObject({ key: expect.stringMatching(/^call_/), brief: "Generate a stand-in picture for the request." });
+    expect(pictures()[0]).toMatch(/[\\/]home[\\/]\.gemini[\\/]antigravity-cli[\\/]brain[\\/][^\\/]+[\\/]standin_picture_1_\d+\.png$/);
+    expect(items.get("s1")!.some((item) => item.kind === "tool" && item.title === "그림 그리기 (Gemini)")).toBe(true);
+  });
+
+  it("six pictures and a JPEG all reach the cards", async () => {
+    const adapter = make({}, { HOME: join(dir, "home") });
+    await adapter.send(session(), work(), "여러 장 그려 줘", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(pictures()).toHaveLength(6);
+    await adapter.send(session(), work(), "jpg로 그려 줘", "k2");
+    expect(await until(() => ended().length === 2)).toBe(true);
+    expect(pictures()).toHaveLength(7);
+    expect(pictures()[6]).toMatch(/\.jpg$/);
+  });
+
+  it("words only: the drawing says why, with what agy says is left", async () => {
+    const adapter = make({}, { HOME: join(dir, "home") }, { usage: async () => [{ name: "Weekly Limit Remaining", remaining: 0, resetAt: null }] });
+    await adapter.send(session(), work(), "말만 하고 그려 줘", "k1");
+    expect(await until(() => kinds().includes("drawingsEnded"))).toBe(true);
+    expect(pictures()).toEqual([]);
+    expect(events.find((event) => event.kind === "drawingsEnded")).toMatchObject({ reason: "Gemini 사용 한도에 걸려 그리지 못했습니다. 남은 Gemini 한도 0%." });
+  });
+
+  it("missing brain folder is quiet: a turn without a drawing tells the cards nothing", async () => {
+    const adapter = make({}, { HOME: join(dir, "nowhere") });
+    await adapter.send(session(), work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(kinds()).toEqual(["turnEnd"]);
   });
 });

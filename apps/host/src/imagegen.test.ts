@@ -351,3 +351,82 @@ describe("drawing", () => {
     expect(images(manager, session.id)).toHaveLength(1);
   });
 });
+
+describe("pictures agy draws itself (0.6.3 G2)", () => {
+  // A JPEG with a start-of-frame segment (3×2), enough for the sniff and the size.
+  const jpeg = () => Buffer.from("ffd8ffe000104a46494600010100000100010000ffc0001108000200030301220002110103110100ffd9", "hex");
+  const gemini = () => {
+    const env = setup();
+    const engine = new Engine("gemini", () => env.manager.sink);
+    env.manager.registerAdapter(engine);
+    const session = env.manager.createSession(env.work.id, { provider: "gemini" });
+    const brain = join(env.dir, "brain");
+    mkdirSync(brain, { recursive: true });
+    const saved = (name: string, data: Buffer) => { const path = join(brain, name); writeFileSync(path, data); return path; };
+    const picture = (name: string, data: Buffer) => env.manager.sink.image?.(session.id, { id: `brain:acp-1:${name}`, status: "completed", result: null, savedPath: saved(name, data), revisedPrompt: null, failure: null });
+    return { ...env, engine, session, picture };
+  };
+
+  it("gemini drawing card fills with the picture", () => {
+    const { manager, session, picture, cwd } = gemini();
+    manager.sink.drawing?.(session.id, { key: "call_1", brief: "A blue paper airplane icon" });
+    let [card] = images(manager, session.id);
+    expect(card?.image).toMatchObject({ status: "drawing", engine: "gemini", brief: "A blue paper airplane icon", originSessionId: session.id, drawSessionId: session.id });
+    picture("paper_airplane_1796912306784.png", png(12, 12));
+    [card] = images(manager, session.id);
+    expect(images(manager, session.id)).toHaveLength(1);
+    expect(card?.image).toMatchObject({ status: "done", engine: "gemini", width: 12, height: 12 });
+    expect(card!.image.relPath).toMatch(/^images[\\/].+\.png$/);
+    expect(readFileSync(join(cwd, card!.image.relPath!))).toEqual(png(12, 12));
+    // agy's own file stays where it was.
+    expect(readdirSync(join(cwd, "..", "brain"))).toContain("paper_airplane_1796912306784.png");
+  });
+
+  it("jpg picture keeps its kind", () => {
+    const { manager, session, picture } = gemini();
+    picture("hello_poster_1796912442699.jpg", jpeg());
+    const [card] = images(manager, session.id);
+    expect(card?.image).toMatchObject({ status: "done", engine: "gemini", brief: "Gemini가 그린 그림", width: 3, height: 2 });
+    expect(card!.image.relPath).toMatch(/\.jpg$/);
+  });
+
+  it("fifth picture onward goes into one bundle card, and a new turn starts over", () => {
+    const { manager, session, picture, engine, cwd } = gemini();
+    for (let index = 1; index <= 6; index += 1) picture(`pic_${index}.png`, png(index + 1, index + 1));
+    const cards = images(manager, session.id);
+    expect(cards).toHaveLength(5);
+    expect(cards.slice(0, 4).every((card) => card.image.status === "done" && !card.image.more?.length)).toBe(true);
+    expect(cards[4]!.image.more).toHaveLength(1);
+    expect(readdirSync(join(cwd, "images"))).toHaveLength(6);
+    engine.end(session.id);
+    picture("pic_7.png", png(9, 9));
+    expect(images(manager, session.id)).toHaveLength(6);
+    expect(images(manager, session.id)[5]!.image.more).toBeUndefined();
+  });
+
+  it("same picture twice is one card, and an identical file already in images is reused", () => {
+    const { manager, session, picture, cwd } = gemini();
+    mkdirSync(join(cwd, "images"));
+    writeFileSync(join(cwd, "images", "already.png"), png(5, 5));
+    picture("a_1.png", png(5, 5));
+    picture("b_2.png", png(5, 5));
+    const cards = images(manager, session.id);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.image.relPath).toBe(join("images", "already.png"));
+    expect(readdirSync(join(cwd, "images"))).toEqual(["already.png"]);
+  });
+
+  it("drawings that got no picture say why; a drawn one stays drawn", () => {
+    const { manager, session, picture } = gemini();
+    manager.sink.drawing?.(session.id, { key: "call_1", brief: "first" });
+    manager.sink.drawing?.(session.id, { key: "call_2", brief: "second" });
+    picture("one_1.png", png(4, 4));
+    manager.sink.drawingsEnded?.(session.id, ["call_1", "call_2"], "Gemini 사용 한도에 걸려 그리지 못했습니다. 남은 Gemini 한도 0%");
+    const cards = images(manager, session.id);
+    expect(cards.map((card) => card.image.status)).toEqual(["done", "failed"]);
+    expect(cards[1]!.image.error).toBe("Gemini 사용 한도에 걸려 그리지 못했습니다. 남은 Gemini 한도 0%");
+    // The same drawing reported again draws no second card.
+    manager.sink.drawing?.(session.id, { key: "call_2", brief: "second" });
+    expect(images(manager, session.id)).toHaveLength(2);
+  });
+});

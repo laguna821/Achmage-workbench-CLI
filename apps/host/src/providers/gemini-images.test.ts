@@ -1,0 +1,112 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PictureWatch, agyBrainRoot, brainPictures, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief } from "./gemini-images.ts";
+
+// 1x1 PNG and the first bytes of a JPEG (enough for the sniff).
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");
+const JPG = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex");
+
+// The call agy 1.5.28 sent in the G0 probe (2026-12-10), as the gateway merges it.
+const SUBAGENT = {
+  toolCallId: "call_1",
+  name: "invoke_subagent",
+  kind: "other",
+  title: "Run invoke_subagent",
+  status: "in_progress",
+  rawInput: { Prompt: "Generate an app icon image file: a blue paper airplane in a simple flat vector style.\nPlease save the output PNG.", Role: "Icon Image Generator", TypeName: "image-generator" },
+};
+
+// `agy usage --json` as agy 1.5.28 printed it (2026-12-11).
+const USAGE = JSON.stringify({ conversation_id: "", status: "SUCCESS", response: "Gemini Models\tWeekly Limit Remaining\t70%\t2026-12-14T06:35:40Z\n", command: { name: "usage", data: { description: "…", groups: [{ name: "Gemini Models", description: "Models within this group: Gemini 4 Hydrogen", buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", description: "…", window: "weekly", remaining_fraction: 0.6961168050765991, reset_time: "2026-12-14T06:35:40Z" }] }] } } });
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "wb-brain-")); });
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("agy's picture folder", () => {
+  it("lies under the home agy runs with", () => {
+    expect(agyBrainRoot({ HOME: "/home/a" })).toBe(join("/home/a", ".gemini", "antigravity-cli", "brain"));
+    expect(agyBrainRoot({ USERPROFILE: "C:\\Users\\a" })).toBe(join("C:\\Users\\a", ".gemini", "antigravity-cli", "brain"));
+    expect(agyBrainRoot({}, "/fallback")).toBe(join("/fallback", ".gemini", "antigravity-cli", "brain"));
+  });
+
+  it("knows agy's image subagent and its brief", () => {
+    expect(isImageSubagent(SUBAGENT)).toBe(true);
+    expect(isImageSubagent({ ...SUBAGENT, name: undefined })).toBe(true);
+    expect(isImageSubagent({ ...SUBAGENT, rawInput: { Prompt: "x", Role: "Researcher", TypeName: "research" } })).toBe(false);
+    expect(isImageSubagent({ toolCallId: "c2", name: "run_command", kind: "execute", title: "ls", rawInput: { CommandLine: "ls" } })).toBe(false);
+    expect(isImageSubagent(undefined)).toBe(false);
+    expect(subagentBrief(SUBAGENT)).toBe("Generate an app icon image file: a blue paper airplane in a simple flat vector style.");
+    expect(subagentBrief({ ...SUBAGENT, rawInput: {} })).toBeNull();
+  });
+
+  it("lists only picture files right in the folder", () => {
+    writeFileSync(join(dir, "a_1.png"), PNG);
+    writeFileSync(join(dir, "b_2.jpg"), JPG);
+    writeFileSync(join(dir, "notes.md"), "x");
+    mkdirSync(join(dir, ".system_generated", "logs", "media"), { recursive: true });
+    writeFileSync(join(dir, ".system_generated", "logs", "media", "step_8_media_0.jpg"), JPG);
+    symlinkSync(join(dir, "a_1.png"), join(dir, "link.png"));
+    expect(brainPictures(dir).map((picture) => picture.name).sort()).toEqual(["a_1.png", "b_2.jpg"]);
+  });
+
+  it("missing brain folder is quiet", () => {
+    expect(brainPictures(join(dir, "nope"))).toEqual([]);
+    expect(new PictureWatch(null, Date.now()).fresh()).toEqual([]);
+    expect(new PictureWatch(join(dir, "nope"), Date.now()).fresh()).toEqual([]);
+  });
+
+  it("returns each new picture once, never one that was there before", () => {
+    writeFileSync(join(dir, "old_1.png"), PNG);
+    const watch = new PictureWatch(dir, Date.now());
+    expect(watch.fresh()).toEqual([]);
+    writeFileSync(join(dir, "new_2.png"), PNG);
+    writeFileSync(join(dir, "new_3.jpg"), JPG);
+    expect(watch.fresh().map((picture) => picture.name).sort()).toEqual(["new_2.png", "new_3.jpg"]);
+    expect(watch.fresh()).toEqual([]);
+  });
+
+  it("waits for a half-written file", () => {
+    const watch = new PictureWatch(dir, Date.now());
+    writeFileSync(join(dir, "slow_4.png"), Buffer.alloc(0));
+    expect(watch.fresh()).toEqual([]);
+    writeFileSync(join(dir, "slow_4.png"), PNG);
+    expect(watch.fresh().map((picture) => picture.name)).toEqual(["slow_4.png"]);
+  });
+
+  it("leaves out a file older than the turn that was not seen before", () => {
+    const watch = new PictureWatch(dir, Date.now());
+    writeFileSync(join(dir, "copied_5.png"), PNG);
+    const past = (Date.now() - 60_000) / 1000;
+    utimesSync(join(dir, "copied_5.png"), past, past);
+    expect(watch.fresh()).toEqual([]);
+  });
+});
+
+describe("agy usage", () => {
+  it("reads the buckets", () => {
+    expect(parseAgyUsage(USAGE)).toEqual([{ name: "Weekly Limit Remaining", remaining: 0.6961168050765991, resetAt: Date.parse("2026-12-14T06:35:40Z") }]);
+    expect(parseAgyUsage("not json")).toBeNull();
+    expect(parseAgyUsage(JSON.stringify({ status: "SUCCESS" }))).toBeNull();
+  });
+
+  it("says the remaining quota and when it comes back", () => {
+    const at = new Date(Date.parse("2026-12-14T06:35:40Z"));
+    const when = `${at.getMonth() + 1}월 ${at.getDate()}일 ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+    expect(quotaLine(parseAgyUsage(USAGE))).toBe(`남은 Gemini 한도 70% · ${when}에 다시 채워집니다`);
+    expect(quotaLine([{ name: "x", remaining: 0, resetAt: null }])).toBe("남은 Gemini 한도 0%");
+    expect(quotaLine(null)).toBeNull();
+    expect(quotaLine([])).toBeNull();
+  });
+
+  it("knows a quota failure when it sees one", () => {
+    expect(looksLikeQuota("RESOURCE_EXHAUSTED: quota")).toBe(true);
+    expect(looksLikeQuota("You have reached your rate limit")).toBe(true);
+    expect(looksLikeQuota("429 Too Many Requests")).toBe(true);
+    expect(looksLikeQuota("주간 한도를 다 썼습니다")).toBe(true);
+    expect(looksLikeQuota("network error")).toBe(false);
+    expect(looksLikeQuota(null)).toBe(false);
+  });
+});

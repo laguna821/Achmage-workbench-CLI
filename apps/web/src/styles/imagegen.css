@@ -341,6 +341,19 @@
   line-height: 1.5;
 }
 
+/* 0.6.3: a bundle card's further pictures, side by side. */
+.image-card-more {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+.image-card-more-item .image-card-picture.small img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+}
+
 .image-card-brief {
   display: -webkit-box;
   overflow: hidden;
