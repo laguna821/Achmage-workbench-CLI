@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProviderStatus, Session, TranscriptItem, WorkbenchEvent } from "@workbench/contracts";
+import { AGY_OWN_TOOLS, type ProviderStatus, type Session, type TranscriptItem, type WorkbenchEvent } from "@workbench/contracts";
 import { addArgs, checkAddName, checkAddUrl, CLAUDE_CONNECTORS, Connections, type ClaudeSide, type CodexSide, type GeminiSide, type Launch } from "./connections.ts";
 import { handleConnections } from "./connections-http.ts";
 import { EnginePrefs } from "./engine-prefs.ts";
@@ -26,18 +26,26 @@ const until = async (what: () => boolean, ms = 15_000) => { const end = Date.now
 const status = (provider: "claude" | "codex" | "gemini", over: Partial<ProviderStatus> = {}) => ({ provider, installed: true, loggedIn: true, binary: null, binarySource: null, version: null, loginMethod: null, billingVars: [], account: null, plan: null, usage: [], usageObservedAt: null, models: [], configuredAccess: null, error: null, ...over }) as ProviderStatus;
 const cli = (name: string) => ({ command: `/opt/${name}`, args: [], env: {} });
 
-function rig(options: { claudeRows?: ClaudeMcpRow[]; codexRows?: CodexMcpRow[]; codexServers?: Record<string, unknown>; apps?: boolean; gemini?: boolean; files?: Record<string, unknown>; hooks?: number; everyMs?: number } = {}) {
+type ProbeStart = Parameters<ClaudeSide["probeMcp"]>[0]["start"];
+const deniedIn = (start: ProbeStart) => ((start.settings.deniedMcpServers ?? []) as { serverName: string }[]).map((entry) => entry.serverName);
+
+function rig(options: { claudeRows?: ClaudeMcpRow[]; codexRows?: CodexMcpRow[]; codexServers?: Record<string, unknown>; apps?: boolean; gemini?: boolean; files?: Record<string, unknown>; hooks?: number; plugins?: Record<string, boolean>; everyMs?: number } = {}) {
   const dir = folder();
   const config = join(dir, "claude");
   mkdirSync(config);
   writeFileSync(join(config, ".claude.json"), JSON.stringify({ mcpServers: options.files ?? {} }));
-  writeFileSync(join(config, "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: Array.from({ length: options.hooks ?? 0 }, () => ({ type: "command", command: "x" })) }] } }));
+  writeFileSync(join(config, "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: Array.from({ length: options.hooks ?? 0 }, () => ({ type: "command", command: "x" })) }] }, ...(options.plugins ? { enabledPlugins: options.plugins } : {}) }));
   const prefs = new EnginePrefs(dir);
-  const calls = { probes: [] as string[][], codexStatus: [] as (string[] | undefined)[], logins: [] as string[], terminals: [] as Launch[], runs: [] as string[][], changed: [] as string[] };
+  const calls = { probes: [] as string[][], starts: [] as ProbeStart[], codexStatus: [] as (string[] | undefined)[], logins: [] as string[], terminals: [] as Launch[], runs: [] as string[][], changed: [] as string[] };
   const events: WorkbenchEvent[] = [];
   const claude: ClaudeSide = {
     status: () => status("claude"), cli: () => cli("claude"),
-    probeMcp: async ({ denied }) => { calls.probes.push(denied); return (options.claudeRows ?? []).filter((row) => !denied.includes(row.name)); },
+    probeMcp: async ({ start }) => {
+      const denied = deniedIn(start);
+      calls.probes.push(denied);
+      calls.starts.push(start);
+      return (options.claudeRows ?? []).filter((row) => !denied.includes(row.name));
+    },
     liveMcp: async () => [], reconnectMcp: async () => 0,
   };
   const codex: CodexSide = {
@@ -74,12 +82,14 @@ describe("the one-time question (C)", () => {
     found.prefs.setPersonalTools("claude", true);
     expect(found.connections.view().ask).toBe(false);
   });
-  it("names the account connectors once Claude's one read before the answer finds them", async () => {
-    const { connections, calls } = rig({ claudeRows: [{ name: "claude.ai Google Drive", status: "connected", source: "claudeai", error: null, transport: "connector" }] });
+  it("names the account connectors once Claude's one read before the answer finds them — a read that starts nothing on this computer (M3)", async () => {
+    const { connections, calls } = rig({ files: { achmage: { command: "achmage-mcp" } }, plugins: { "demo@market": true },
+      claudeRows: [{ name: "claude.ai Google Drive", status: "connected", source: "claudeai", error: null, transport: "connector" }, { name: "achmage", status: "connected", source: "user", error: null, transport: "stdio" }] });
     connections.touch("open");
     await settle();
-    expect(calls.probes).toEqual([[]]);
-    expect(connections.view()).toMatchObject({ ask: true, found: { servers: [], connectors: 1 } });
+    // Every server configured on this computer denied, every plugin off, hooks off: only claude.ai connectors answer.
+    expect(calls.starts).toEqual([{ settings: { disableAllHooks: true, deniedMcpServers: [{ serverName: "achmage" }], enabledPlugins: { "demo@market": false } } }]);
+    expect(connections.view()).toMatchObject({ ask: true, found: { servers: ["achmage"], connectors: 1 } });
   });
 });
 
@@ -109,14 +119,38 @@ describe("reading state (D): lazily, at most once a minute per engine, never aft
     expect(calls.codexStatus).toEqual([]);
     const row = connections.view().rows.find((entry) => entry.name === "achmage")!;
     expect([row.claude?.state, row.codex?.state, row.claude?.reason]).toEqual(["off", "off", "Workbench 대화에서 쓰지 않습니다."]);
+    // M3: a sign-in terminal that ends asks for a read — none while Claude is off.
+    await connections.connect("claude", "achmage");
+    await settle();
+    expect(calls.probes).toEqual([]);
+  });
+  it("M3: a read waiting for its minute does not run once the person has switched the engine off", async () => {
+    const { connections, calls, prefs } = rig({ everyMs: 300, files: { achmage: { command: "a" } } });
+    prefs.answerPersonal("yes", { claude: ["achmage"] });
+    connections.touch("check");
+    await settle();
+    connections.touch("check");
+    expect(connections.view().engines.claude.checking).toBe(true);
+    prefs.setPersonalTools("claude", false);
+    await new Promise((done) => setTimeout(done, 500));
+    expect(calls.probes).toHaveLength(1);
+  });
+  it("M1: the engine that is on is read whatever the answer was (one switch after 나중에), with only its kept server started", async () => {
+    const { connections, calls } = rig({ files: { achmage: { command: "a" }, lightpanda: { command: "b" } }, plugins: { "demo@market": true } });
+    await connections.answer("later");
+    await connections.setServer("claude", "achmage", true);
+    await settle();
+    expect(calls.starts).toEqual([{ settings: { disableAllHooks: true, deniedMcpServers: [{ serverName: "lightpanda" }], enabledPlugins: { "demo@market": false } } }]);
   });
   it("고르기: the switched-off servers are not started by the probe, and Codex is asked only about the servers that are on", async () => {
-    const { connections, calls, prefs } = rig({ files: { achmage: { command: "a" }, lightpanda: { command: "b" } }, codexServers: { achmage: { command: "a" }, lightpanda: { command: "b" } }, codexRows: [{ name: "achmage", runtime: null, auth: "unsupported", tools: 3, toolsError: null, remote: false }] });
+    const { connections, calls, prefs } = rig({ files: { achmage: { command: "a" }, lightpanda: { command: "b" } }, codexServers: { achmage: { command: "a" }, lightpanda: { command: "b" }, later: { command: "c" } }, codexRows: [{ name: "achmage", runtime: null, auth: "unsupported", tools: 3, toolsError: null, remote: false }] });
     prefs.answerPersonal("pick", { claude: ["achmage", "lightpanda"], codex: ["achmage", "lightpanda"] }, { claude: { servers: ["achmage"] }, codex: { servers: ["achmage"] } });
     connections.touch("check");
     await settle();
     expect(calls.probes).toEqual([["lightpanda"]]);
+    // `later` appeared in Codex's config after the choice: not kept, so not contacted either.
     expect(calls.codexStatus).toEqual([["achmage"]]);
+    expect(connections.view().rows.find((row) => row.name === "later")!.codex).toMatchObject({ state: "off", on: false });
   });
 });
 
@@ -148,8 +182,10 @@ describe("the rows (D): one state word per server and engine", () => {
     expect(cell("figma", "gemini")).toBeNull();
     expect(view.rows.filter((row) => row.kind === "connector").map((row) => row.name)).toEqual(["claude.ai Notion"]);
     expect(cell("claude.ai Notion", "claude")).toEqual(["needsAuth", null]);
-    // Found after the person chose (a plugin server they never saw in the list): on, and marked new.
-    expect(view.rows.find((row) => row.name === "plugin:github:github")).toMatchObject({ fresh: true, claude: { state: "connected", on: true } });
+    // Found after the person chose (a plugin server they never saw in the list): marked new, and recorded as off — Claude
+    // keeps a claude.ai connector here, so it starts non-strict and the deny list must name it (M1).
+    expect(view.rows.find((row) => row.name === "plugin:github:github")).toMatchObject({ fresh: true, claude: { state: "off", on: false } });
+    expect(prefs.personalFor("claude").off).toContain("plugin:github:github");
     expect(view.rows.find((row) => row.name === "achmage")!.fresh).toBe(false);
     expect(view.codexApps).toBeNull();
     expect(view.codexAppsNote).toBe("Codex 계정 커넥터는 Codex 설정에서 꺼져 있습니다.");
@@ -161,14 +197,14 @@ describe("choices (C, D)", () => {
     const { connections, prefs, calls } = rig({ files: { achmage: { command: "a" }, lightpanda: { command: "b" } }, codexServers: { achmage: { command: "a" } } });
     // Codex's config was never read before the answer: it is read first, so its server counts as shown (and unchecked).
     await connections.answer("pick", { claude: { servers: ["achmage"], hooks: true }, codex: { servers: [] } });
-    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: true, off: ["lightpanda"] });
-    expect(prefs.personalFor("codex")).toEqual({ on: false, hooks: false, off: ["achmage"] });
+    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: true, off: ["lightpanda"], only: ["achmage"] });
+    expect(prefs.personalFor("codex")).toEqual({ on: false, hooks: false, off: ["achmage"], only: [] });
     expect(calls.changed).toEqual(["claude", "codex", "gemini"]);
   });
   it("a lone switch turns on only its server; a name the screen does not show is refused", async () => {
     const { connections, prefs } = rig({ files: { achmage: { command: "a" }, lightpanda: { command: "b" } } });
     await connections.setServer("claude", "achmage", true);
-    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: false, off: ["lightpanda"] });
+    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: false, off: ["lightpanda"], only: ["achmage"] });
     await expect(connections.setServer("claude", "nobody", true)).rejects.toThrow("그 서버를 찾지 못했습니다.");
   });
 });
@@ -195,12 +231,16 @@ describe("connect keys (D): explicit, never a browser opened by the gateway", ()
     codex.mcpLoginDone!("figma", true, null);
     await settle();
     expect(calls.codexStatus.at(-1)).toEqual(["figma"]);
+    // L3: Codex's own failure line is blanked like every other one.
+    codex.mcpLoginDone!("figma", false, "token exchange failed: Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345\nmore");
+    expect(JSON.stringify(connections.view())).not.toContain("abcdefghijklmnopqrstuvwxyz012345");
   });
-  it("Gemini: agy itself in a terminal tab (its own /mcp); Workbench cannot see agy's own state", async () => {
+  it("Gemini: agy itself in a terminal tab (its own /mcp); Workbench cannot see agy's own state, and says agy's own servers run everywhere", async () => {
     const { connections, prefs, calls } = rig({ gemini: true, files: { achmage: { command: "a" } } });
     prefs.answerPersonal("yes", { gemini: ["achmage"] });
     const start = await connections.connect("gemini", "achmage");
     expect(start).toMatchObject({ kind: "terminal" });
+    expect(start.message).toContain(AGY_OWN_TOOLS);
     expect(calls.terminals[0]!.args).toEqual([]);
   });
 });
@@ -216,6 +256,8 @@ describe("새로 연결 (F1): each engine's official route, or a plain line why 
     const gmail = Object.fromEntries(catalog[0]!.routes.map((route) => [route.provider, route]));
     expect(gmail.claude).toMatchObject({ action: "claudePage", label: "claude.ai에서 연결" });
     expect(gmail.gemini).toMatchObject({ action: "geminiPlugin", command: "agy plugin install gmail@antigravity-plugins-official" });
+    // M2: agy's own plugins run in every Gemini conversation, team and expert runs included — said on the route.
+    expect(gmail.gemini!.note).toContain("팀·전문가·예약 실행을 포함한 모든 Gemini 대화에서 쓰입니다");
     expect(gmail.codex).toMatchObject({ action: null, note: "Codex 계정 커넥터는 Codex 설정에서 꺼져 있습니다." });
     const dropbox = catalog.find((service) => service.id === "dropbox")!.routes.find((route) => route.provider === "gemini")!;
     expect(dropbox.command).toBe("agy plugin install dropbox@antigravity-plugins-partners");
@@ -236,7 +278,9 @@ describe("새로 연결 (F1): each engine's official route, or a plain line why 
   });
   it("Gemini's plugin key runs agy's own install in a terminal tab, with the command from Workbench's table", async () => {
     const { connections, calls } = rig({ gemini: true });
-    expect(connections.catalogStart("gdrive", "gemini")).toMatchObject({ kind: "terminal" });
+    const start = connections.catalogStart("gdrive", "gemini");
+    expect(start).toMatchObject({ kind: "terminal" });
+    expect(start.message).toContain(AGY_OWN_TOOLS);
     expect(calls.terminals[0]!.args).toEqual(["plugin", "install", "gdrive@antigravity-plugins-official"]);
   });
 });
@@ -268,9 +312,11 @@ describe("새로 연결 (F2): a remote MCP server by its address, through each e
     ]);
     expect(calls.terminals[0]).toMatchObject({ shell: "/opt/codex", args: ["mcp", "add", "notion", "--url", "https://mcp.notion.com/mcp"], label: "notion 추가 (Codex)" });
     expect(results.map((result) => [result.provider, result.ok, result.canSignIn, Boolean(result.terminal)])).toEqual([["claude", true, true, false], ["codex", true, true, true], ["gemini", true, true, false]]);
-    // Switched on for Claude though 고르기 left everything off; achmage stays off.
-    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: false, off: ["achmage"] });
-    expect(prefs.personalFor("gemini").on).toBe(true);
+    // Switched on for Claude though 고르기 left everything off — only it (M1); achmage stays off.
+    expect(prefs.personalFor("claude")).toEqual({ on: true, hooks: false, off: ["achmage"], only: ["notion"] });
+    // agy keeps it in its own config: Workbench's pass-through to agy is not switched on (M1), and agy's reach is said (M2).
+    expect(prefs.personalFor("gemini").on).toBe(false);
+    expect(results.find((result) => result.provider === "gemini")!.message).toContain(AGY_OWN_TOOLS);
   });
   it("an engine's refusal comes back as its own line, secrets blanked; nothing is switched on", async () => {
     const { connections, run, prefs } = rig();
@@ -351,7 +397,8 @@ describe("with the stand-in Claude and Codex", () => {
     const probe = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { engine: string; args?: string[] }).find((entry) => entry.engine === "claude" && entry.args?.some((arg) => arg.includes("deniedMcpServers")));
     expect(probe?.args).toContain("--no-session-persistence");
     const settings = probe!.args!.find((arg) => arg.startsWith("--settings="))?.slice(11) ?? probe!.args![probe!.args!.indexOf("--settings") + 1]!;
-    expect(JSON.parse(settings)).toEqual({ disableAllHooks: true, deniedMcpServers: [{ serverName: "lightpanda" }] });
+    // Claude keeps a claude.ai connector here (non-strict): every other name it knows is denied, Codex's figma too.
+    expect(JSON.parse(settings)).toEqual({ disableAllHooks: true, deniedMcpServers: [{ serverName: "figma" }, { serverName: "lightpanda" }] });
     // Codex's sign-in: the stand-in's callback page opened (as the person's browser would), then 연결됨.
     const start = await connections.connect("codex", "figma");
     expect(start.kind).toBe("url");

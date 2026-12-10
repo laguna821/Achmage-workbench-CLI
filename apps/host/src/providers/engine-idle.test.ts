@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -197,7 +197,30 @@ describe("the public default loads no personal MCP servers or hooks (owner 2026-
     expect(on).toContain("--setting-sources=user,project,local");
   }, 30_000);
 
-  it("Codex: by default each configured MCP server is turned off for the thread and hooks are off; the switch on passes nothing", async () => {
+  it("Claude, a kept list without a connector (0.6.2 M1): strict, with exactly the kept servers handed over in a 0600 file that goes with the process", async () => {
+    const { cwd, starts } = setup();
+    mkdirSync(join(cwd, "claude"), { recursive: true });
+    writeFileSync(join(cwd, "claude", ".claude.json"), JSON.stringify({ mcpServers: { achmage: { command: "achmage-mcp", env: { TOKEN: "kept" } }, lightpanda: { command: "lp" } } }));
+    const { items, sink } = recorder();
+    const configDir = join(cwd, "engine-mcp");
+    const adapter = new ClaudeAdapter(sink, { idleMs: 60_000, mcpConfigDir: configDir, personalTools: () => ({ on: true, hooks: false, off: ["lightpanda"], only: ["achmage"] }) });
+    adapters.push(adapter);
+    const s = session("s-kept", "claude");
+    await adapter.send(s, work(cwd), "안녕", "k-1");
+    expect(await until(() => turnEnds(items, s.id) === 1)).toBe(true);
+    const args = starts().filter((entry) => entry.session)[0]!.args!;
+    expect(args).toContain("--strict-mcp-config");
+    const file = args.find((arg) => arg.startsWith("--mcp-config="))?.slice(13) ?? args[args.indexOf("--mcp-config") + 1]!;
+    expect(file.startsWith(configDir)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ mcpServers: { achmage: { command: "achmage-mcp", env: { TOKEN: "kept" } } } });
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    // No value of it on the command line.
+    expect(args.join(" ")).not.toContain("achmage-mcp");
+    await adapter.shutdown();
+    expect(await until(() => !existsSync(file), 5_000)).toBe(true);
+  }, 30_000);
+
+  it("Codex: by default each configured MCP server is turned off for the thread, hooks and account apps too (0.6.2 M2); the switch on passes nothing", async () => {
     const { cwd, starts } = setup();
     vi.stubEnv("FAKE_CODEX_MCP_SERVERS", "achmage,lightpanda");
     const { items, patches, sink } = recorder();
@@ -207,7 +230,7 @@ describe("the public default loads no personal MCP servers or hooks (owner 2026-
     const s = session("s-cx-mcp", "codex");
     await adapter.send(s, work(cwd), "안녕", "x-1");
     expect(await until(() => turnEnds(items, s.id) === 1)).toBe(true);
-    expect(starts().filter((entry) => entry.engine === "codex")[0]!.config).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "features.codex_hooks": false });
+    expect(starts().filter((entry) => entry.engine === "codex")[0]!.config).toEqual({ "mcp_servers.achmage.enabled": false, "mcp_servers.lightpanda.enabled": false, "features.codex_hooks": false, "features.apps": false });
     expect(adapter.status().personalTools).toBe(false);
     personal = true;
     adapter.personalToolsChanged();

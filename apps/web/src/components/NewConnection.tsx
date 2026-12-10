@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AddCommand, AddResult, CatalogService, Provider } from "@workbench/contracts";
+import { AGY_OWN_TOOLS, type AddCommand, type AddResult, type CatalogService, type Provider } from "@workbench/contracts";
 import { ENGINE_NAME, ENGINES, type ConnectionsApi } from "../connections.ts";
 import "../styles/connections.css";
 
@@ -113,6 +113,7 @@ export function AddByAddress({ connections, onDone }: { connections: Connections
           {ENGINE_NAME[provider]}{here ? "" : " (이 컴퓨터에 없음)"}</label>;
       })}
     </fieldset>
+    {engines.includes("gemini") ? <p className="conn-route-note conn-agy-own">{AGY_OWN_TOOLS}</p> : null}
     {commands ? <div className="conn-add-commands" aria-label="실행할 명령">
       <p className="conn-lead">아래 명령을 엔진마다 그대로 실행합니다. Codex는 터미널 탭에서 실행하고, 로그인이 필요한 서버면 바로 브라우저를 엽니다.</p>
       {commands.map((command) => <code key={command.provider} className="conn-command" data-provider={command.provider}>{command.command}</code>)}

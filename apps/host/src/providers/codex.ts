@@ -45,7 +45,7 @@ import { isImage, mentionFiles } from "../attachments.ts";
 import type { BrowserEngineHooks } from "../browse.ts";
 import { CodexChildren } from "./codex-children.ts";
 import { spawnEngine } from "../resources/engine-scope.ts";
-import { codexThreadOverrides, engineChoice, toolPlan } from "../personal-tools.ts";
+import { codexListed, codexThreadOverrides, engineChoice, narrows, planKey, toolPlan, type ToolPlan } from "../personal-tools.ts";
 import { needsSignIn, signInCard } from "../sign-in-card.ts";
 
 const CLIENT_VERSION = "0.1.0";
@@ -289,11 +289,24 @@ export class CodexAdapter implements ProviderAdapter {
   private async threadConfig(cwd: string, sessionId?: string): Promise<Record<string, boolean> | null> {
     // 0.5.7 B2 (fourth look F3): a thread started or resumed for a conversation under a grant (or unattended) leaves the
     // person's own MCP servers and hooks off, whatever the setting says; a local team member keeps its servers (0.5.8).
+    const { plan, local } = this.toolPlanFor(sessionId);
+    if (plan.personal && !local && plan.hooks && !plan.denied.length && !plan.only) return null;
+    const config = await this.rpc?.request<ConfigReadResponse>("config/read", { cwd }).catch(() => null);
+    let servers = (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers as Record<string, unknown> | undefined;
+    // Security review L2: without Codex's own reading, its own listing (`codex mcp list`), so a thread that must turn
+    // servers off never starts with all of them for want of their names.
+    if (!config) servers = await codexListed(this.cli());
+    return codexThreadOverrides(plan, local, servers);
+  }
+
+  /**
+   * 0.6.2 C/H1: what a conversation's thread runs with of the person's own tools — the ONE place Codex decides it
+   * (personal-tools.ts `toolPlan`), and its key: a loaded thread started with another key is forked before reuse.
+   */
+  private toolPlanFor(sessionId?: string) {
     const local = Boolean(sessionId && this.policy?.localTools?.(sessionId));
     const plan = toolPlan(this.personalTools(), { local, concerned: Boolean(sessionId && this.policy?.concerns(sessionId)) });
-    if (plan.personal && !local && plan.hooks && !plan.denied.length) return null;
-    const config = await this.rpc?.request<ConfigReadResponse>("config/read", { cwd }).catch(() => null);
-    return codexThreadOverrides(plan, local, (config?.config as { mcp_servers?: unknown } | undefined)?.mcp_servers as Record<string, unknown> | undefined);
+    return { plan, local, key: `${local}|${planKey(plan)}` };
   }
 
   /** thread/start or thread/resume with the overrides; a Codex that refuses the hooks key is asked again without it. */
@@ -756,6 +769,19 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private readonly threadLocalTools = new Map<string, boolean>();
+  /** threadId -> the tool plan it was started, resumed or forked with (security review H1). */
+  private readonly threadPlans = new Map<string, { key: string; plan: ToolPlan }>();
+
+  /**
+   * A loaded thread runs with another plan than this request's (security review H1): one that loads less is always
+   * forked before the request (refused while the thread is busy, below); one that only adds once nothing runs on it.
+   */
+  private replan(threadId: string, sessionId: string, now: { key: string; plan: ToolPlan }) {
+    const before = this.threadPlans.get(threadId);
+    if (!before) return true;
+    if (before.key === now.key) return false;
+    return narrows(before.plan, now.plan) || !(this.activeTurns.has(threadId) || this.children.hasActive(sessionId));
+  }
 
   /** The session's thread, started or resumed in this app-server with the session's access. */
   private async threadFor(session: Session & { access: AccessMode }, work: Work) {
@@ -764,6 +790,9 @@ export class CodexAdapter implements ProviderAdapter {
     // The thread starts without the temporary-folder exclusion (a mode cannot say it): the first turn passes it.
     const startKey = `${guard.access}|${guard.readOnly}|false`;
     const localTools = this.policy?.localTools?.(session.id) ?? false;
+    // Security review H1: the plan is checked again before a loaded thread is reused — a request now under a grant or
+    // nobody watching (or a narrowed choice) forks it with the new config, as a changed team permission does.
+    const planNow = this.toolPlanFor(session.id);
     if (!threadId) {
       // Developer instructions given at the start stay in the thread's history (also across resumes).
       const browsing = this.browser?.instructions(session) ?? null;
@@ -787,13 +816,13 @@ export class CodexAdapter implements ProviderAdapter {
       this.sink.updateSession(session.id, { nativeSessionId: threadId, engineModel: started.model, engineEffort: started.reasoningEffort });
       this.loaded.add(threadId);
       this.threadAccess.set(threadId, `${startKey}|`);
-    } else if (!this.loaded.has(threadId) || (this.threadLocalTools.get(threadId) ?? false) !== localTools) {
+    } else if (!this.loaded.has(threadId) || (this.threadLocalTools.get(threadId) ?? false) !== localTools || this.replan(threadId, session.id, planNow)) {
       const config = await this.threadConfig(work.cwd, session.id);
       const options = { threadId, cwd: work.cwd, ...this.policyFor(guard.access, guard.readOnly), excludeTurns: true };
       if (this.loaded.has(threadId)) {
         // Resuming a live Codex thread rejoins its existing MCP connections. Carry its
         // conversation into a native fork with the new configuration; other threads keep running.
-        if (this.activeTurns.has(threadId) || this.children.hasActive(session.id)) throw new Error("Codex의 진행 중인 작업이 끝나면 새 팀 권한을 적용할 수 있습니다.");
+        if (this.activeTurns.has(threadId) || this.children.hasActive(session.id)) throw new Error("Codex의 진행 중인 작업이 끝나면 새 팀 권한·연결 설정을 적용할 수 있습니다.");
         const previous = threadId;
         const fork = await this.threadRequest("thread/fork", options, config);
         threadId = fork.thread.id;
@@ -801,6 +830,7 @@ export class CodexAdapter implements ProviderAdapter {
         this.loaded.delete(previous);
         this.threads.delete(previous);
         this.threadLocalTools.delete(previous);
+        this.threadPlans.delete(previous);
         this.threadAccess.delete(previous);
         await this.rpc!.request("thread/unsubscribe", { threadId: previous }).catch(() => undefined);
       } else {
@@ -810,6 +840,7 @@ export class CodexAdapter implements ProviderAdapter {
       this.threadAccess.set(threadId, `${startKey}|`);
     }
     this.threadLocalTools.set(threadId, localTools);
+    this.threadPlans.set(threadId, { key: planNow.key, plan: planNow.plan });
     this.threads.set(threadId, session.id);
     this.sessionCwd.set(session.id, work.cwd);
     this.sessionAccess.set(session.id, session.access);

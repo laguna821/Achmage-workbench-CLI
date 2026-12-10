@@ -235,6 +235,41 @@ describe("Gemini ACP client — against the stand-in agy", () => {
     expect(opened()[2]!.map((server) => server.name)).toEqual(["workbench-tools"]);
   }, 90_000);
 
+  it("security review H1: the SAME conversation — attended with the person's servers, then a request nobody watches or under a grant — is opened again without them", async () => {
+    const stdio: import("../personal-tools.ts").PersonalStdio[] = [{ name: "achmage", command: "achmage-mcp", args: [], env: {}, from: "claude" }];
+    let concerned = false;
+    const policy = { governed: () => false, concerns: () => concerned, decide: () => ({ decision: "ask" as const }) };
+    const adapter = make({}, {}, { personalTools: () => ({ on: true, hooks: false, off: [], only: null }), personalStdio: async () => stdio, policy });
+    const opens = () => log().filter((entry) => entry.method === "session/new" || entry.method === "session/load" || entry.method === "session/resume")
+      .map((entry) => [entry.method, (entry.params?.mcpServers as { name: string }[]).map((server) => server.name)]);
+    await adapter.send(session({ id: "s1" }), work(), "안녕", "k1");
+    expect(await until(() => ended("s1").length === 1)).toBe(true);
+    const native = sessions.get("s1")!.nativeSessionId!;
+    expect(adapter.memberMcp(session({ id: "s1" }))).toEqual([{ name: "workbench-tools", state: "supplied" }, { name: "achmage", state: "supplied" }]);
+    // The same conversation, now asked with nobody watching (a mission run, a grant bound to it): agy is not reused.
+    concerned = true;
+    await adapter.send(session({ id: "s1", nativeSessionId: native }), work(), "다시", "k2");
+    expect(await until(() => ended("s1").length === 2)).toBe(true);
+    expect(opens()).toEqual([["session/new", ["workbench-tools", "achmage"]], ["session/load", ["workbench-tools"]]]);
+    expect(adapter.memberMcp(session({ id: "s1" }))).toEqual([{ name: "workbench-tools", state: "supplied" }]);
+    // Asked again with nobody watching: the agy opened without them is reused as it is.
+    await adapter.send(session({ id: "s1", nativeSessionId: native }), work(), "또", "k3");
+    expect(await until(() => ended("s1").length === 3)).toBe(true);
+    expect(opens()).toHaveLength(2);
+  }, 90_000);
+
+  it("security review H1: while a turn runs, a request that would load less is refused, not served by that agy", async () => {
+    const stdio: import("../personal-tools.ts").PersonalStdio[] = [{ name: "achmage", command: "achmage-mcp", args: [], env: {}, from: "claude" }];
+    let concerned = false;
+    const policy = { governed: () => false, concerns: () => concerned, decide: () => ({ decision: "ask" as const }) };
+    const adapter = make({}, {}, { personalTools: () => ({ on: true, hooks: false, off: [], only: null }), personalStdio: async () => stdio, policy });
+    await adapter.send(session({ id: "s1" }), work(), "길게 써 줘", "k1");
+    expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "assistant"))).toBe(true);
+    concerned = true;
+    await expect(adapter.send(session({ id: "s1", nativeSessionId: sessions.get("s1")!.nativeSessionId }), work(), "다시", "k2")).rejects.toThrow("진행 중인 차례가 끝나면");
+    await adapter.interrupt(session({ id: "s1" }));
+  }, 60_000);
+
   it("묻기: a file edit asks with an approval card; accepted, it becomes a completed file change with its diff", async () => {
     const adapter = make();
     await adapter.send(session(), work(), "파일 고쳐 줘", "k1");

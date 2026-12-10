@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { AgentBrowserStatus, ChannelsState, ConnectionCell, ConnectionRow, ConnectionsView, ImageUploadView, Provider, ProviderStatus } from "@workbench/contracts";
+import { AGY_OWN_TOOLS, type AgentBrowserStatus, type ChannelsState, type ConnectionCell, type ConnectionRow, type ConnectionsView, type ImageUploadView, type Provider, type ProviderStatus } from "@workbench/contracts";
 import type { DropboxState } from "../../../../packages/contracts/src/dropbox.ts";
 import type { TailscaleState } from "../host-connections.ts";
 import { ENGINE_NAME, ENGINES, STATE_TONE, STATE_WORD, type ConnectionsApi } from "../connections.ts";
@@ -9,7 +9,7 @@ import { EngineMark } from "./EngineMark.tsx";
 import type { GeminiActions } from "./GeminiSetup.tsx";
 import { Icon } from "./Icon.tsx";
 import { NewConnection } from "./NewConnection.tsx";
-import { PersonalToolsQuestion } from "./PersonalToolsQuestion.tsx";
+import { CLAUDE_FAIL_OPEN, claudeFailOpen, PersonalToolsQuestion } from "./PersonalToolsQuestion.tsx";
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsSheet.tsx";
 import { Menu, MenuItem, MenuSeparator, useMenuTrigger } from "./ui/Menu.tsx";
 import "../styles/connections.css";
@@ -168,8 +168,11 @@ export function ConnectionsSection({ connections, providers, engineActions, gemi
       </div>}
       {view ? <EngineSwitches view={view} engines={shownEngines} act={act} connections={connections} /> : null}
       {view && servers.length && !view.engines.gemini.installed ? <p className="conn-note">Gemini(agy)가 이 컴퓨터에 없어 Gemini 열은 보이지 않습니다.</p> : null}
-      {view?.choice.answer === "pick" ? <p className="conn-note">고른 뒤에 새로 생긴 서버는 끄기 전까지 켜져 있습니다(‘새로 찾음’ 표시). 원하지 않으면 여기서 끄세요.</p> : null}
-      {view?.engines.gemini.installed ? <p className="conn-note">Gemini는 이 컴퓨터에서 실행하는 서버만 agy에게 넘깁니다(전달함). 실제 연결 상태는 agy의 /mcp에서 봅니다.</p> : null}
+      {view && ENGINES.some((provider) => view.choice.engines[provider].on && view.choice.engines[provider].only) ? <p className="conn-note">{[
+        "고른 것만 씁니다. 나중에 새로 생긴 서버는 여기서 켜기 전까지 쓰지 않습니다(‘새로 찾음’ 표시).",
+        view.choice.engines.claude.on && claudeFailOpen(view.choice.engines.claude.only ?? []) ? CLAUDE_FAIL_OPEN : "",
+      ].filter(Boolean).join(" ")}</p> : null}
+      {view?.engines.gemini.installed ? <p className="conn-note">Gemini는 이 컴퓨터에서 실행하는 서버만 agy에게 넘깁니다(전달함). 실제 연결 상태는 agy의 /mcp에서 봅니다. {AGY_OWN_TOOLS}</p> : null}
     </SettingsGroup>
 
     <SettingsGroup title="계정 커넥터">

@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { CatalogService, ConnectionCell, ConnectionRow, ConnectionsView } from "@workbench/contracts";
+import { AGY_OWN_TOOLS, type CatalogService, type ConnectionCell, type ConnectionRow, type ConnectionsView } from "@workbench/contracts";
 import type { ConnectionsApi } from "../connections.ts";
 import { attentionOf, summaryLine } from "../connections.ts";
 import { ConnectionsSection } from "./ConnectionsSection.tsx";
 import { KeyButton } from "./KeyButton.tsx";
 import { NewConnection } from "./NewConnection.tsx";
-import { PersonalToolsQuestion, foundLine } from "./PersonalToolsQuestion.tsx";
+import { CLAUDE_FAIL_OPEN, PersonalToolsQuestion, foundLine } from "./PersonalToolsQuestion.tsx";
 import { SignInCard } from "./SignInCard.tsx";
 import { ConnectionsContext } from "../connections.ts";
 
@@ -22,7 +22,9 @@ const row = (name: string, over: Partial<ConnectionRow> = {}): ConnectionRow => 
 const engine = (over = {}) => ({ installed: true, loggedIn: true, hooks: 0, checking: false, checkedAt: 1, note: null, ...over });
 function viewOf(over: Partial<ConnectionsView> = {}): ConnectionsView {
   return {
-    choice: { answer: "pick", answeredAt: 1, known: ["achmage", "lightpanda", "figma", "claude.ai Notion"], engines: { claude: { on: true, hooks: false, off: [] }, codex: { on: true, hooks: false, off: [] }, gemini: { on: true, hooks: false, off: [] } } },
+    choice: { answer: "pick", answeredAt: 1, known: ["achmage", "lightpanda", "figma", "claude.ai Notion"], engines: {
+      claude: { on: true, hooks: false, off: [], only: ["achmage", "claude.ai Notion", "lightpanda", "new-one"] }, codex: { on: true, hooks: false, off: [], only: ["achmage", "figma"] }, gemini: { on: true, hooks: false, off: ["lightpanda"], only: ["achmage"] },
+    } },
     ask: false,
     found: { servers: ["achmage", "lightpanda"], connectors: 1, hooks: 13 },
     engines: { claude: engine({ hooks: 13 }), codex: engine(), gemini: engine() },
@@ -74,6 +76,12 @@ it("the question names what was found in one line, without middle dots; 예, 고
   const claude = screen.getByRole("group", { name: "Claude" });
   expect(within(claude).getAllByRole("checkbox").every((box) => (box as HTMLInputElement).checked)).toBe(true);
   fireEvent.click(within(claude).getByRole("checkbox", { name: "lightpanda" }));
+  // What is not checked stays off, new servers too; Claude with a claude.ai connector checked is said to be open to new ones.
+  expect(document.body.textContent).toContain("고르지 않은 것과 나중에 새로 생긴 서버는 쓰지 않습니다.");
+  expect(document.body.textContent).toContain(CLAUDE_FAIL_OPEN);
+  fireEvent.click(within(claude).getByRole("checkbox", { name: "Notion" }));
+  expect(document.body.textContent).not.toContain(CLAUDE_FAIL_OPEN);
+  fireEvent.click(within(claude).getByRole("checkbox", { name: "Notion" }));
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이대로 쓰기" })); });
   expect(onAnswer).toHaveBeenCalledWith("pick", { claude: { servers: ["achmage", "new-one", "claude.ai Notion"], hooks: true }, codex: { servers: ["achmage", "figma"], hooks: false }, gemini: { servers: ["achmage", "lightpanda"] } });
   cleanup();
@@ -101,7 +109,11 @@ it("내 도구: one word per engine with its own switch, the engine's reason und
   expect(connections.check).toHaveBeenCalled();
   await act(async () => { fireEvent.click(screen.getByRole("switch", { name: "achmage, Codex에서 쓰기" })); });
   expect(api.switchConnection).toHaveBeenCalledWith({ provider: "codex", name: "achmage", on: false });
-  expect(document.body.textContent).toContain("고른 뒤에 새로 생긴 서버는 끄기 전까지 켜져 있습니다");
+  // A kept list is fail-closed; Claude keeps a claude.ai connector here, so the page says where it is not (M1, L1).
+  expect(document.body.textContent).toContain("나중에 새로 생긴 서버는 여기서 켜기 전까지 쓰지 않습니다");
+  expect(document.body.textContent).toContain(CLAUDE_FAIL_OPEN);
+  // agy's own servers and plugins run in every Gemini conversation (M2).
+  expect(document.body.textContent).toContain(AGY_OWN_TOOLS);
   // 계정 커넥터: claude.ai's, with its own key; Codex's one honest line.
   expect(screen.getByText("Notion")).toBeTruthy();
   expect(document.body.textContent).toContain("Codex 계정 커넥터는 Codex 설정에서 꺼져 있습니다.");

@@ -289,6 +289,34 @@ describe("fourth look F3: under a grant the engine starts without the person's o
     expect(access.map((row) => [row.method, row.config["mcp_servers.fixture.enabled"]])).toEqual([["thread/start", false], ["thread/fork", true], ["thread/fork", false]]);
   }, 60_000);
 
+  it.each(["under a grant", "with nobody watching"])("security review H1 — Codex, the SAME conversation: attended with the person's servers, then %s: the loaded thread is forked without them, apps off too", async (how) => {
+    const f = setup("codex");
+    const log = join(f.dir, "thread-config.log");
+    vi.stubEnv("FAKE_ENGINE_ARGS_LOG", log);
+    vi.stubEnv("FAKE_CODEX_MCP_SERVERS", "fixture");
+    const s = session(`h1-codex-${how.length}`, "codex", "auto");
+    const sink = { ...f.rec.sink, updateSession: (_id: string, fields: Partial<Session>) => Object.assign(s, fields) };
+    const adapter = new CodexAdapter(sink, { idleMs: 60_000, policy: f.hook, personalTools: () => true });
+    closers.push(() => adapter.shutdown());
+    // The person's own request: the thread starts with their servers (nothing overridden).
+    f.turn.actor = null;
+    await turn(adapter, f.rec, s, f.cwd, "확인", "attended");
+    if (how === "under a grant") {
+      f.turn.actor = TEAM;
+      f.store.grants.bind(s.id, f.broker.createGrant(GRANT, { teamId: "team-1" }, "w1", "hash-1"), 1);
+    } else {
+      f.turn.requestId = "req-unattended";
+      f.broker.markUnattended("req-unattended");
+    }
+    await turn(adapter, f.rec, s, f.cwd, "다시", "second");
+    await turn(adapter, f.rec, s, f.cwd, "또", "third");
+    const rows = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.method);
+    expect(rows.map((row) => [row.method, row.config])).toEqual([
+      ["thread/start", null],
+      ["thread/fork", { "mcp_servers.fixture.enabled": false, "features.codex_hooks": false, "features.apps": false }],
+    ]);
+  }, 60_000);
+
   it("Claude: personal tools on — an ordinary conversation loads them; under a grant a new process with --strict-mcp-config and hooks off resumes it at the next request", async () => {
     const f = setup("claude");
     const log = join(f.dir, "args.log");

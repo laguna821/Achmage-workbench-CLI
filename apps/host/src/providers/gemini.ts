@@ -16,7 +16,7 @@ import {
 import { labelledHit } from "../pkm-guard.ts";
 import { geminiRequest } from "../bots/policy-request.ts";
 import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type ProviderAdapter } from "./types.ts";
-import { geminiServers, toolPlan } from "../personal-tools.ts";
+import { geminiServers, narrows, planKey, toolPlan, type ToolPlan } from "../personal-tools.ts";
 
 // Gemini as Workbench's third engine: an Agent Client Protocol client of the person's installed, unmodified
 // Antigravity CLI (`agy acp`), the way Zed connects to it. Design rules (ux/reports/gemini-engine-study.md
@@ -95,6 +95,8 @@ type Runtime = {
   sessionId: string;
   conn: AcpConnection;
   suppliedMcp?: string[];
+  /** The plan of the person's own tools it was opened with (security review H1: checked again before every reuse). */
+  tools?: { key: string; plan: ToolPlan };
   ready: Promise<void>;
   acpSessionId: string | null;
   cwd: string;
@@ -227,11 +229,15 @@ export class GeminiAdapter implements ProviderAdapter {
    * `toolPlan` and `geminiServers`). A conversation the broker has a say in (a grant, a request nobody watches — 0.5.7
    * B2) gets Workbench's own only; so does every conversation until the person says yes. Gemini has no local-member rule.
    */
-  private async withPersonalServers(session: Session, own: AcpMcpServer[]): Promise<AcpMcpServer[]> {
-    const concerned = Boolean(this.options.policy?.concerns(session.id) || this.options.policy?.governed(session.id));
-    const plan = toolPlan(this.options.personalTools?.() ?? false, { local: false, concerned });
+  private async withPersonalServers(plan: ToolPlan, own: AcpMcpServer[]): Promise<AcpMcpServer[]> {
     if (!plan.personal || !this.options.personalStdio) return own;
     return geminiServers(own, plan, await this.options.personalStdio().catch(() => []));
+  }
+
+  /** This conversation's plan now (personal-tools.ts `toolPlan`). */
+  private toolPlanFor(session: Session): ToolPlan {
+    const concerned = Boolean(this.options.policy?.concerns(session.id) || this.options.policy?.governed(session.id));
+    return toolPlan(this.options.personalTools?.() ?? false, { local: false, concerned });
   }
 
   /** The person's tool choice changed: idle engines close so the next message opens with the new servers. */
@@ -463,12 +469,22 @@ export class GeminiAdapter implements ProviderAdapter {
       throw new Error(suspendedLine(this.suspended));
     }
     const existing = this.runtimes.get(session.id);
+    const plan = this.toolPlanFor(session);
     // Reused only while it still runs and the opt-in is still given (security review 3). Another role than the one agy
     // was given as client instructions reopens the conversation with the new one, when agy can reopen it (resume / load);
     // otherwise the role goes in the request text (see `send`).
     if (existing && existing.conn.running && this.options.settings().googleOptIn) {
       await existing.ready;
-      if (existing.role === role || existing.turn || !this.appendable(existing) || !this.reopenable(existing)) return existing;
+      // 0.6.2 security review H1: the person's servers are given at open only, so the plan is checked again here. One that
+      // loads less (a grant, a request nobody watches, a server switched off) is never served by this agy: refused while a
+      // turn runs, otherwise the conversation is opened again with the new servers (a new agy conversation, said so, when
+      // agy cannot reopen it). One that only adds waits for a reopen agy can do.
+      const replan = existing.tools?.key !== planKey(plan);
+      const narrower = replan && (!existing.tools || narrows(existing.tools.plan, plan));
+      if (narrower && existing.turn) throw new Error("팀 권한이나 연결 설정이 바뀌었습니다. 진행 중인 차례가 끝나면 새 설정으로 이어 갑니다.");
+      const keepTools = !replan || (!narrower && (existing.turn !== null || !this.reopenable(existing)));
+      const keepRole = existing.role === role || existing.turn !== null || !this.appendable(existing) || !this.reopenable(existing);
+      if (keepTools && keepRole) return existing;
     }
     if (existing) this.close(existing);
     await (this.located ?? this.locate());
@@ -485,6 +501,7 @@ export class GeminiAdapter implements ProviderAdapter {
       set: { mode: null, model: null, effort: null }, turn: null, approvals: new Map(), calls: new Map(), mapped: new Map(), text: null, thought: null, seq: 0,
       replaying: false, commands: [], idleTimer: null, idleSince: Date.now(), closing: false,
     };
+    runtime.tools = { key: planKey(plan), plan };
     runtime.conn = this.connection(binary, {
       cwd: work.cwd, paths: this.options.browser?.pathDirs(), scope: session.id,
       extra: { ...this.options.browser?.sessionEnv(session), WORKBENCH_SESSION: session.id, NO_BROWSER: "true" },
@@ -505,7 +522,7 @@ export class GeminiAdapter implements ProviderAdapter {
       // The chosen role (역할 프로필) goes in the same place when agy offers it (0.5.7 A2): instructions, not request text.
       if (appendable) runtime.role = role;
       const instructions = [geminiInstructions((this.options.protectedRoots?.() ?? []).length > 0, Boolean(this.options.browser) && session.browser !== false), runtime.role].filter(Boolean).join("\n\n");
-      const mcpServers = await this.withPersonalServers(session, this.options.mcpServers?.(session) ?? []);
+      const mcpServers = await this.withPersonalServers(plan, this.options.mcpServers?.(session) ?? []);
       const meta = instructions && appendable ? { _meta: { antigravity: { systemPrompt: { append: instructions } } } } : {};
       let opened: SessionOpened;
       const caps = runtime.init.agentCapabilities ?? {};

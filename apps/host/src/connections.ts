@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  AddCommand, AddResult, CatalogRoute, CatalogService, ConnectStart, ConnectionCell, ConnectionEngine, ConnectionRow, ConnectionsView,
-  PersonalAnswer, PersonalPicks, Provider, ProviderStatus, WorkbenchEvent,
+import {
+  AGY_OWN_TOOLS,
+  type AddCommand, type AddResult, type CatalogRoute, type CatalogService, type ConnectStart, type ConnectionCell, type ConnectionEngine,
+  type ConnectionRow, type ConnectionsView, type PersonalAnswer, type PersonalPicks, type Provider, type ProviderStatus, type WorkbenchEvent,
 } from "@workbench/contracts";
 import { redact } from "./channels/redact.ts";
 import type { EnginePrefs } from "./engine-prefs.ts";
 import { billingVarsIn } from "./engine-env.ts";
 import { HttpError } from "./errors.ts";
-import { claudeFiles, claudeHookCount, claudeUserServers, codexServers } from "./personal-tools.ts";
+import { claudeFiles, claudeHookCount, claudeProbeOptions, claudeUserServers, codexServers } from "./personal-tools.ts";
 import type { ClaudeMcpRow } from "./providers/claude.ts";
 import type { CodexMcpRow } from "./providers/codex.ts";
 import type { EngineCli } from "./providers/types.ts";
@@ -19,8 +20,11 @@ import type { EngineCli } from "./providers/types.ts";
 // MCP server by its address). Nothing here loads a server into a conversation: personal-tools.ts decides that from the
 // person's choice, which this service only records (engine-prefs.ts) and reads.
 //
-// When state is read (the Claude probe starts every configured server once; Codex's status read contacts the servers):
-//   - never on a timer, never for a conversation (so never under a grant or unattended), never after 나중에;
+// When state is read (the Claude probe starts what Claude's conversations would load; Codex's status read contacts the
+// servers the person has on):
+//   - never on a timer, never for a conversation (so never under a grant or unattended);
+//   - only for an engine the person turned on — and Claude once before the question is answered, with every server on
+//     this computer denied and its plugins off, so only claude.ai connectors (remote) are contacted (security review M3);
 //   - lazily: when the page, the key button or the first-run question asks, on 다시 확인, after a sign-in;
 //   - at most once a minute per engine — a request inside the minute runs when the minute is up.
 
@@ -31,7 +35,7 @@ const PROVIDERS: Provider[] = ["claude", "codex", "gemini"];
 export type Launch = { shell: string; args: string[]; environment: Record<string, string>; label: string };
 export type ClaudeSide = {
   status(): ProviderStatus; cli(): EngineCli | null;
-  probeMcp(options: { cwd: string; denied: string[]; timeoutMs?: number }): Promise<ClaudeMcpRow[]>;
+  probeMcp(options: { cwd: string; start: { strictMcpConfig?: true; extraArgs?: Record<string, string>; settings: Record<string, unknown> }; timeoutMs?: number }): Promise<ClaudeMcpRow[]>;
   liveMcp(): Promise<ClaudeMcpRow[]>;
   reconnectMcp(name: string): Promise<number>;
 };
@@ -113,7 +117,7 @@ export class Connections {
     const codex = this.options.codex();
     if (codex) codex.mcpLoginDone = (name, success, error) => {
       if (success) this.signIns.delete(`codex:${name}`);
-      else this.signIns.set(`codex:${name}`, { state: "failed", message: error ?? "로그인하지 못했습니다." });
+      else this.signIns.set(`codex:${name}`, { state: "failed", message: error ? oneLine(error) : "로그인하지 못했습니다." });
       this.changedNow();
       if (success) void this.readCodexServer(name);
     };
@@ -140,15 +144,16 @@ export class Connections {
     return { side, installed: Boolean(status?.installed), loggedIn: status?.loggedIn ?? null };
   }
 
-  /** May Workbench read this engine's server state now? Never after 나중에, nor for an engine the person left off. */
+  /**
+   * May Workbench read this engine's server state now? Only for an engine the person turned on (however: 예, 고르기, one
+   * switch, an added server) — and Claude before the question is answered, so it can name the person's account
+   * connectors (that probe starts nothing on this computer: `claudeProbeOptions`).
+   */
   private mayRead(provider: "claude" | "codex") {
     const { installed, loggedIn } = this.engineOf(provider);
     if (!installed || loggedIn === false) return false;
     const choice = this.options.prefs.personal();
-    if (choice.answer === "later") return false;
-    // Claude before any answer: once, so the question can name the person's account connectors.
-    if (provider === "claude" && choice.answer === null && !PROVIDERS.some((engine) => choice.engines[engine].on)) return true;
-    return choice.engines[provider].on;
+    return choice.engines[provider].on || (provider === "claude" && choice.answer === null);
   }
 
   // ── Reading state, at most once a minute per engine ───────────────────────────────────────────────
@@ -171,7 +176,7 @@ export class Connections {
 
   private request(engine: "claude" | "codex") {
     const gate = this.gates[engine];
-    if (gate.running || gate.pending || this.closed) return;
+    if (gate.running || gate.pending || this.closed || !this.mayRead(engine)) return;
     const wait = gate.startedAt + this.every - this.now();
     if (wait > 0) {
       gate.pending = setTimeout(() => { gate.pending = null; if (this.mayRead(engine)) this.request(engine); }, wait);
@@ -191,11 +196,18 @@ export class Connections {
     const choice = this.options.prefs.personalFor("claude");
     const cwd = join(this.options.dataDir, "connections-probe");
     mkdirSync(cwd, { recursive: true });
+    // Names a probe saw before: plugin servers are in no file, so they are denied by the name the last probe gave them.
+    const known = [...(this.claudeProbe?.rows ?? []).map((row) => row.name), ...this.options.prefs.personal().known];
     try {
-      const [probe, live] = await Promise.all([claude.probeMcp({ cwd, denied: choice.on ? choice.off : [] }), claude.liveMcp().catch(() => [])]);
+      const start = claudeProbeOptions(choice, { cwd, known, env: this.env });
+      const [probe, live] = await Promise.all([claude.probeMcp({ cwd, start }), claude.liveMcp().catch(() => [])]);
       this.claudeProbe = { rows: probe, at: this.now() };
       this.claudeLive = { rows: live, at: this.now() };
       gate.note = null;
+      // A kept list ("only these"): a name seen for the first time is recorded as off, so Claude's deny list (with a
+      // claude.ai connector kept, Claude starts non-strict) names it from the next conversation on (security review M1).
+      const now = this.options.prefs.personalFor("claude");
+      if (now.on && now.only) this.options.prefs.addOff("claude", [...probe, ...live].map((row) => row.name));
     } catch (error) {
       gate.note = `Claude 상태를 읽지 못했습니다: ${oneLine(error)}`;
     }
@@ -229,7 +241,7 @@ export class Connections {
       if (!this.codexConfig) await this.readCodexConfig();
       const choice = this.options.prefs.personalFor("codex");
       const configured = codexServers(this.codexConfig?.rows.servers ?? {}, this.env).filter((server) => server.enabled).map((server) => server.name);
-      const wanted = configured.filter((name) => !choice.off.includes(name));
+      const wanted = configured.filter((name) => !choice.off.includes(name) && (choice.only ? choice.only.includes(name) : true));
       // Only the servers the person has on are contacted (one by one when some are off).
       const rows = !wanted.length ? [] : wanted.length === configured.length ? await codex.mcpStatus() : await codex.mcpStatus(wanted);
       this.codexStatus = { rows, at: this.now() };
@@ -270,18 +282,25 @@ export class Connections {
     const names = new Set<string>();
     for (const server of files.servers) names.add(server.name);
     for (const row of claudeRows.values()) names.add(row.name);
+    if (engines.claude.installed) for (const name of choice.engines.claude.off) names.add(name);
     for (const server of codexConfigured) names.add(server.name);
     const transport = (name: string) => files.servers.find((server) => server.name === name)?.transport ?? claudeRows.get(name)?.transport ?? codexConfigured.find((server) => server.name === name)?.transport ?? null;
     const connector = (name: string) => isConnectorName(name) || claudeRows.get(name)?.source === "claudeai" || claudeRows.get(name)?.transport === "connector";
 
     const offReason = (provider: Provider) => choice.engines[provider].on ? "꺼 두었습니다." : choice.answer === null ? "Workbench 대화에서 쓸지 아직 정하지 않았습니다." : "Workbench 대화에서 쓰지 않습니다.";
+    // On for an engine in Workbench: the engine is on, the name is not switched off, and an "only these" list has it.
+    const loads = (provider: Provider, name: string) => {
+      const engine = choice.engines[provider];
+      return engine.on && !engine.off.includes(name) && (engine.only ? engine.only.includes(name) : true);
+    };
+    // Claude names it no more (a probe denies what is off): still shown, off, so it can be switched on again.
+    const remembered = (name: string) => choice.engines.claude.off.includes(name);
     const claudeCell = (name: string, configured: boolean): ConnectionCell | null => {
       const row = claudeRows.get(name);
       if (!engines.claude.installed || (!configured && !row)) return null;
-      const engine = choice.engines.claude;
-      const on = engine.on && !engine.off.includes(name);
+      const on = loads("claude", name);
       const at = this.claudeLive?.at ?? this.claudeProbe?.at ?? null;
-      const source = row?.source ?? (configured ? "user" : null);
+      const source = row?.source ?? (files.servers.some((server) => server.name === name) ? "user" : isConnectorName(name) ? "claudeai" : name.startsWith("plugin:") ? "plugin" : null);
       if (!on) return { state: "off", reason: offReason("claude"), on, source, at: null };
       if (!row) return this.gates.claude.running || this.gates.claude.pending || !this.claudeProbe ? { state: this.gates.claude.note ? "unknown" : "checking", reason: this.gates.claude.note, on, source, at: null } : { state: "unknown", reason: "Claude Code가 이 서버를 알려 주지 않았습니다.", on, source, at };
       if (row.status === "connected") return { state: "connected", reason: null, on, source, at };
@@ -293,8 +312,7 @@ export class Connections {
     const codexCell = (name: string): ConnectionCell | null => {
       const configured = codexConfigured.find((server) => server.name === name);
       if (!configured) return null;
-      const engine = choice.engines.codex;
-      const on = engine.on && !engine.off.includes(name);
+      const on = loads("codex", name);
       const at = this.codexStatus?.at ?? null;
       const signIn = this.signIns.get(`codex:${name}`);
       if (!on) return { state: "off", reason: offReason("codex"), on, source: "config", at: null };
@@ -313,15 +331,14 @@ export class Connections {
     };
     const geminiCell = (name: string): ConnectionCell | null => {
       if (!engines.gemini.installed || !stdio.has(name)) return null;
-      const engine = choice.engines.gemini;
-      const on = engine.on && !engine.off.includes(name);
+      const on = loads("gemini", name);
       return on ? { state: "supplied", reason: "agy에게 넘깁니다. 연결 상태는 agy만 압니다.", on, source: null, at: null } : { state: "off", reason: offReason("gemini"), on, source: null, at: null };
     };
 
     const fresh = (name: string) => choice.answer === "pick" && !choice.known.includes(name);
     const rows: ConnectionRow[] = [...names].sort((a, b) => a.localeCompare(b)).map((name) => connector(name)
-      ? { name, kind: "connector" as const, transport: "connector", claude: claudeCell(name, false), codex: null, gemini: null, fresh: fresh(name) }
-      : { name, kind: "server" as const, transport: transport(name), claude: claudeCell(name, files.servers.some((server) => server.name === name)), codex: codexCell(name), gemini: geminiCell(name), fresh: fresh(name) });
+      ? { name, kind: "connector" as const, transport: "connector", claude: claudeCell(name, remembered(name)), codex: null, gemini: null, fresh: fresh(name) }
+      : { name, kind: "server" as const, transport: transport(name), claude: claudeCell(name, files.servers.some((server) => server.name === name) || remembered(name)), codex: codexCell(name), gemini: geminiCell(name), fresh: fresh(name) });
 
     const found = {
       servers: rows.filter((row) => row.kind === "server").map((row) => row.name),
@@ -420,7 +437,7 @@ export class Connections {
     const launch = this.options.gemini()?.toolsLaunch([], "Gemini MCP 서버 (agy)");
     if (!launch) throw new HttpError(409, "gemini_missing", "Antigravity CLI(agy)를 찾지 못했습니다.");
     const term = this.options.terminal(launch);
-    return { kind: "terminal", terminalId: term.terminalId, label: term.label, message: "터미널에 /mcp 를 입력하면 agy가 쓰는 MCP 서버와 로그인 상태가 나옵니다. Workbench는 agy 자신의 서버 상태를 알 수 없습니다." };
+    return { kind: "terminal", terminalId: term.terminalId, label: term.label, message: `터미널에 /mcp 를 입력하면 agy가 쓰는 MCP 서버와 로그인 상태가 나옵니다. Workbench는 agy 자신의 서버 상태를 알 수 없습니다. ${AGY_OWN_TOOLS}` };
   }
 
   // ── 새로 연결 (F1): common services by each engine's official route ─────────────────────────────────
@@ -437,7 +454,7 @@ export class Connections {
         }
         if (provider === "gemini") {
           if (!service.gemini) return { provider, action: null, label: null, command: null, note: "agy 공식 플러그인이 없습니다. 서비스가 MCP 주소를 주면 ‘MCP 주소로 추가’로 넣을 수 있습니다.", connected: false };
-          return { provider, action: "geminiPlugin", label: "agy 플러그인 설치", command: `agy plugin install ${service.gemini.slug}@${service.gemini.market}`, note: "터미널 탭에서 설치합니다. 로그인은 agy가 안내합니다.", connected: false };
+          return { provider, action: "geminiPlugin", label: "agy 플러그인 설치", command: `agy plugin install ${service.gemini.slug}@${service.gemini.market}`, note: "터미널 탭에서 설치합니다. 로그인은 agy가 안내합니다. 설치하면 팀·전문가·예약 실행을 포함한 모든 Gemini 대화에서 쓰입니다.", connected: false };
         }
         const apps = view.codexApps;
         if (!apps) return { provider, action: null, label: null, command: null, note: view.codexAppsNote ?? "Codex 계정 커넥터 목록이 없습니다.", connected: false };
@@ -465,7 +482,7 @@ export class Connections {
     const launch = this.options.gemini()?.toolsLaunch(["plugin", "install", `${plugin.slug}@${plugin.market}`], `${service.name} 플러그인 (agy)`);
     if (!launch) throw new HttpError(409, "gemini_missing", "Antigravity CLI(agy)를 찾지 못했습니다.");
     const term = this.options.terminal(launch);
-    return { kind: "terminal", terminalId: term.terminalId, label: term.label, message: "터미널에서 agy가 플러그인을 설치합니다. 로그인이 필요하면 agy가 안내합니다." };
+    return { kind: "terminal", terminalId: term.terminalId, label: term.label, message: `터미널에서 agy가 플러그인을 설치합니다. 로그인이 필요하면 agy가 안내합니다. ${AGY_OWN_TOOLS}` };
   }
 
   // ── 새로 연결 (F2): a remote MCP server by its address, through each engine's own CLI ─────────────────
@@ -484,7 +501,9 @@ export class Connections {
   /**
    * Adds it with each chosen engine's own command (never by editing a config file): Claude and Gemini run their command
    * here and say how it went; Codex's runs in a terminal tab the person sees, because Codex signs in to the server right
-   * there when it can. The server is then switched on for that engine, whatever the first-run answer was.
+   * there when it can. The server is then switched on for Claude or Codex — only it, whatever the first-run answer was.
+   * agy keeps it in its own config and uses it in every Gemini conversation (said so); Workbench's pass-through of the
+   * person's stdio servers to agy is not touched (security review M1).
    */
   async add(name: unknown, url: unknown, engines: unknown): Promise<AddResult[]> {
     const commands = this.addCommands(name, url, engines);
@@ -509,6 +528,7 @@ export class Connections {
       if (!cli) { results.push({ provider, ok: false, message: `${ENGINE[provider]}를 찾지 못했습니다.`, terminal: null, canSignIn: false }); continue; }
       const done = await this.run(cli, args, 60_000).catch((error: unknown) => ({ code: null, output: oneLine(error) }));
       if (done.code !== 0) { results.push({ provider, ok: false, message: `${ENGINE[provider]}가 추가하지 못했습니다${done.output ? `: ${redact(done.output)}` : "."}`, terminal: null, canSignIn: false }); continue; }
+      if (provider === "gemini") { results.push({ provider, ok: true, message: `Gemini(agy)에 추가했습니다. ${AGY_OWN_TOOLS}`, terminal: null, canSignIn: true }); continue; }
       await this.switchOn(provider, server);
       results.push({ provider, ok: true, message: `${ENGINE[provider]}에 추가했습니다.`, terminal: null, canSignIn: true });
     }
@@ -517,11 +537,11 @@ export class Connections {
   }
 
   /** A server the person just added is on for that engine (also after 고르기 or 나중에: only this one turns on). */
-  private async switchOn(provider: Provider, name: string) {
+  private async switchOn(provider: "claude" | "codex", name: string) {
     const view = await this.fullView();
     this.options.prefs.setServer(provider, name, true, this.namesFor(view, provider));
     this.options.changed(provider);
-    if (provider !== "gemini") this.request(provider);
+    this.request(provider);
     this.changedNow();
   }
 }

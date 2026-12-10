@@ -53,7 +53,7 @@ function picks(value: unknown): PersonalPicks {
 export async function handleConnections(connections: Connections, req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
   const path = url.pathname;
   if (path !== "/api/connections" && !path.startsWith("/api/connections/")) return false;
-  if (req.headers["x-workbench-device"]) throw new HttpError(403, "pc_only", "연결은 이 PC의 앱에서만 바꿀 수 있습니다.");
+  if (req.headers["x-workbench-device"] !== undefined) throw new HttpError(403, "pc_only", "연결은 이 PC의 앱에서만 바꿀 수 있습니다.");
   const method = req.method ?? "GET";
   if (method === "GET" && path === "/api/connections") {
     if (url.searchParams.get("read") === "open") connections.touch("open");

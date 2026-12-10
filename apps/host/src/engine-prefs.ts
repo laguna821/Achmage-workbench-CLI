@@ -33,8 +33,10 @@ export class EnginePrefs {
   }
   private save() {
     const personal = this.value.personal;
-    // 0.5.3's switch, as an earlier build reads it (true only where this build loads the person's own tools).
-    const personalTools = { claude: personal.engines.claude.on, codex: personal.engines.codex.on };
+    // 0.5.3's switch, as an earlier build reads it: true only where this build loads everything of the person's (an
+    // earlier build knows no lists, so a narrowed choice must read as off there, never as "all").
+    const all = (engine: PersonalEngineChoice) => engine.on && !engine.only && !engine.off.length;
+    const personalTools = { claude: all(personal.engines.claude), codex: all(personal.engines.codex) };
     writeAtomic(this.file, JSON.stringify({ personalTools, ...this.value }, null, 2));
   }
   /** 설정 › AI 엔진 › Gemini: the opt-in (subscription login only, through agy's own sign-in; off until the person agrees). */
@@ -62,18 +64,20 @@ export class EnginePrefs {
   /** "내 MCP 서버와 훅 불러오기" as 0.5.3 knew it: whether this engine loads the person's own tools at all. */
   personalTools(provider: Provider) { return this.value.personal.engines[provider].on; }
   /**
-   * 0.5.3's switch (설정 › AI 엔진): on loads the engine's servers and hooks again (the servers switched off stay off);
-   * off loads none. Either way it counts as an answer: the question is not asked any more.
+   * 0.5.3's switch (설정 › AI 엔진): on loads the engine's tools again as the person last chose them (the hooks choice and
+   * an "only these" list are kept; an engine never narrowed loads everything but its off list); off loads none. Either
+   * way it counts as an answer: the question is not asked any more.
    */
   setPersonalTools(provider: Provider, on: boolean) {
     this.update((personal) => {
-      personal.engines[provider] = { ...personal.engines[provider], on, ...(on ? { hooks: provider !== "gemini" } : {}) };
+      personal.engines[provider] = { ...personal.engines[provider], on };
       if (personal.answer === null) { personal.answer = on ? "pick" : "later"; personal.answeredAt = Date.now(); }
     });
   }
   /**
    * The answer to the one-time question (C). 예: every engine loads everything (hooks too). 나중에: nothing, as before.
-   * 고르기: what `picks` names stays on; every other name in `names` (what the list showed, per engine) is switched off.
+   * 고르기: ONLY what `picks` keeps loads (fail-closed: a name nobody listed stays off); every other name in `names`
+   * (what the list showed, per engine) is recorded as off too, for the screen.
    */
   answerPersonal(answer: PersonalAnswer, names: Partial<Record<Provider, string[]>> = {}, picks: PersonalPicks = {}) {
     this.update((personal) => {
@@ -81,43 +85,72 @@ export class EnginePrefs {
       personal.answeredAt = Date.now();
       for (const provider of PROVIDERS) {
         const shown = clean(names[provider] ?? []);
-        if (answer === "later") personal.engines[provider] = { on: false, hooks: false, off: [] };
-        else if (answer === "yes") personal.engines[provider] = { on: true, hooks: provider !== "gemini", off: [] };
+        const engine = personal.engines[provider];
+        if (answer === "later") personal.engines[provider] = { on: false, hooks: engine.hooks, off: [], only: null };
+        else if (answer === "yes") personal.engines[provider] = { on: true, hooks: provider !== "gemini", off: [], only: null };
         else {
           const pick = picks[provider];
-          const kept = new Set(clean(pick?.servers ?? []));
-          const off = shown.filter((name) => !kept.has(name));
-          personal.engines[provider] = { on: kept.size > 0 || (pick?.hooks === true && provider !== "gemini"), hooks: provider !== "gemini" && pick?.hooks === true, off };
+          const kept = clean(pick?.servers ?? []);
+          const hooks = provider !== "gemini" && pick?.hooks === true;
+          personal.engines[provider] = { on: kept.length > 0 || hooks, hooks, off: shown.filter((name) => !kept.includes(name)), only: kept };
         }
         personal.known = clean([...personal.known, ...shown]);
       }
     });
   }
   /**
-   * One server on or off for one engine (설정 › 연결). Switching a server on while the engine loads nothing turns the
-   * engine on with only that server's name lifted from the list — the others it names stay as they were (`others`:
-   * what the screen showed for that engine, switched off unless already on), so one switch never turns on the rest.
+   * One server on or off for one engine (설정 › 연결, or a server just added). Switching a server on while the engine loads
+   * nothing turns the engine on with ONLY that server (fail-closed; hooks stay off) — never the rest the screen does or
+   * does not list. On an engine that keeps a list, the name joins or leaves it; on one that loads all, it leaves or
+   * joins the off list. `others`: what the screen showed for that engine (recorded as off, for the screen).
    */
   setServer(provider: Provider, name: string, on: boolean, others: string[] = []) {
     const [server] = clean([name]);
     if (!server) return;
     this.update((personal) => {
       const engine = personal.engines[provider];
-      if (on && !engine.on) engine.off = clean(others).filter((other) => other !== server);
-      engine.off = on ? engine.off.filter((other) => other !== server) : clean([...engine.off, server]);
-      if (on) engine.on = true;
+      if (on) {
+        if (!engine.on) Object.assign(engine, { on: true, hooks: false, only: [server], off: clean(others).filter((other) => other !== server) });
+        else {
+          if (engine.only) engine.only = clean([...engine.only, server]);
+          engine.off = engine.off.filter((other) => other !== server);
+        }
+      } else {
+        engine.off = clean([...engine.off, server]);
+        if (engine.only) {
+          engine.only = engine.only.filter((other) => other !== server);
+          if (!engine.only.length && !engine.hooks) engine.on = false;
+        }
+      }
       if (personal.answer === null) { personal.answer = "pick"; personal.answeredAt = Date.now(); }
       personal.known = clean([...personal.known, server, ...others]);
     });
   }
-  /** Hooks on or off for one engine (Claude, Codex). On also turns the engine on (its servers as they are listed). */
+  /**
+   * Hooks on or off for one engine (Claude, Codex). Never turns a server on: hooks on an engine that loads nothing means
+   * hooks only (an empty "only these" list, so no MCP server starts).
+   */
   setHooks(provider: Provider, on: boolean) {
     if (provider === "gemini") return;
     this.update((personal) => {
-      personal.engines[provider].hooks = on;
-      if (on && !personal.engines[provider].on) personal.engines[provider].on = true;
+      const engine = personal.engines[provider];
+      engine.hooks = on;
+      if (on && !engine.on) Object.assign(engine, { on: true, only: [] });
+      if (!on && engine.on && engine.only && !engine.only.length) engine.on = false;
       if (personal.answer === null) { personal.answer = "pick"; personal.answeredAt = Date.now(); }
     });
+  }
+  /**
+   * For an engine that keeps a list: names seen since (not kept) are recorded as off, so a deny list stays complete
+   * (security review M1). An engine that loads everything (예) is left as it is: a new name loads there by its choice.
+   */
+  addOff(provider: Provider, names: string[]) {
+    const engine = this.value.personal.engines[provider];
+    if (!engine.only) return;
+    const kept = engine.only;
+    const add = clean(names).filter((name) => !engine.off.includes(name) && !kept.includes(name));
+    if (!add.length) return;
+    this.update((personal) => { personal.engines[provider].off = clean([...personal.engines[provider].off, ...add]); });
   }
   /** Names seen in a choice, so they stop showing as new. */
   noteKnown(names: string[]) {
@@ -137,8 +170,9 @@ const PROVIDERS = ["claude", "codex", "gemini"] as const satisfies readonly Prov
 /** A server name as an engine names it: printable, at most 200 characters, never a control character. */
 const NAME = /^[^\u0000-\u001f\u007f]{1,200}$/;
 const clean = (names: unknown[]) => [...new Set(names.filter((name): name is string => typeof name === "string" && NAME.test(name)))].slice(0, 500);
-const offEngine = (): PersonalEngineChoice => ({ on: false, hooks: false, off: [] });
-export const emptyChoice = (): PersonalChoice => ({ answer: null, answeredAt: null, engines: { claude: offEngine(), codex: offEngine(), gemini: offEngine() }, known: [] });
+/** An engine nobody chose for: nothing loads; its hooks follow the engine (0.5.3's "…와 훅") until the person unchecks them. */
+const offEngine = (provider: Provider): PersonalEngineChoice => ({ on: false, hooks: provider !== "gemini", off: [], only: null });
+export const emptyChoice = (): PersonalChoice => ({ answer: null, answeredAt: null, engines: { claude: offEngine("claude"), codex: offEngine("codex"), gemini: offEngine("gemini") }, known: [] });
 
 /**
  * The stored record, or 0.5.3's booleans when there is none: an engine whose switch was on loads its servers and
@@ -148,7 +182,7 @@ export function parsePersonal(value: unknown, legacy?: Record<string, unknown>):
   const choice = emptyChoice();
   const stored = value && typeof value === "object" ? value as Record<string, unknown> : null;
   if (!stored) {
-    for (const provider of ["claude", "codex"] as const) if (legacy?.[provider] === true) choice.engines[provider] = { on: true, hooks: true, off: [] };
+    for (const provider of ["claude", "codex"] as const) if (legacy?.[provider] === true) choice.engines[provider] = { on: true, hooks: true, off: [], only: null };
     return choice;
   }
   choice.answer = stored.answer === "yes" || stored.answer === "pick" || stored.answer === "later" ? stored.answer : null;
@@ -158,8 +192,10 @@ export function parsePersonal(value: unknown, legacy?: Record<string, unknown>):
     const engine = engines[provider] && typeof engines[provider] === "object" ? engines[provider] as Record<string, unknown> : {};
     choice.engines[provider] = {
       on: engine.on === true,
-      hooks: provider !== "gemini" && engine.hooks === true,
+      // Not stored (an engine missing from the record): as an engine nobody chose for.
+      hooks: provider !== "gemini" && (engine.hooks === undefined ? true : engine.hooks === true),
       off: clean(Array.isArray(engine.off) ? engine.off : []),
+      only: Array.isArray(engine.only) ? clean(engine.only) : null,
     };
   }
   choice.known = clean(Array.isArray(stored.known) ? stored.known : []);

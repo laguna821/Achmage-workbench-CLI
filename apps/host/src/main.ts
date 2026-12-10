@@ -18,6 +18,7 @@ import { ClaudeAdapter } from "./providers/claude.ts";
 import { CodexAdapter } from "./providers/codex.ts";
 import { GeminiAdapter } from "./providers/gemini.ts";
 import { personalStdio } from "./personal-tools.ts";
+import { engineEnv } from "./engine-env.ts";
 import { Connections } from "./connections.ts";
 import { handleConnections } from "./connections-http.ts";
 import { SessionManager } from "./sessions.ts";
@@ -520,7 +521,7 @@ const claudeIdleMs = env.WORKBENCH_CLAUDE_IDLE_MS ? Number(env.WORKBENCH_CLAUDE_
 // An idle engine of a conversation that is not on screen is closed after this (A11; default 2.5 min).
 const offScreenIdleMs = env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS ? Number(env.WORKBENCH_ENGINE_OFFSCREEN_IDLE_MS) : undefined;
 manager.registerAdapter(
-  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalFor("claude"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch, policy: grantBroker.hook }),
+  new ClaudeAdapter(manager.sink, { idleMs: claudeIdleMs, offScreenIdleMs, personalTools: () => enginePrefs.personalFor("claude"), mcpConfigDir: join(dataDir, "engine-mcp"), modelCacheFile: join(dataDir, "claude-models.json"), attachmentsDir: attachmentsDir(dataDir), browser: engineHooks, launch: pkm.claudeLaunch, policy: grantBroker.hook }),
 );
 manager.registerAdapter(
   new CodexAdapter(manager.sink, {
@@ -550,8 +551,9 @@ manager.registerAdapter(
     sessionRoots: (sessionId) => experts.sessionRoots(manager.view.sessions.get(sessionId)),
     policy: grantBroker.hook,
     // 0.6.2 C: the person's own stdio servers (Claude's user config, Codex's config) when they chose them for Gemini.
+    // `${VAR}` in them is expanded from the engines' environment (billing keys blanked), as the engines themselves see it.
     personalTools: () => enginePrefs.personalFor("gemini"),
-    personalStdio: () => personalStdio(manager.engineAdapter("codex")?.cli?.() ?? null),
+    personalStdio: () => personalStdio(manager.engineAdapter("codex")?.cli?.() ?? null, engineEnv()),
     browser: engineHooks,
     idleMs: env.WORKBENCH_GEMINI_IDLE_MS ? Number(env.WORKBENCH_GEMINI_IDLE_MS) : undefined,
     offScreenIdleMs,

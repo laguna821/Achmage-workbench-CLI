@@ -269,6 +269,19 @@ it("쓰던 도구: nothing found, no step; leaving the first run on that step is
   expect(props.onDone).toHaveBeenCalledTimes(1);
 });
 
+it("쓰던 도구 › 고르기: where a choice stays open to new tools (Claude with a claude.ai connector), the step says so", async () => {
+  const base = personalView(true) as unknown as { rows: unknown[] };
+  const view = { ...base, rows: [...base.rows, { name: "claude.ai Gmail", kind: "connector", transport: "connector", claude: { state: "off", reason: null, on: false, source: "claudeai", at: null }, codex: null, gemini: null, fresh: false }] } as never;
+  await mount({ personal: { view, answer: vi.fn(async () => undefined) } });
+  await next(); await next();
+  fireEvent.click(screen.getByRole("radio", { name: /고르기/ }));
+  const page = () => document.querySelector(".onboarding-page")!.textContent!;
+  expect(page()).toContain("Workbench가 다시 확인해 끌 때까지");
+  expect(page()).not.toMatch(/CLI|대화| · /);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Gmail" }));
+  expect(page()).not.toContain("Workbench가 다시 확인해 끌 때까지");
+});
+
 it("즐겨찾기 is not a step on a phone joined to another PC (no web tabs there): three steps as before", async () => {
   await mount({ api: { ...bookmarkApi([]), isRemote: true } as never });
   expect(steps()).toEqual(["1화면", "2AI 엔진", "3휴대폰 메신저"]);

@@ -19,6 +19,19 @@ export function foundLine(view: ConnectionsView): string {
 
 type Checks = { servers: Record<Provider, Set<string>>; hooks: Record<"claude" | "codex", boolean> };
 
+/**
+ * Claude keeps a claude.ai connector or a plugin's server: it cannot start with exactly the kept ones, so it starts with
+ * its own loading minus every other name Workbench knows — a connector or plugin server that appears later loads until
+ * the next check records it as off. Everything else in a 고르기 list is fail-closed (personal-tools.ts).
+ */
+export const claudeFailOpen = (kept: Iterable<string>) => [...kept].some((name) => name.startsWith("claude.ai ") || name.startsWith("plugin:"));
+export const CLAUDE_FAIL_OPEN = "Claude에서 claude.ai 커넥터나 플러그인 서버를 고르면, 그 뒤 새로 생긴 커넥터와 플러그인 서버는 Workbench가 다시 확인해 끌 때까지 Claude에서 쓰일 수 있습니다.";
+
+/** Under the 고르기 list: what is not checked stays off, new servers too; and where that is not so (Claude with connectors). */
+export function pickNote(checks: Checks): string {
+  return ["고르지 않은 것과 나중에 새로 생긴 서버는 쓰지 않습니다.", claudeFailOpen(checks.servers.claude) ? CLAUDE_FAIL_OPEN : "", "설정 › 연결에서 언제든 바꿉니다."].filter(Boolean).join(" ");
+}
+
 /** Everything the list shows, checked. */
 function allChecked(view: ConnectionsView): Checks {
   const servers = Object.fromEntries(ENGINES.map((provider) => [provider, new Set(view.rows.filter((row) => row[provider]).map((row) => row.name))])) as Record<Provider, Set<string>>;
@@ -81,7 +94,7 @@ export function PersonalToolsQuestion({ view, onAnswer, autoFocus = false, headi
     <p className="conn-question-ask">Workbench에서도 쓸까요?</p>
     {picking ? <>
       <PickList view={view} checks={checks} onChange={setChecks} />
-      <p className="conn-note">나중에 새로 생긴 서버는 끄기 전까지 켜져 있습니다. 설정 › 연결에서 언제든 바꿉니다.</p>
+      <p className="conn-note">{pickNote(checks)}</p>
       <div className="conn-question-keys">
         <button type="button" className="button primary" disabled={busy} onClick={() => void answer("pick", picksOf(checks))}>이대로 쓰기</button>
         <button type="button" className="button" disabled={busy} onClick={() => setPicking(false)}>돌아가기</button>
@@ -103,7 +116,7 @@ export function PersonalToolsChoice({ view, value, onChange }: {
 }) {
   const [checks, setChecks] = useState<Checks>(() => allChecked(view));
   const tiles: { id: PersonalAnswer; label: string; hint: string }[] = [
-    { id: "yes", label: "예, 모두 쓰기", hint: "찾은 서버, 커넥터, 훅을 모두 씁니다." },
+    { id: "yes", label: "예, 모두 쓰기", hint: "찾은 서버, 커넥터, 훅을 모두 씁니다. Gemini에는 이 컴퓨터에서 실행하는 서버를 넘깁니다." },
     { id: "pick", label: "고르기", hint: "쓸 것만 고릅니다." },
     { id: "later", label: "나중에", hint: "지금은 쓰지 않습니다." },
   ];
@@ -116,6 +129,7 @@ export function PersonalToolsChoice({ view, value, onChange }: {
       </button>)}
     </div>
     {value.answer === "pick" ? <PickList view={view} checks={checks} onChange={(next) => { setChecks(next); onChange({ answer: "pick", picks: picksOf(next) }); }} /> : null}
+    {value.answer === "pick" && claudeFailOpen(checks.servers.claude) ? <p className="onboarding-note conn-fail-open">{CLAUDE_FAIL_OPEN}</p> : null}
     <p className="onboarding-note">이 컴퓨터의 Claude Code와 Codex에는 그대로 남습니다. 설정 › 연결에서 서버마다 언제든 바꿉니다.</p>
   </div>;
 }

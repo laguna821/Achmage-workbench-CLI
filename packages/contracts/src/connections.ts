@@ -19,8 +19,13 @@ export type PersonalEngineChoice = {
   on: boolean;
   /** Loads the person's own hooks too (Claude settings hooks, Codex hooks). Gemini has none. */
   hooks: boolean;
-  /** Servers and connectors switched off by their exact names: a deny list, so a server added later is on until switched off. */
+  /** Servers and connectors switched off by their exact names (with `only` null: a server added later is on until switched off). */
   off: string[];
+  /**
+   * Fail-closed: when set, ONLY these names load for the engine — turned on through one server, an added server, hooks
+   * alone (an empty list) or 고르기. null: everything but `off` (예, or 0.5.3's switch). Absent in older files: null.
+   */
+  only?: string[] | null;
 };
 
 export type PersonalChoice = {
@@ -30,6 +35,13 @@ export type PersonalChoice = {
   /** Names the person has seen in a choice (the 고르기 list, a switch): a name not among them is new. */
   known: string[];
 };
+
+/**
+ * agy's own servers and plugins (its mcp_config.json, `agy plugin install`, `agy mcp add`): agy starts them in every
+ * session it opens, whatever Workbench passes, and documents no switch to leave them out (antigravity.google/docs/cli,
+ * checked 2026-12-10; security review M2). Said on 설정 › 연결 and wherever Workbench offers to put something there.
+ */
+export const AGY_OWN_TOOLS = "agy에 넣은 서버와 플러그인은 팀·전문가·예약 실행을 포함한 모든 Gemini 대화에서 쓰입니다. Workbench가 고를 수 없습니다.";
 
 /** One state per server and engine; the screen says 연결됨 / 로그인 필요 / 연결 실패 / 꺼짐 / 확인 중 / 전달함 / 확인 못 함. */
 export type ConnectionState = "connected" | "needsAuth" | "failed" | "off" | "checking" | "supplied" | "unknown";
@@ -55,7 +67,10 @@ export type ConnectionRow = {
   claude: ConnectionCell | null;
   codex: ConnectionCell | null;
   gemini: ConnectionCell | null;
-  /** Found after the person chose (고르기): on until switched off, since the deny list is fail-open. */
+  /**
+   * Found after the person chose (고르기): off until switched on (a kept list is fail-closed) — except in Claude while it
+   * keeps a claude.ai connector or a plugin's server, where a new name loads until the next check records it as off.
+   */
   fresh: boolean;
 };
 

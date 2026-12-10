@@ -21,7 +21,7 @@ it("'내 MCP 서버와 훅 불러오기' is off for both engines until switched 
   // 0.6.2: the file keeps 0.5.3's booleans (an earlier build reads them) beside the new record (changed on purpose:
   // the record of the one-time question and the per-server choices is written too).
   expect(stored(dir).personalTools).toEqual({ claude: false, codex: false });
-  expect(stored(dir).personal.engines.claude).toEqual({ on: false, hooks: true, off: [] });
+  expect(stored(dir).personal.engines.claude).toEqual({ on: false, hooks: true, off: [], only: null });
 });
 
 it("restores each engine's own model and effort and can return to its recommendation", () => {
@@ -42,7 +42,7 @@ it("a file of 0.6.1 with the switch on keeps it on, servers and hooks, and is no
   const prefs = new EnginePrefs(dir);
   expect(prefs.personal()).toEqual({
     answer: null, answeredAt: null, known: [],
-    engines: { claude: { on: true, hooks: true, off: [] }, codex: { on: false, hooks: false, off: [] }, gemini: { on: false, hooks: false, off: [] } },
+    engines: { claude: { on: true, hooks: true, off: [], only: null }, codex: { on: false, hooks: true, off: [], only: null }, gemini: { on: false, hooks: false, off: [], only: null } },
   });
   expect(prefs.gemini()).toEqual({ googleOptIn: true, unattended: false });
   // Writing anything keeps the switch that was on (migration never loses an "on").
@@ -59,16 +59,16 @@ it("예 loads everything on every engine; 나중에 loads nothing; both are kept
   const yes = new EnginePrefs(dir).personal();
   expect(yes.answer).toBe("yes");
   expect(typeof yes.answeredAt).toBe("number");
-  expect(yes.engines).toEqual({ claude: { on: true, hooks: true, off: [] }, codex: { on: true, hooks: true, off: [] }, gemini: { on: true, hooks: false, off: [] } });
+  expect(yes.engines).toEqual({ claude: { on: true, hooks: true, off: [], only: null }, codex: { on: true, hooks: true, off: [], only: null }, gemini: { on: true, hooks: false, off: [], only: null } });
   expect(yes.known).toEqual(["achmage", "claude.ai Notion"]);
   prefs.answerPersonal("later");
   const later = new EnginePrefs(dir).personal();
   expect(later.answer).toBe("later");
-  expect(Object.values(later.engines).every((engine) => !engine.on && !engine.hooks && engine.off.length === 0)).toBe(true);
+  expect(Object.values(later.engines).every((engine) => !engine.on && engine.off.length === 0 && engine.only === null)).toBe(true);
   expect(stored(dir).personalTools).toEqual({ claude: false, codex: false });
 });
 
-it("고르기 keeps what stays checked and switches off every other name the list showed; hooks by their own box", () => {
+it("고르기 keeps exactly what stays checked (fail-closed) and records every other name the list showed as off; hooks by their own box", () => {
   const dir = folder("wb-prefs-pick-");
   const prefs = new EnginePrefs(dir);
   prefs.answerPersonal("pick",
@@ -76,30 +76,65 @@ it("고르기 keeps what stays checked and switches off every other name the lis
     { claude: { servers: ["achmage", "claude.ai Notion"], hooks: false }, codex: { servers: [], hooks: true }, gemini: { servers: [] } });
   const choice = new EnginePrefs(dir).personal();
   expect(choice.answer).toBe("pick");
-  expect(choice.engines.claude).toEqual({ on: true, hooks: false, off: ["lightpanda", "plugin:github:github"] });
-  // Codex: no server kept but its hooks: on (hooks load), both servers off.
-  expect(choice.engines.codex).toEqual({ on: true, hooks: true, off: ["achmage", "lightpanda"] });
+  expect(choice.engines.claude).toEqual({ on: true, hooks: false, off: ["lightpanda", "plugin:github:github"], only: ["achmage", "claude.ai Notion"] });
+  // Codex: no server kept but its hooks: on with an empty list (hooks only, no server starts).
+  expect(choice.engines.codex).toEqual({ on: true, hooks: true, off: ["achmage", "lightpanda"], only: [] });
   // Gemini: nothing kept — it loads nothing of the person's.
-  expect(choice.engines.gemini).toEqual({ on: false, hooks: false, off: ["achmage", "lightpanda"] });
+  expect(choice.engines.gemini).toEqual({ on: false, hooks: false, off: ["achmage", "lightpanda"], only: [] });
+  // An earlier build reads a narrowed engine as off, never as "everything".
+  expect(stored(dir).personalTools).toEqual({ claude: false, codex: false });
 });
 
-it("one server switched on while its engine loads nothing turns on only that server; switched off it joins the off list", () => {
+it("security review M1: after 나중에, one server switched on turns on ONLY that server — never names the screen did not show", () => {
   const dir = folder("wb-prefs-server-");
   const prefs = new EnginePrefs(dir);
   prefs.answerPersonal("later");
   prefs.setServer("codex", "achmage", true, ["achmage", "lightpanda", "node_repl"]);
-  expect(new EnginePrefs(dir).personalFor("codex")).toEqual({ on: true, hooks: false, off: ["lightpanda", "node_repl"] });
-  prefs.setServer("codex", "achmage", false);
-  expect(new EnginePrefs(dir).personalFor("codex").off).toEqual(["lightpanda", "node_repl", "achmage"]);
+  expect(new EnginePrefs(dir).personalFor("codex")).toEqual({ on: true, hooks: false, off: ["lightpanda", "node_repl"], only: ["achmage"] });
   prefs.setServer("codex", "lightpanda", true);
-  expect(new EnginePrefs(dir).personalFor("codex").off).toEqual(["node_repl", "achmage"]);
-  // Hooks have their own switch; turning them on turns the engine on.
-  prefs.setHooks("claude", true);
-  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: true, hooks: true, off: [] });
+  expect(new EnginePrefs(dir).personalFor("codex")).toEqual({ on: true, hooks: false, off: ["node_repl"], only: ["achmage", "lightpanda"] });
+  prefs.setServer("codex", "achmage", false);
+  expect(new EnginePrefs(dir).personalFor("codex")).toEqual({ on: true, hooks: false, off: ["node_repl", "achmage"], only: ["lightpanda"] });
+  // The last kept server off, no hooks: the engine loads nothing again.
+  prefs.setServer("codex", "lightpanda", false);
+  expect(new EnginePrefs(dir).personalFor("codex")).toMatchObject({ on: false, only: [] });
   // A switch before any answer counts as one (the question is not asked again).
   const fresh = new EnginePrefs(folder("wb-prefs-server-2-"));
   fresh.setServer("claude", "achmage", false);
   expect(fresh.personal().answer).toBe("pick");
+});
+
+it("security review M1: hooks on never turns a server on (hooks only); the engine switch keeps the hooks choice and a kept list", () => {
+  const dir = folder("wb-prefs-hooks-");
+  const prefs = new EnginePrefs(dir);
+  prefs.answerPersonal("later");
+  prefs.setHooks("claude", true);
+  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: true, hooks: true, off: [], only: [] });
+  prefs.setHooks("claude", false);
+  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: false, hooks: false, off: [], only: [] });
+  // 0.5.3's engine switch off and on again: hooks stay as the person left them (unchecked), the list stays.
+  prefs.setServer("claude", "achmage", true, ["achmage", "lightpanda"]);
+  prefs.setPersonalTools("claude", false);
+  prefs.setPersonalTools("claude", true);
+  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: true, hooks: false, off: ["lightpanda"], only: ["achmage"] });
+  // An engine never narrowed: the switch loads everything but its off list, with the stored hooks choice.
+  const other = new EnginePrefs(folder("wb-prefs-hooks-2-"));
+  other.answerPersonal("yes");
+  other.setHooks("codex", false);
+  other.setPersonalTools("codex", false);
+  other.setPersonalTools("codex", true);
+  expect(other.personalFor("codex")).toEqual({ on: true, hooks: false, off: [], only: null });
+});
+
+it("names first seen later are recorded as off for an engine that keeps a list (not for one that loads everything)", () => {
+  const dir = folder("wb-prefs-addoff-");
+  const prefs = new EnginePrefs(dir);
+  prefs.setServer("claude", "claude.ai Gmail", true, ["claude.ai Gmail", "achmage"]);
+  prefs.addOff("claude", ["claude.ai Gmail", "achmage", "plugin:new:one"]);
+  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: true, hooks: false, off: ["achmage", "plugin:new:one"], only: ["claude.ai Gmail"] });
+  prefs.answerPersonal("yes");
+  prefs.addOff("claude", ["plugin:new:two"]);
+  expect(new EnginePrefs(dir).personalFor("claude")).toEqual({ on: true, hooks: true, off: [], only: null });
 });
 
 it("anything malformed in the file is read as off, and names are kept only when they are printable", () => {
@@ -111,7 +146,7 @@ it("anything malformed in the file is read as off, and names are kept only when 
   const choice = new EnginePrefs(dir).personal();
   // The new record wins over 0.5.3's booleans once it exists.
   expect(choice.answer).toBeNull();
-  expect(choice.engines.claude).toEqual({ on: false, hooks: false, off: ["ok"] });
+  expect(choice.engines.claude).toEqual({ on: false, hooks: false, off: ["ok"], only: null });
   // Gemini has no hooks to load.
-  expect(choice.engines.gemini).toEqual({ on: true, hooks: false, off: [] });
+  expect(choice.engines.gemini).toEqual({ on: true, hooks: false, off: [], only: null });
 });

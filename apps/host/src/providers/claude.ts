@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -36,7 +36,7 @@ import type { BrowserEngineHooks } from "../browse.ts";
 import { MODEL_CACHE_TTL, modelCacheKey, readModelCache } from "./model-cache.ts";
 import { ClaudeChildren } from "./claude-children.ts";
 import { engineScope, spawnEngine } from "../resources/engine-scope.ts";
-import { claudeToolOptions, engineChoice, planKey, toolPlan, type ToolPlan } from "../personal-tools.ts";
+import { claudeKeptServers, claudeLocalNames, claudeStrictKept, claudeToolOptions, engineChoice, narrows, planKey, toolPlan, writeKeptConfig, type ToolPlan } from "../personal-tools.ts";
 import { claudeServerOf, isClaudeAuthTool, needsSignIn, signInCard } from "../sign-in-card.ts";
 
 const run = promisify(execFile);
@@ -125,8 +125,11 @@ type Runtime = {
   planning: boolean;
   /** Started with the person's own MCP servers and hooks (never under a grant, B2). */
   personal: boolean;
-  /** 0.6.2 C: the whole plan it was started with (servers switched off, hooks): another plan replaces it when idle. */
+  /** 0.6.2 C: the whole plan it was started with (servers switched off, hooks) and its key (`planKey`). */
   tools: string;
+  plan: ToolPlan;
+  /** 0.6.2 M1: the file its kept servers were handed over in (a strict start), removed when the process ends. */
+  keptFile?: string | null;
   /** 0.6.2 E1: MCP tool calls waiting for their result (tool use id → server), to tell a failed sign-in. */
   mcpCalls?: Map<string, string>;
 };
@@ -254,7 +257,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   constructor(
     sink: AdapterSink,
-    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean | import("@workbench/contracts").PersonalEngineChoice; policy?: PolicyHook | null },
+    options?: { idleMs?: number; offScreenIdleMs?: number; modelCacheFile?: string; attachmentsDir?: string; browser?: BrowserEngineHooks | null; launch?: ClaudeLaunch; personalTools?: () => boolean | import("@workbench/contracts").PersonalEngineChoice; policy?: PolicyHook | null; mcpConfigDir?: string },
   ) {
     this.sink = sink;
     this.personalTools = options?.personalTools ?? (() => false);
@@ -266,7 +269,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.browser = options?.browser ?? null;
     this.launch = options?.launch ?? null;
     this.policy = options?.policy ?? null;
+    // 0.6.2 M1: the kept servers of a strict start are handed over in 0600 files here (one per process). The gateway's
+    // own folder is emptied at start (files an earlier run could not remove); without one, a fresh folder of this adapter.
+    this.mcpConfigDir = options?.mcpConfigDir ?? join(tmpdir(), `workbench-claude-mcp-${randomUUID()}`);
+    if (options?.mcpConfigDir) rmSync(this.mcpConfigDir, { recursive: true, force: true });
   }
+
+  /** Where the kept servers of a strict start are written (0700 folder, 0600 files, removed with their process). */
+  private readonly mcpConfigDir: string;
 
   /**
    * The model list comes from Claude Code itself (initialize response). It is cached so the picker
@@ -344,11 +354,12 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /**
    * One status read without a conversation (connections.ts decides when: never on a timer, never for a grant, never
-   * after the person said 나중에). A gateway-owned Claude Code process that is never sent a prompt: the person's
-   * settings with every hook off, no session kept, closed right after `mcpServerStatus()`. It starts each configured
-   * server once; the ones the person switched off (`denied`) are not started at all.
+   * while Claude is off unless the question is still open). A gateway-owned Claude Code process that is never sent a
+   * prompt: the person's settings with every hook off, no session kept, closed right after `mcpServerStatus()`. `start`
+   * (personal-tools.ts `claudeProbeOptions`) decides what it may start: with Claude off, no local server and no plugin
+   * (only claude.ai connectors are contacted); with Claude on, what its conversations would start.
    */
-  async probeMcp(options: { cwd: string; denied: string[]; timeoutMs?: number }): Promise<ClaudeMcpRow[]> {
+  async probeMcp(options: { cwd: string; start: { strictMcpConfig?: true; extraArgs?: Record<string, string>; settings: Record<string, unknown> }; timeoutMs?: number }): Promise<ClaudeMcpRow[]> {
     if (!this.binary) await this.resolve();
     if (!this.binary) throw new Error("claude를 찾지 못했습니다.");
     const input = new InputQueue();
@@ -357,7 +368,9 @@ export class ClaudeAdapter implements ProviderAdapter {
       cwd: options.cwd,
       settingSources: ["user", "project", "local"],
       persistSession: false,
-      settings: { disableAllHooks: true, ...(options.denied.length ? { deniedMcpServers: options.denied.map((serverName) => ({ serverName })) } : {}) },
+      // personal-tools.ts `claudeProbeOptions`: hooks always off; with Claude off only claude.ai connectors are contacted.
+      ...options.start,
+      settings: { ...options.start.settings, disableAllHooks: true },
     } });
     const end = Date.now() + (options.timeoutMs ?? 45_000);
     try {
@@ -698,6 +711,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const input = new InputQueue();
     const browser = this.browser?.instructions(session) ?? null;
     const extraTools = this.browser?.extraInstructions?.(session) ?? null;
+    const tools = this.toolPlanFor(session.id);
     const runtime: Runtime = {
       sessionId: session.id,
       access: session.access,
@@ -720,12 +734,16 @@ export class ClaudeAdapter implements ProviderAdapter {
       idleTimer: null,
       idleSince: Date.now(),
       planning: Boolean(session.plan),
-      personal: this.personalFor(session.id),
-      tools: "",
+      // 0.6.2 C: the person's own tools for this conversation (personal-tools.ts decides; see `toolPlanFor`).
+      personal: tools.personal,
+      tools: planKey(tools),
+      plan: tools,
     };
-    // 0.6.2 C: the person's own tools for this conversation (personal-tools.ts decides; see `toolPlanFor`).
-    const tools = this.toolPlanFor(session.id);
-    runtime.tools = planKey(tools);
+    // A kept list without connectors starts strict with exactly those servers, from the person's own entries (a 0600
+    // file Claude Code reads with --mcp-config, so no value is on a command line); with a connector, every other name
+    // configured for this folder is denied as well.
+    const kept = claudeStrictKept(tools) ? claudeKeptServers(tools.only ?? [], work.cwd) : {};
+    runtime.keptFile = Object.keys(kept).length ? writeKeptConfig(join(this.mcpConfigDir, `${session.id}-${randomUUID()}.json`), kept) : null;
     runtime.children = new ClaudeChildren(session.nativeSessionId, {
       query: () => this.runtimes.get(session.id) === runtime ? runtime.query : null,
       publish: (tasks, source) => this.sink.nativeTasks?.(session.id, tasks, source),
@@ -835,7 +853,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         // (context card, vault guard) are SDK callbacks, not settings hooks, and keep running.
         // 0.5.7 B2 (fourth look F3): a conversation under a grant, or a request nobody watches, never loads the person's
         // own MCP servers and hooks, whatever the setting says. 0.6.2 C: the servers switched off stay off (deny list).
-        ...claudeToolOptions(tools),
+        ...claudeToolOptions(tools, { keptFile: runtime.keptFile, alsoDeny: tools.only ? claudeLocalNames(work.cwd) : [] }),
         // The context card (pkm.ts) and the agent browser's instructions, after Claude Code's own.
         systemPrompt: { type: "preset", preset: "claude_code", ...(extras?.append || browser || extraTools ? { append: [extras?.append, browser, extraTools].filter(Boolean).join("\n\n") } : {}) },
         // Never an API key or cloud route left in the gateway's environment: the user's login.
@@ -896,6 +914,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         this.sink.upsertItem(sessionId, { ...pending.item, decision: "expired" });
       }
       runtime.children.disconnected();
+      if (runtime.keptFile) rmSync(runtime.keptFile, { force: true });
       if (runtime.turnActive && !this.closing) this.lost(runtime, failure);
     }
   }
@@ -1072,11 +1091,6 @@ export class ClaudeAdapter implements ProviderAdapter {
     return [...this.runtimes.values()].map((runtime) => ({ provider: "claude" as const, sessionIds: [runtime.sessionId], pid: null, marker: runtime.sessionId, idle: this.idle(runtime) }));
   }
 
-  /** Whether this conversation's engine starts with the person's own servers at all (B2: never under a grant). */
-  private personalFor(sessionId: string) {
-    return this.toolPlanFor(sessionId).personal;
-  }
-
   /**
    * 0.6.2 C: what this conversation's engine starts with of the person's own tools — the ONE place Claude decides it
    * (personal-tools.ts `toolPlan`): a local team member under an active grant loads the servers without hooks (0.5.8),
@@ -1116,19 +1130,17 @@ export class ClaudeAdapter implements ProviderAdapter {
   async send(session: Session & { access: AccessMode; plan?: boolean }, work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
     await this.init();
     let current = this.runtimes.get(session.id);
-    // 0.6.2 C: the person's tool choice changed since this process started (a server switched off, hooks): an idle
-    // process is replaced, so the next message runs with the new choice; a busy one keeps its own until it is idle.
-    if (current && !current.turnActive && !current.children.hasActive() && current.personal === this.personalFor(session.id) && current.tools !== planKey(this.toolPlanFor(session.id))) {
-      this.closeRuntime(current);
-      current = undefined;
-    }
+    // A process started with the person's own MCP servers and hooks, now asked under a grant (or unattended): a new
+    // process without them resumes the same session (B2, fourth look F3). The same for any plan that loads less (0.6.2
+    // security review L6: a server or hooks switched off, a local team member's hooks), background tasks or not; a busy
+    // process refuses the request. A plan that only adds replaces an idle process without background tasks.
+    const plan = this.toolPlanFor(session.id);
+    const replan = current !== undefined && current.tools !== planKey(plan);
+    const urgent = current !== undefined && (current.personal !== plan.personal || (replan && narrows(current.plan, plan)));
+    if (current && urgent && current.turnActive) throw new Error("팀 권한이나 연결 설정이 바뀌었습니다. 진행 중인 차례가 끝나면 새 설정으로 이어 갑니다.");
     // The browser was switched since this process started. Its instructions are part of the system
     // prompt, so a new process resumes the same session with the new ones.
-    // A process started with the person's own MCP servers and hooks, now asked under a grant (or unattended): a new
-    // process without them resumes the same session (B2, fourth look F3). Only then — nothing else changes for 0.5.6.
-    const personalNow = current?.personal !== this.personalFor(session.id);
-    if (current && personalNow && current.turnActive) throw new Error("팀 권한이 바뀌었습니다. 진행 중인 차례가 끝나면 새 권한으로 이어 갑니다.");
-    if (current && !current.turnActive && (personalNow || (!current.children.hasActive() &&  current.browser !== (this.browser?.instructions(session) ?? null)))) {
+    if (current && !current.turnActive && (urgent || (!current.children.hasActive() && (replan || current.browser !== (this.browser?.instructions(session) ?? null))))) {
       this.closeRuntime(current);
       current = undefined;
     }
