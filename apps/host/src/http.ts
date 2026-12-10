@@ -844,6 +844,10 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         if (body.engine !== "gemini" && body.engine !== "codex") throw new HttpError(400, "invalid_engine", "Gemini나 Codex를 골라 주세요.");
         return sendJson(res, 200, await manager.images.pickEngine(decodeURIComponent(parts[1]), body.engine));
       }
+      // (0.6.3 G4) A layer exported from Flow, brought onto a drawn picture's card (raw bytes; the file name in the query).
+      if (parts[0] === "images" && parts[1] && parts[2] === "layers" && method === "POST" && parts.length === 3) {
+        return sendJson(res, 200, manager.images.importLayer(decodeURIComponent(parts[1]), url.searchParams.get("name") ?? "layer", await readBody(req, 60_000_000)));
+      }
       if (path === "/api/draw-engine" && method === "GET") return sendJson(res, 200, await manager.drawEngineView());
       if (path === "/api/draw-engine" && method === "PUT") {
         const body = await readJson(req);

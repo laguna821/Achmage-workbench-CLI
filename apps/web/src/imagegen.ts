@@ -20,6 +20,18 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const drawImage = (sessionId: string, request: DrawRequest) => call<DrawResult>("POST", `/api/sessions/${sessionId}/images`, request);
 export const imageInfo = (imageId: string) => call<ImageInfo>("GET", `/api/images/${encodeURIComponent(imageId)}`);
 export const stopSession = (sessionId: string) => call("POST", `/api/sessions/${sessionId}/interrupt`);
+/** (0.6.3 G4) One layer file exported from Flow, onto a drawn picture's card. */
+export async function importLayer(imageId: string, file: File): Promise<ImageInfo> {
+  const response = await fetch(`/api/images/${encodeURIComponent(imageId)}/layers?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${designToken()}`, "content-type": "application/octet-stream" },
+    body: file,
+  });
+  const json = (await response.json().catch(() => ({}))) as ImageInfo & { message?: string };
+  if (!response.ok) throw new Error(json.message ?? response.statusText);
+  return json;
+}
+
 /** (0.6.3 G3) The engine picked on a card that asked. */
 export const pickDrawEngine = (imageId: string, engine: DrawEngine) => call<ImageInfo>("POST", `/api/images/${encodeURIComponent(imageId)}/engine`, { engine });
 

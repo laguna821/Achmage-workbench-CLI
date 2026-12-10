@@ -518,3 +518,35 @@ describe("the engine that draws (0.6.3 G3)", () => {
     await expect(manager.images.draw(chat.id, { requestId: "r1", brief: "고양이", via: null })).rejects.toThrow(/그림을 그릴 수 있는 엔진이 없습니다/);
   });
 });
+
+describe("layers from Flow (0.6.3 G4)", () => {
+  it("layers go into images/<stem>-layers/ and onto the card", () => {
+    const { manager, work, cwd } = setup();
+    const session = manager.createSession(work.id, { provider: "codex" });
+    manager.sink.image?.(session.id, { id: "ig_1", status: "completed", result: png(10, 10).toString("base64"), savedPath: null, revisedPrompt: "Poster", failure: null });
+    const card = images(manager, session.id)[0]!.image;
+    const stem = card.relPath!.split(/[\\/]/).pop()!.replace(/\.png$/, "");
+    manager.images.importLayer(card.id, "background.png", png(10, 10));
+    manager.images.importLayer(card.id, "background.png", png(11, 11));
+    const svg = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>');
+    const after = manager.images.importLayer(card.id, "../../text layer.svg", svg);
+    expect(after.layers?.map((layer) => [layer.name, layer.kind])).toEqual([["background.png", "raster"], ["background-2.png", "raster"], ["text-layer.svg", "svg"]]);
+    expect(readdirSync(join(cwd, "images", `${stem}-layers`)).sort()).toEqual(["background-2.png", "background.png", "text-layer.svg"]);
+    expect(after.layers![1]).toMatchObject({ width: 11, height: 11, relPath: join("images", `${stem}-layers`, "background-2.png") });
+    expect(images(manager, session.id)[0]!.image.layers).toHaveLength(3);
+    // Not a picture: refused; nothing written.
+    expect(() => manager.images.importLayer(card.id, "notes.txt", Buffer.from("hello"))).toThrow(/그림 파일/);
+    expect(readdirSync(join(cwd, "images", `${stem}-layers`))).toHaveLength(3);
+  });
+
+  it("takes layers only for a drawn picture, and at most forty", () => {
+    const { manager, work } = setup();
+    const session = manager.createSession(work.id, { provider: "codex" });
+    manager.sink.image?.(session.id, { id: "ig_2", status: "failed", result: null, savedPath: null, revisedPrompt: null, failure: null });
+    expect(() => manager.images.importLayer(images(manager, session.id)[0]!.image.id, "a.png", png(2, 2))).toThrow(/다 그린 그림/);
+    manager.sink.image?.(session.id, { id: "ig_3", status: "completed", result: png(3, 3).toString("base64"), savedPath: null, revisedPrompt: "x", failure: null });
+    const id = images(manager, session.id)[1]!.image.id;
+    for (let index = 0; index < 40; index += 1) manager.images.importLayer(id, `l${index}.png`, png(2, 2));
+    expect(() => manager.images.importLayer(id, "one-more.png", png(2, 2))).toThrow(/40장/);
+  });
+});

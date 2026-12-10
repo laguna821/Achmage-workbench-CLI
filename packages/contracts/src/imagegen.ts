@@ -193,7 +193,19 @@ export type ImageInfo = {
    * now (`detail` says why) and the person may draw this one with the other.
    */
   pick?: { why: "ask" | "unavailable"; engines: DrawEngine[]; wanted?: DrawEngine; detail?: string | null };
+  /** (0.6.3 G4) Layers the person brought back from Flow (Image Extract), kept in `images/<picture>-layers/`. */
+  layers?: ImageLayer[];
 };
+
+/** (0.6.3 G4) One layer file: a raster picture shown on the card, or an SVG listed by name (never shown inline). */
+export type ImageLayer = { path: string; relPath: string; name: string; kind: "raster" | "svg"; width: number | null; height: number | null };
+
+/** (0.6.3 G4) Flow, Google's own web tool where the person splits a picture into layers (no API: the person works it). */
+export const FLOW_URL = "https://labs.google/fx/tools/flow";
+export const FLOW_LAYER_NOTES = [
+  "Flow의 Image Extract는 유료 요금제에서 하루 한도 안에서 씁니다(Pro 30회, Ultra 120회).",
+  "한국에서는 Ultra 20x가 아니면 보이는 워터마크가 붙습니다.",
+] as const;
 
 /** (0.6.3) One further picture of a bundle card, saved in the work folder like the card's own. */
 export type ImageMore = { path: string; relPath: string; width: number | null; height: number | null; bytes: number };

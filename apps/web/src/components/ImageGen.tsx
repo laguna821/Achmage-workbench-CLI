@@ -2,9 +2,9 @@ import { withParticle } from "@workbench/contracts";
 import { useCallback, useEffect, useState, type ImgHTMLAttributes } from "react";
 import { Lightbox } from "./Attachments.tsx";
 import type { Components } from "react-markdown";
-import { ASPECT_LABEL, DRAW_ENGINE_LABEL, IMAGE_ASPECTS, PROVIDER_LABEL, dirOf, markdownImageLink, relativePath, resolveDrawEngine, resolvePath, type DrawEngine, type DrawEngineView, type ImageInfo, type ImageItem, type ImageMore, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
+import { ASPECT_LABEL, DRAW_ENGINE_LABEL, FLOW_LAYER_NOTES, FLOW_URL, IMAGE_ASPECTS, PROVIDER_LABEL, dirOf, markdownImageLink, relativePath, resolveDrawEngine, resolvePath, type DrawEngine, type DrawEngineView, type ImageInfo, type ImageItem, type ImageMore, type ImageTemplates, type Provider, type Session, type Work } from "@workbench/contracts";
 import { newRequestId, statusText } from "../format.ts";
-import { copyText, currentDoc, drawImage, pickDrawEngine, putInDoc, refreshDrawEngines, saveTemplates, stopSession, useDocVersion, useDrawEngines, usePicture, useTemplates, type DrawChoice } from "../imagegen.ts";
+import { copyText, currentDoc, drawImage, importLayer, pickDrawEngine, putInDoc, refreshDrawEngines, saveTemplates, stopSession, useDocVersion, useDrawEngines, usePicture, useTemplates, type DrawChoice } from "../imagegen.ts";
 import type { State } from "../state.ts";
 import { useDocs } from "./DocCards.tsx";
 import { EngineMark } from "./EngineMark.tsx";
@@ -360,6 +360,7 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
         <div className="image-card-error" role="alert">{info.error ?? "그리지 못했습니다."}</div>
       )}
       {info.status === "done" && info.more?.length ? <MorePictures info={info} /> : null}
+      {info.status === "done" && info.layers?.length ? <Layers info={info} /> : null}
       <figcaption className="image-card-brief" title={info.revisedPrompt ? `그린 프롬프트: ${info.revisedPrompt}` : info.prompt}>
         {info.brief}
       </figcaption>
@@ -401,6 +402,26 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
             >
               현재 문서에 넣기
             </button>
+            {/* (0.6.3 G4) Layers are made in Flow by the person (no API); the files come back here. */}
+            {actions.openWeb ? (
+              <button type="button" className="button small" title="Flow를 앱 안 웹 탭으로 엽니다. 레이어 나누기(Image Extract)는 Flow에서 직접 합니다." onClick={() => actions.openWeb!(FLOW_URL, info.workId)}>
+                Flow에서 열기
+              </button>
+            ) : null}
+            <label className="button small image-card-layers-pick" title="Flow에서 내려받은 레이어 PNG 묶음이나 SVG를 골라 이 그림 옆 폴더로 가져옵니다">
+              레이어 가져오기…
+              <input type="file" multiple accept=".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml" hidden onChange={(event) => {
+                const files = [...(event.target.files ?? [])];
+                event.target.value = "";
+                void (async () => {
+                  let added = 0;
+                  for (const file of files) {
+                    try { await importLayer(info.id, file); added += 1; } catch (error) { say(`${file.name}: ${error instanceof Error ? error.message : String(error)}`); return; }
+                  }
+                  if (added) say(`레이어 ${added}장을 가져왔습니다.`);
+                })();
+              }} />
+            </label>
           </>
         ) : null}
         {info.status === "drawing" && drawer && !waiting && !pick ? (
@@ -417,6 +438,20 @@ export function ImageCard({ item, viewer }: { item: ImageItem; viewer: string })
       </div>
       {viewing && picture.url ? <Lightbox pictures={[{ kind: "file", id: info.id, name: (info.relPath ?? info.path ?? firstLine(info.brief)).split(/[\\/]/).pop() || "그림", url: picture.url, path: info.path ?? null, ...(info.width ? { detail: `${info.width}×${info.height}` } : {}) }]} index={0} onSelect={() => undefined} onClose={() => setViewing(false)} /> : null}
     </figure>
+  );
+}
+
+/** (0.6.3 G4) Layers brought back from Flow, side by side: raster ones as pictures, SVG ones by name (never shown inline). */
+function Layers({ info }: { info: ImageInfo }) {
+  return (
+    <div className="image-card-layers">
+      <div className="image-card-more" role="list" aria-label={`레이어 ${info.layers!.length}장`}>
+        {info.layers!.map((layer) => layer.kind === "raster"
+          ? <MorePicture key={layer.path} info={info} more={{ path: layer.path, relPath: layer.relPath, width: layer.width, height: layer.height, bytes: 0 }} />
+          : <div key={layer.path} role="listitem" className="image-card-more-item image-card-svg" title={layer.relPath}><span>SVG</span><span>{layer.name}</span></div>)}
+      </div>
+      {FLOW_LAYER_NOTES.map((line) => <p key={line} className="image-card-note-line">{line}</p>)}
+    </div>
   );
 }
 

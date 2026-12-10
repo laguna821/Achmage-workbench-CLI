@@ -1475,6 +1475,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         return true;
       } } : {}),
       renameDocument: (artifactId) => setRenamingDoc(stateRef.current.artifacts[artifactId] ?? null),
+      ...(sharedBrowser.available ? { openWeb: (url: string, workId?: string) => { void openBrowserRef.current(layoutRef.current.focus, { url, ...(workId ? { workId } : {}) }); } } : {}),
       resendHandoff: async (handoff) => {
         if (!api) return;
         try {

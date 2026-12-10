@@ -354,6 +354,27 @@
   object-fit: cover;
 }
 
+/* 0.6.3 G4: layers from Flow, and the two lines about Flow. */
+.image-card-svg {
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  aspect-ratio: 1 / 1;
+  border: 1px dashed var(--line, #d0d5dd);
+  border-radius: 6px;
+  font-size: 11px;
+  word-break: break-all;
+  padding: 4px;
+}
+.image-card-note-line {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted, #667085);
+}
+.image-card-layers-pick input[hidden] {
+  display: none;
+}
+
 .image-card-brief {
   display: -webkit-box;
   overflow: hidden;

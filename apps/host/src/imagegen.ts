@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   BUILT_IN_IMAGE_TEMPLATES,
   DRAW_ENGINE_LABEL,
@@ -15,6 +15,7 @@ import {
   type DrawRequest,
   type DrawResult,
   type ImageInfo,
+  type ImageLayer,
   type ImageMore,
   type ImageTemplate,
   type ImageTemplates,
@@ -220,6 +221,16 @@ function failureText(failure: EngineImage["failure"], label = "Codex") {
     return `이미지 생성 한도를 다 써서 그리지 못했습니다.${when}`;
   }
   return `${label}가 그림을 그리지 못했습니다.`;
+}
+
+/** (0.6.3 G4) Layers one card may hold. */
+const MAX_LAYERS = 40;
+
+/** (0.6.3 G4) The picture's folder relative to the work folder ("images" for every picture Workbench saved). */
+function dirnameOf(path: string, cwd: string) {
+  const way = relative(cwd, path);
+  const parts = way.split(/[\\/]/);
+  return parts.length > 1 && !way.startsWith("..") ? parts.slice(0, -1).join(sep) : "images";
 }
 
 /** (0.6.3) A turn shows its pictures as cards up to this many; the rest go into one bundle card. */
@@ -787,6 +798,39 @@ export class ImageGen {
             ? "응답이 끝나지 못해 그림을 받지 못했습니다."
             : `${label}가 그림 없이 답을 마쳤습니다. ${label}의 답을 확인해 주세요.`,
     });
+  }
+
+  /**
+   * (0.6.3 G4) A layer the person exported from Flow, brought onto a drawn picture's card: kept beside the picture in
+   * `images/<picture>-layers/` (never overwriting), a raster picture or an SVG (listed by name: SVG is never served).
+   */
+  importLayer(imageId: string, rawName: string, data: Buffer): ImageInfo {
+    const job = this.get(imageId);
+    if (job.status !== "done" || !job.path) throw new HttpError(409, "not_drawn", "다 그린 그림에만 레이어를 가져올 수 있습니다.");
+    const work = this.host.work(job.workId, job.workspaceId);
+    if (!work) throw new HttpError(404, "work_not_found", "작업을 찾지 못했습니다.");
+    if ((job.layers?.length ?? 0) >= MAX_LAYERS) throw new HttpError(409, "too_many_layers", `한 그림에는 레이어를 ${MAX_LAYERS}장까지 가져올 수 있습니다.`);
+    if (!data.length || data.length > MAX_IMAGE_BYTES) throw new HttpError(413, "layer_too_large", "레이어 파일이 비었거나 너무 큽니다(60MB까지).");
+    const raster = sniffImage(data);
+    const head = raster ? "" : data.subarray(0, 4096).toString("utf8");
+    const svg = !raster && /^\uFEFF?\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head);
+    if (!raster && !svg) throw new HttpError(415, "not_image", "그림 파일(png·jpg·webp·gif)이나 SVG만 레이어로 가져올 수 있습니다.");
+    const extension = raster ?? "svg";
+    const stem = (basename(rawName).replace(/\.[^.]*$/, "").normalize("NFC").replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "layer").slice(0, 60);
+    const folder = join(work.cwd, dirnameOf(job.path, work.cwd), `${basename(job.path).replace(/\.[^.]*$/, "")}-layers`);
+    mkdirSync(folder, { recursive: true });
+    let path = join(folder, `${stem}.${extension}`);
+    for (let index = 2; existsSync(path); index += 1) {
+      if (index > 999) throw new HttpError(409, "name_taken", "같은 이름의 레이어가 너무 많습니다.");
+      path = join(folder, `${stem}-${index}.${extension}`);
+    }
+    writeFileSync(path, data, { flag: "wx" });
+    const size = raster ? imageSize(data, raster) : null;
+    const layer: ImageLayer = { path, relPath: relative(work.cwd, path), name: basename(path), kind: raster ? "raster" : "svg", width: size?.width ?? null, height: size?.height ?? null };
+    const next: ImageInfo = { ...job, layers: [...(job.layers ?? []), layer] };
+    this.save(next);
+    this.publish(next);
+    return next;
   }
 
   /** A picture file inside a work folder (only raster images, never outside the folder). */

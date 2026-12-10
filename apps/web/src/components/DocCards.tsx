@@ -30,6 +30,8 @@ export type DocActions = {
   renameDocument?: (artifactId: string) => void;
   /** A file link in an answer, on a phone joined to the PC (remote-links.ts): true when it was handled here. */
   openLink?: (href: string) => boolean;
+  /** (0.6.3 G4) A web page in an app web tab (Flow from a picture card); absent where web tabs cannot open. */
+  openWeb?: (url: string, workId?: string) => void;
 };
 
 export const DocContext = createContext<{ state: State; actions: DocActions } | null>(null);

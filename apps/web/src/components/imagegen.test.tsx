@@ -110,6 +110,15 @@ describe("picture cards", () => {
     expect(screen.getByRole("button", { name: "Codex(GPT Image)로 그리기" })).toBeTruthy();
   });
 
+  it("layers from Flow show side by side, with the two lines about Flow (0.6.3 G4)", async () => {
+    renderCard(item({ layers: [{ path: "/w/images/p-layers/bg.png", relPath: "images/p-layers/bg.png", name: "bg.png", kind: "raster", width: 10, height: 10 }, { path: "/w/images/p-layers/text.svg", relPath: "images/p-layers/text.svg", name: "text.svg", kind: "svg", width: null, height: null }] }));
+    expect(screen.getByRole("list", { name: "레이어 2장" }).querySelectorAll("[role=listitem]")).toHaveLength(2);
+    expect(screen.getByText("text.svg")).toBeTruthy();
+    expect(screen.getByText(/Image Extract는 유료 요금제에서/)).toBeTruthy();
+    expect(screen.getByText(/Ultra 20x가 아니면 보이는 워터마크/)).toBeTruthy();
+    expect(screen.getByText("레이어 가져오기…")).toBeTruthy();
+  });
+
   it("a failure says why and offers to draw again", () => {
     renderCard(item({ status: "failed", path: null, error: "이미지 생성 한도를 다 써서 그리지 못했습니다." }), "codex-1");
     expect(screen.getByText("그리지 못했습니다")).toBeTruthy();
