@@ -175,6 +175,8 @@ export type HttpOptions = {
   enginePrefs?: import("./engine-prefs.ts").EnginePrefs;
   /** `/api/bookmarks…` (bookmarks.ts): the app's own web bookmarks and bringing a browser's in; local only. */
   bookmarks?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
+  /** 0.6.2 D·F: 설정 › 연결, the key button and the first-run question (connections-http.ts). */
+  connections?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<boolean>;
 };
 
 function sameToken(given: string | null, expected: string) {
@@ -596,6 +598,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
       if ((path === "/api/bots" || path.startsWith("/api/bots/")) && options.bots && (await options.bots(req, res, url))) return;
       if ((path === "/api/grants" || path.startsWith("/api/grants/") || path === "/api/policy/audit") && options.grants && (await options.grants(req, res, url))) return;
       if ((path === "/api/bookmarks" || path.startsWith("/api/bookmarks/")) && options.bookmarks && (await options.bookmarks(req, res, url))) return;
+      if ((path === "/api/connections" || path.startsWith("/api/connections/")) && options.connections && (await options.connections(req, res, url))) return;
       if (method === "GET" && path === "/api/events") {
         return streamEvents(req, res, bus, Number(url.searchParams.get("since") ?? bus.currentSeq), url.searchParams.get("epoch") ?? undefined);
       }
@@ -1492,6 +1495,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
         if (body.provider !== "claude" && body.provider !== "codex") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
         if (!options.enginePrefs) throw new HttpError(404, "not_found", "이 게이트웨이에서는 바꿀 수 없습니다.");
         options.enginePrefs.setPersonalTools(body.provider, body.on === true);
+        bus.publish({ type: "connections.changed" });
         return sendJson(res, 200, manager.personalToolsChanged(body.provider));
       }
       if (method === "POST" && path === "/api/providers/model-default") {

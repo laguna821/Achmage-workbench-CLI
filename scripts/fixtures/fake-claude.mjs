@@ -147,6 +147,37 @@ const option = (name) => {
   return undefined;
 };
 
+// 0.6.2 D: the person's MCP servers as Claude Code would report them (`mcp_status`, the init frame). FAKE_CLAUDE_MCP_FILE
+// holds a JSON list [{ name, status, source?, error?, transport? }] (transport "connector" = a claude.ai connector); read
+// at every request, so a check can change a state between two reads. `--strict-mcp-config` hides them all, and the
+// flag settings' `deniedMcpServers` hide those names — as Claude Code does. `claude mcp login <name>` marks it connected.
+const flagSettings = (() => {
+  const raw = option("--settings");
+  if (!raw) return {};
+  try { return JSON.parse(raw.trim().startsWith("{") ? raw : readFileSync(raw, "utf8")); } catch { return {}; }
+})();
+function personalServers() {
+  if (args.includes("--strict-mcp-config") || !process.env.FAKE_CLAUDE_MCP_FILE) return [];
+  let list = [];
+  try { list = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_MCP_FILE, "utf8")); } catch { return []; }
+  const denied = new Set((flagSettings.deniedMcpServers ?? []).map((entry) => entry.serverName));
+  return list.filter((server) => !denied.has(server.name));
+}
+const statusOf = (server) => ({
+  name: server.name, status: server.status, ...(server.source ? { source: server.source, scope: server.source } : {}), ...(server.error ? { error: server.error } : {}),
+  ...(server.transport ? { config: server.transport === "connector" ? { type: "claudeai-proxy", url: "https://claude.ai/mcp/fake", id: server.name } : { type: server.transport } } : {}),
+});
+if (args[0] === "mcp" && args[1] === "login") {
+  const file = process.env.FAKE_CLAUDE_MCP_FILE;
+  if (file && existsSync(file)) {
+    const list = JSON.parse(readFileSync(file, "utf8"));
+    for (const server of list) if (server.name === args[2]) { server.status = "connected"; delete server.error; }
+    writeFileSync(file, JSON.stringify(list));
+  }
+  console.log(`Authentication successful for ${args[2]} (stand-in).`);
+  process.exit(0);
+}
+
 // FAKE_ENGINE_ARGS_LOG: one JSON line per conversation process started (its id, its arguments, the
 // session variable Workbench gave it) — the checks of what an engine is started with.
 if (process.env.FAKE_ENGINE_ARGS_LOG && !args.includes("--version") && args[0] !== "auth") {
@@ -219,7 +250,7 @@ function systemInit() {
   if (initialized) return;
   initialized = true;
   send({
-    type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash", "Read", "Edit", "Write"], mcp_servers: [], model: MODEL,
+    type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash", "Read", "Edit", "Write"], mcp_servers: personalServers().map(({ name, status }) => ({ name, status })), model: MODEL,
     permissionMode, slash_commands: ["compact"], apiKeySource: "none", claude_code_version: "2.1.999", output_style: "default",
     agents: [], skills: [], plugins: [], ...base(),
   });
@@ -857,6 +888,10 @@ if (!loginMode) createInterface({ input: process.stdin }).on("line", (line) => {
           rate_limits: { five_hour: { utilization: Math.round(rateUsed * 100), resets_at: iso(3) }, seven_day: { utilization: 12, resets_at: iso(90) } },
         });
       }
+      case "mcp_status":
+        return reply({ mcpServers: personalServers().map(statusOf) });
+      case "mcp_reconnect":
+        return reply({});
       case "get_context_usage":
         return reply({ categories: [{ name: "Messages", tokens: used, color: "blue", kind: "used" }], totalTokens: used, maxTokens: CONTEXT_WINDOW, rawMaxTokens: CONTEXT_WINDOW, percentage: Math.round((used / CONTEXT_WINDOW) * 1000) / 10, gridRows: [], model: MODEL, memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: true, autoCompactThreshold: Math.round(CONTEXT_WINDOW * 0.92) });
       default:

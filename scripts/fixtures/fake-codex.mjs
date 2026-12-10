@@ -794,12 +794,46 @@ async function handle(message) {
       return reply({ data: [{ id: "fake-model", model: "fake-model", displayName: "Fake", description: "가짜 모델", hidden: false, supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }], defaultReasoningEffort: "medium", isDefault: true }], nextCursor: null });
     case "modelProvider/capabilities/read":
       return reply({ namespaceTools: true, imageGeneration: true, webSearch: true });
-    case "mcpServerStatus/list":
-      return reply({ data: [], nextCursor: null });
+    case "mcpServerStatus/list": {
+      // 0.6.2 D: FAKE_CODEX_MCP_STATUS_FILE holds [{ name, runtimeStatus?, authStatus?, tools?, toolsError?, remote? }], read
+      // at every request (a check may change it); `serverName` asks for one server only, as Codex does.
+      let list = [];
+      try { list = JSON.parse(readFileSync(process.env.FAKE_CODEX_MCP_STATUS_FILE ?? "", "utf8")); } catch { list = []; }
+      if (params?.serverName) list = list.filter((entry) => entry.name === params.serverName);
+      if (process.env.FAKE_ENGINE_ARGS_LOG) appendFileSync(process.env.FAKE_ENGINE_ARGS_LOG, `${JSON.stringify({ engine: "codex", pid: process.pid, status: params?.serverName ?? "*", threadId: params?.threadId ?? null })}\n`);
+      return reply({ data: list.map((entry) => ({
+        name: entry.name, runtimeStatus: entry.runtimeStatus ?? null, pluginId: null, httpOrigin: entry.remote ? "https://mcp.example.test" : null, serverInfo: null, serverCapabilities: null,
+        tools: Object.fromEntries(Array.from({ length: entry.tools ?? 0 }, (_, index) => [`tool${index}`, { name: `tool${index}`, inputSchema: { type: "object" } }])),
+        toolsError: entry.toolsError ?? null, resources: [], resourceTemplates: [], authStatus: entry.authStatus ?? "unsupported",
+      })), nextCursor: null });
+    }
+    case "mcpServer/oauth/login": {
+      // A callback on this computer, as Codex serves one: opening the address signs the server in and says so.
+      const name = String(params?.name ?? "");
+      const server = createServer((request, response) => {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        response.end("<p>MCP 서버에 로그인했습니다(대역).</p>");
+        server.close();
+        try {
+          const file = process.env.FAKE_CODEX_MCP_STATUS_FILE;
+          const list = JSON.parse(readFileSync(file ?? "", "utf8"));
+          for (const entry of list) if (entry.name === name) { entry.authStatus = "oAuth"; entry.runtimeStatus = null; entry.tools = entry.tools || 2; delete entry.toolsError; }
+          writeFileSync(file, JSON.stringify(list));
+        } catch { /* nothing to mark */ }
+        notify("mcpServer/oauthLogin/completed", { name, threadId: null, success: true });
+      });
+      server.listen(0, "127.0.0.1", () => reply({ authorizationUrl: `http://127.0.0.1:${server.address().port}/mcp-auth?server=${encodeURIComponent(name)}` }));
+      return;
+    }
+    case "app/list": {
+      // FAKE_CODEX_APPS: Codex's account connectors as JSON [{ id, name, installUrl, isEnabled, isAccessible }] (features.apps on).
+      if (!process.env.FAKE_CODEX_APPS) return fail("app/list requires the apps feature");
+      return reply({ data: JSON.parse(process.env.FAKE_CODEX_APPS).map((app) => ({ description: null, logoUrl: null, logoUrlDark: null, iconAssets: null, iconDarkAssets: null, distributionChannel: null, branding: null, appMetadata: null, labels: null, pluginDisplayNames: [], ...app })), nextCursor: null });
+    }
     case "config/read": {
       // FAKE_CODEX_MCP_SERVERS: names of MCP servers its config.toml would carry (the default-off checks).
-      const servers = Object.fromEntries((process.env.FAKE_CODEX_MCP_SERVERS ?? "").split(",").filter(Boolean).map((name) => [name, { command: "fake-mcp" }]));
-      return reply({ config: { model: null, model_reasoning_effort: null, approval_policy: "on-request", sandbox_mode: "workspace-write", model_auto_compact_token_limit: 232_000, ...(Object.keys(servers).length ? { mcp_servers: servers } : {}) }, origins: {} });
+      const servers = Object.fromEntries((process.env.FAKE_CODEX_MCP_SERVERS ?? "").split(",").filter(Boolean).map((name) => [name, (process.env.FAKE_CODEX_MCP_HTTP ?? "").split(",").includes(name) ? { url: `https://mcp.example.test/${name}` } : { command: "fake-mcp" }]));
+      return reply({ config: { model: null, model_reasoning_effort: null, approval_policy: "on-request", sandbox_mode: "workspace-write", model_auto_compact_token_limit: 232_000, ...(Object.keys(servers).length ? { mcp_servers: servers } : {}), ...(process.env.FAKE_CODEX_APPS ? { features: { apps: true } } : {}) }, origins: {} });
     }
     case "thread/start": {
       if (process.env.FAKE_ENGINE_ARGS_LOG) appendFileSync(process.env.FAKE_ENGINE_ARGS_LOG, `${JSON.stringify({ engine: "codex", pid: process.pid, method, config: params.config ?? null })}\n`);

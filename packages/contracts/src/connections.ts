@@ -96,3 +96,36 @@ export type ConnectStart =
 
 /** E1: the card a notice carries when a tool call failed because its server needs a sign-in. */
 export type SignInNeed = { provider: Provider; server: string; connector: boolean };
+
+// ── F: 새로 연결 — common services through each engine's official route, and a remote MCP server by its address ──
+
+/** One engine's way to a service: what its one key does, or why there is none (said plainly, never hidden). */
+export type CatalogRoute = {
+  provider: Provider;
+  /** claude.ai's connector page · an agy plugin in a terminal tab · a Codex account connector's page; null: no way here. */
+  action: "claudePage" | "geminiPlugin" | "codexApp" | null;
+  /** The key's words (null when there is no key). */
+  label: string | null;
+  /** The command a terminal tab runs (agy), shown before it runs. */
+  command: string | null;
+  /** One line under the key, or the reason there is no key. */
+  note: string | null;
+  /** Already connected for this engine (a `claude.ai <Name>` connector, a Codex app that is on). */
+  connected: boolean;
+};
+
+export type CatalogService = { id: "gmail" | "gcalendar" | "gdrive" | "dropbox" | "notion" | "slack" | "github"; name: string; routes: CatalogRoute[] };
+
+/** 「MCP 주소로 추가」: the commands each chosen engine's own CLI runs, shown before anything runs. */
+export type AddCommand = { provider: Provider; command: string; /** Runs in a terminal tab the person sees (Codex signs in right there). */ visible: boolean };
+
+export type AddResult = {
+  provider: Provider;
+  ok: boolean;
+  /** One line: what happened, or the engine's own reason (clipped, secrets blanked). */
+  message: string;
+  /** Codex's add runs in a terminal tab (it may sign in at once). */
+  terminal: { terminalId: string; label: string } | null;
+  /** A sign-in can be started from here when the server asks for one (the row's 로그인 key). */
+  canSignIn: boolean;
+};

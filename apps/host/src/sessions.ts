@@ -3635,6 +3635,19 @@ export class SessionManager {
     return entry;
   }
 
+  /**
+   * 0.6.2 D·F: an engine's own command in a terminal tab the person sees (an MCP sign-in, `agy` for its `/mcp`, a
+   * plugin install, an add that may sign in): the connections service names the command; `exited` settles when it ends.
+   */
+  setupTerminal(launch: { shell: string; args: string[]; environment: Record<string, string>; label: string }) {
+    const cwd = join(this.options.dataDir ?? dirname(this.options.managedWorksDir), "engine-setup");
+    mkdirSync(cwd, { recursive: true });
+    const entry = this.terminals.create(SETUP_WORKSPACE, { requestId: randomUUID(), label: launch.label, shell: launch.shell, args: launch.args },
+      { cwd, setupHost: this.options.hostId, environment: launch.environment });
+    const exited = this.terminals.waitForExit(entry.id).then((done) => done.exitCode, () => null);
+    return { terminalId: entry.id, label: entry.label, exited };
+  }
+
   /** 설정 › AI 엔진 › Gemini changed: the adapter applies it (idle engines close) and reports the new status. */
   async geminiSettingsChanged() {
     const adapter = this.adapters.get("gemini") as (ProviderAdapter & { settingsChanged?: () => Promise<ProviderStatus> }) | undefined;

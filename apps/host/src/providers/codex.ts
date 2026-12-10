@@ -271,7 +271,7 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private engineIdle() {
-    return this.activeTurns.size === 0 && !this.children.hasActive() && this.approvals.size === 0 && !this.pendingLogin;
+    return this.activeTurns.size === 0 && !this.children.hasActive() && this.approvals.size === 0 && !this.pendingLogin && this.mcpLogins.size === 0;
   }
 
   /** The choice changed: the status says so; an idle app-server stops so threads are resumed with it. */
@@ -335,8 +335,8 @@ export class CodexAdapter implements ProviderAdapter {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      // The login's callback server lives in the app-server: keep it while a login waits.
-      if (this.activeTurns.size === 0 && !this.children.hasActive() && this.approvals.size === 0 && !this.pendingLogin) {
+      // The login's callback server lives in the app-server: keep it while a login (also an MCP server's) waits.
+      if (this.activeTurns.size === 0 && !this.children.hasActive() && this.approvals.size === 0 && !this.pendingLogin && this.mcpLogins.size === 0) {
         this.rpc?.stop();
       }
     }, ms);
@@ -366,6 +366,92 @@ export class CodexAdapter implements ProviderAdapter {
       if (cursor) seen.add(cursor);
     } while (cursor && seen.size < 10);
     return cursor ? null : rows;
+  }
+
+  // ── 0.6.2 D: the person's MCP servers as Codex sees them (설정 › 연결, the key button) ──────────────────────────
+
+  /** MCP sign-ins waiting for the browser (server name → its time limit): the app-server holds their callback. */
+  private readonly mcpLogins = new Map<string, NodeJS.Timeout>();
+  /** Told when an MCP sign-in ends (connections.ts reads the server's state again). */
+  mcpLoginDone: ((name: string, success: boolean, error: string | null) => void) | null = null;
+
+  /**
+   * One request to the app-server outside a conversation: started if needed, and given back its idle stop after
+   * (the after-use one when it had it, else the short one of a status read) unless something now keeps it.
+   */
+  private async outsideTurn<T>(work: (rpc: CodexRpc) => Promise<T>): Promise<T> {
+    const since = this.idleTimer ? this.idleSince : null;
+    await this.ensureRunning();
+    try {
+      return await work(this.rpc!);
+    } finally {
+      if (this.rpc?.running && this.engineIdle()) {
+        if (since !== null) this.scheduleIdle(since);
+        else this.scheduleIdleStop(60_000);
+      }
+    }
+  }
+
+  /** Codex's effective user config: its MCP servers (as config.toml has them) and whether its account connectors (`features.apps`) are on. */
+  async mcpConfig(): Promise<{ servers: Record<string, unknown>; apps: boolean }> {
+    return this.outsideTurn(async (rpc) => {
+      const read = await rpc.request<ConfigReadResponse>("config/read", {});
+      const config = read.config as { mcp_servers?: unknown; features?: { apps?: unknown } };
+      return { servers: config.mcp_servers && typeof config.mcp_servers === "object" ? config.mcp_servers as Record<string, unknown> : {}, apps: config.features?.apps === true };
+    });
+  }
+
+  /**
+   * Each server's state without a thread (`mcpServerStatus/list`): connection, sign-in and tool discovery. `names`: only
+   * these servers (the ones the person has on) — the others are not contacted.
+   */
+  async mcpStatus(names?: string[]): Promise<CodexMcpRow[]> {
+    return this.outsideTurn(async (rpc) => {
+      const rows: CodexMcpRow[] = [];
+      for (const serverName of names ?? [null]) {
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        do {
+          const page: import("@workbench/provider-codex/src/generated/v2/ListMcpServerStatusResponse.ts").ListMcpServerStatusResponse =
+            await rpc.request("mcpServerStatus/list", { detail: "toolsAndAuthOnly", limit: 100, cursor, ...(serverName ? { serverName } : {}) }, 45_000);
+          rows.push(...page.data.map(codexMcpRow));
+          cursor = page.nextCursor;
+          if (cursor && seen.has(cursor)) break;
+          if (cursor) seen.add(cursor);
+        } while (cursor && seen.size < 10);
+      }
+      return rows;
+    });
+  }
+
+  /**
+   * An MCP server's own OAuth sign-in (`mcpServer/oauth/login`): the address for the person's browser — opened by the
+   * screen on their click, never here. The app-server is kept for ten minutes while it waits for the browser.
+   */
+  async mcpLogin(name: string): Promise<{ url: string }> {
+    return this.outsideTurn(async (rpc) => {
+      const { authorizationUrl } = await rpc.request<{ authorizationUrl: string }>("mcpServer/oauth/login", { name }, 30_000);
+      clearTimeout(this.mcpLogins.get(name));
+      this.mcpLogins.set(name, setTimeout(() => this.mcpLoginCompleted({ name, success: false, error: "로그인을 기다리다 멈췄습니다. 다시 눌러 주세요." }), 10 * 60_000));
+      return { url: authorizationUrl };
+    });
+  }
+
+  private mcpLoginCompleted(params: { name?: string; success?: boolean; error?: string }) {
+    const name = typeof params.name === "string" ? params.name : "";
+    const timer = this.mcpLogins.get(name);
+    if (timer) clearTimeout(timer);
+    this.mcpLogins.delete(name);
+    this.mcpLoginDone?.(name, params.success === true, params.error ? String(params.error).split("\n")[0]!.slice(0, 300) : null);
+    if (this.rpc?.running && this.engineIdle()) this.scheduleIdleStop(60_000);
+  }
+
+  /** Codex's account connectors (`app/list`, experimental; only asked when `features.apps` is on). */
+  async accountApps(): Promise<{ id: string; name: string; installUrl: string | null; enabled: boolean; accessible: boolean }[]> {
+    return this.outsideTurn(async (rpc) => {
+      const page = await rpc.request<{ data: { id: string; name: string; installUrl: string | null; isEnabled: boolean; isAccessible: boolean }[] }>("app/list", { limit: 100 }, 30_000);
+      return page.data.map((app) => ({ id: app.id, name: app.name, installUrl: app.installUrl, enabled: app.isEnabled, accessible: app.isAccessible }));
+    });
   }
 
   status() {
@@ -442,6 +528,8 @@ export class CodexAdapter implements ProviderAdapter {
       this.pendingLogin = null;
       this.publish({ login: { state: "failed", url: null, userCode: null, acceptsCode: false, opened: false, message: "Codex 엔진이 종료되어 로그인을 멈췄습니다. 다시 눌러 주세요.", at: Date.now() } });
     }
+    // MCP sign-ins waiting for the browser end with it (their callback lived in this app-server).
+    for (const name of [...this.mcpLogins.keys()]) this.mcpLoginCompleted({ name, success: false, error: "Codex 엔진이 종료되어 로그인을 멈췄습니다. 다시 눌러 주세요." });
     for (const [threadId, sessionId] of this.threads) {
       if (!this.activeTurns.has(threadId) || this.closing) continue;
       const stopping = this.interrupting.has(threadId);
@@ -939,6 +1027,8 @@ export class CodexAdapter implements ProviderAdapter {
     this.cancelIdleStop();
     if (this.pendingLogin) clearTimeout(this.pendingLogin.timer);
     this.pendingLogin = null;
+    for (const timer of this.mcpLogins.values()) clearTimeout(timer);
+    this.mcpLogins.clear();
     this.rpc?.stop();
   }
 
@@ -1143,6 +1233,9 @@ export class CodexAdapter implements ProviderAdapter {
       case "account/login/completed":
         this.loginCompleted(params as AccountLoginCompletedNotification);
         return;
+      case "mcpServer/oauthLogin/completed":
+        this.mcpLoginCompleted(params as { name?: string; success?: boolean; error?: string });
+        return;
       case "account/updated":
         void this.refreshStatus();
         return;
@@ -1309,4 +1402,25 @@ export function mcpImages(content: unknown[]): ToolImage[] {
 /** What a thread is called: its name, else the start of its first request. */
 function threadTitle(thread: { name: string | null; preview: string }) {
   return (thread.name ?? thread.preview ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || "제목 없음";
+}
+
+/** 0.6.2 D: one MCP server as Codex reports it without a thread (no tools, no config — only what the screen says). */
+export type CodexMcpRow = {
+  name: string;
+  runtime: "notStarted" | "starting" | "connected" | "authenticationRequired" | "failed" | "cancelled" | "disabled" | null;
+  auth: "unknown" | "unsupported" | "notLoggedIn" | "bearerToken" | "oAuth";
+  tools: number;
+  toolsError: string | null;
+  remote: boolean;
+};
+
+function codexMcpRow(entry: import("@workbench/provider-codex/src/generated/v2/McpServerStatus.ts").McpServerStatus): CodexMcpRow {
+  return {
+    name: entry.name,
+    runtime: entry.runtimeStatus,
+    auth: entry.authStatus,
+    tools: Object.keys(entry.tools ?? {}).length,
+    toolsError: entry.toolsError ? String(entry.toolsError).split("\n")[0]!.slice(0, 300) : null,
+    remote: Boolean(entry.httpOrigin),
+  };
 }

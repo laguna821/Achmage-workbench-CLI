@@ -389,6 +389,17 @@ export class GeminiAdapter implements ProviderAdapter {
     return binary ? { command: binary.command, args: binary.args, env: agyEnv({ base: this.env, launch: binary }) } : null;
   }
 
+  /**
+   * 0.6.2 D·F: agy itself in a terminal tab the person sees — its MCP manager (`/mcp` typed there), a plugin install or
+   * `agy mcp add`; connections.ts names the arguments from its own table. Key, Cloud project and ADC variables blanked.
+   */
+  toolsLaunch(args: string[], label: string): { shell: string; args: string[]; environment: Record<string, string>; label: string } | null {
+    const binary = this.binary;
+    if (!binary) return null;
+    const blank = Object.fromEntries(strippedAgyVars(this.env).slice(0, 24).map((name) => [name, ""]));
+    return { shell: binary.command, args: [...binary.args, ...args], environment: blank, label };
+  }
+
   // ── models ────────────────────────────────────────────────────────────────────────────────────
 
   private clearModels() {

@@ -337,6 +337,60 @@ export class ClaudeAdapter implements ProviderAdapter {
     return this.runtimes.get(session.id)?.mcp ?? null;
   }
 
+  // ── 0.6.2 D: the person's MCP servers as Claude Code sees them (설정 › 연결, the key button) ─────────────────
+
+  /**
+   * One status read without a conversation (connections.ts decides when: never on a timer, never for a grant, never
+   * after the person said 나중에). A gateway-owned Claude Code process that is never sent a prompt: the person's
+   * settings with every hook off, no session kept, closed right after `mcpServerStatus()`. It starts each configured
+   * server once; the ones the person switched off (`denied`) are not started at all.
+   */
+  async probeMcp(options: { cwd: string; denied: string[]; timeoutMs?: number }): Promise<ClaudeMcpRow[]> {
+    if (!this.binary) await this.resolve();
+    if (!this.binary) throw new Error("claude를 찾지 못했습니다.");
+    const input = new InputQueue();
+    const probe = query({ prompt: input, options: {
+      ...this.sdkLaunch(),
+      cwd: options.cwd,
+      settingSources: ["user", "project", "local"],
+      persistSession: false,
+      settings: { disableAllHooks: true, ...(options.denied.length ? { deniedMcpServers: options.denied.map((serverName) => ({ serverName })) } : {}) },
+    } });
+    const end = Date.now() + (options.timeoutMs ?? 45_000);
+    try {
+      await within(probe.initializationResult(), end);
+      let list = await within(probe.mcpServerStatus(), end);
+      while (list.some((entry) => entry.status === "pending") && Date.now() + 1000 < end) {
+        await new Promise((done) => setTimeout(done, 1000));
+        list = await within(probe.mcpServerStatus(), end);
+      }
+      return list.map(claudeMcpRow);
+    } finally {
+      input.close();
+      probe.close();
+    }
+  }
+
+  /** What the running conversations that loaded the person's servers say now (no new process; a few seconds at most). */
+  async liveMcp(): Promise<ClaudeMcpRow[]> {
+    const rows = new Map<string, ClaudeMcpRow>();
+    for (const runtime of [...this.runtimes.values()].filter((entry) => entry.personal)) {
+      const list = await within(runtime.query.mcpServerStatus(), Date.now() + 3000).catch(() => null);
+      for (const row of list ? list.map(claudeMcpRow) : (runtime.mcp ?? []).map((entry) => ({ name: entry.name, status: entry.state === "needs_auth" ? "needs-auth" : entry.state, source: null, error: null, transport: null }) as ClaudeMcpRow)) rows.set(row.name, row);
+    }
+    return [...rows.values()];
+  }
+
+  /** After a sign-in: the running conversations that know this server connect to it again; how many were asked. */
+  async reconnectMcp(name: string): Promise<number> {
+    let asked = 0;
+    for (const runtime of [...this.runtimes.values()].filter((entry) => entry.personal && !entry.turnActive)) {
+      if (!(runtime.mcp ?? []).some((entry) => entry.name === name)) continue;
+      await within(runtime.query.reconnectMcpServer(name), Date.now() + 15_000).then(() => { asked++; }, () => undefined);
+    }
+    return asked;
+  }
+
   private publish(patch: Partial<ProviderStatus>) {
     this.current = { ...this.current, ...patch };
     this.sink.providerStatus(this.current);
@@ -1272,6 +1326,27 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     this.runtimes.clear();
   }
+}
+
+/** 0.6.2 D: one MCP server as Claude Code reports it (`mcpServerStatus()`), without its config or tools. */
+export type ClaudeMcpRow = { name: string; status: "connected" | "failed" | "needs-auth" | "pending" | "disabled"; source: string | null; error: string | null; transport: string | null };
+
+function claudeMcpRow(entry: import("@anthropic-ai/claude-agent-sdk").McpServerStatus): ClaudeMcpRow {
+  const type = (entry.config as { type?: unknown } | undefined)?.type;
+  return {
+    name: entry.name,
+    status: entry.status,
+    source: entry.source ?? entry.scope ?? null,
+    // The engine's own one-line reason (a failure): first line, clipped; never the server's config.
+    error: entry.error ? String(entry.error).split("\n")[0]!.slice(0, 300) : null,
+    transport: type === "claudeai-proxy" ? "connector" : typeof type === "string" ? type : null,
+  };
+}
+
+/** A promise or a refusal at `end` (epoch ms). */
+function within<T>(promise: Promise<T>, end: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Claude Code가 제때 답하지 않았습니다.")), Math.max(1, end - Date.now())); })]).finally(() => clearTimeout(timer));
 }
 
 /** Base64 limits of the Messages API: larger files go by path, and Claude Code reads them itself. */

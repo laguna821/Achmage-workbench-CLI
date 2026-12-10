@@ -18,6 +18,8 @@ import { ClaudeAdapter } from "./providers/claude.ts";
 import { CodexAdapter } from "./providers/codex.ts";
 import { GeminiAdapter } from "./providers/gemini.ts";
 import { personalStdio } from "./personal-tools.ts";
+import { Connections } from "./connections.ts";
+import { handleConnections } from "./connections-http.ts";
 import { SessionManager } from "./sessions.ts";
 import { attachmentsDir } from "./attachments.ts";
 import { Store } from "./store.ts";
@@ -557,6 +559,18 @@ manager.registerAdapter(
   }),
 );
 
+// 0.6.2 D·F: 설정 › 연결, the key button and the first-run question (connections.ts): the person's own servers, their live
+// state and the connect keys. Nothing here loads a server into a conversation: personal-tools.ts does, from the choice.
+const connections = new Connections({
+  dataDir, prefs: enginePrefs, publish: (event) => { bus.publish(event); },
+  claude: () => manager.engineAdapter("claude") as ClaudeAdapter | undefined,
+  codex: () => manager.engineAdapter("codex") as CodexAdapter | undefined,
+  gemini: () => manager.engineAdapter("gemini") as GeminiAdapter | undefined,
+  terminal: (launch) => manager.setupTerminal(launch),
+  changed: (provider) => { manager.personalToolsChanged(provider); },
+});
+connections.attach();
+
 const grants = new EditorGrants();
 const officeSkills = new OfficeSkills(manager, store);
 const officeKnowledge = new OfficeKnowledge(dataDir, manager);
@@ -777,6 +791,7 @@ const server = createHttpServer(manager, bus, {
   entry: (req, res, url) => handleEntry({ view: () => manager.view, worksDir }, req, res, url),
   // The app's own web bookmarks: one small file beside the state database; a browser's are read only when asked.
   bookmarks: (req, res, url) => handleBookmarks({ store: bookmarks, places: thisPc(), tempDir: tmpdir(), icons: bookmarkIcons }, req, res, url),
+  connections: (req, res, url) => handleConnections(connections, req, res, url),
 });
 
 /** Listen on the port used last time, or on any free one when it is taken; remember the one bound. */
@@ -920,6 +935,7 @@ async function stop() {
   desktop.close();
   find.close();
   pkm.close();
+  connections.close();
   await manager.shutdown().catch(() => undefined);
   desktopNotifications?.close();
   await officeAi.shutdownProviders();
