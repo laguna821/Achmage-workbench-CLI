@@ -459,14 +459,14 @@ jobs:
       - name: Memory readout reads this system's process table
         shell: bash
         run: node scripts/release/memory-readout-check.ts smoke-out/memory-readout.json
-      - name: Reopen the 0.6.1 profile on macOS
+      - name: Reopen the 0.6.2 profile on macOS
         if: runner.os == 'macOS'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           old=$(mktemp -d)
-          gh release download v0.6.1 --pattern '*.dmg' --dir "$old"
+          gh release download v0.6.2 --pattern '*.dmg' --dir "$old"
           mkdir "$old/mounted"
           hdiutil attach -readonly -nobrowse -mountpoint "$old/mounted" "$old"/*.dmg
           trap 'hdiutil detach "$old/mounted"' EXIT
@@ -695,14 +695,14 @@ jobs:
           cp -R update-proof-kit/host proof-root/host
           printf '{"kind":"appimage"}\n' > proof-root/install-kind.json
           { echo "PROOF_HOST=$PWD/proof-root/host"; echo "PROOF_APP=$HOME/Applications/Achmage.Workbench.AppImage"; echo "PROOF_INSTALLER=$PWD/$image"; echo "PROOF_APPIMAGE=$HOME/Applications/Achmage.Workbench.AppImage"; } >> "$GITHUB_ENV"
-      - name: Reopen the 0.6.1 profile from both Linux AppImages
+      - name: Reopen the 0.6.2 profile from both Linux AppImages
         if: runner.os == 'Linux'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir=$(mktemp -d)
-          gh release download v0.6.1 --pattern '*.AppImage' --dir "$dir"
+          gh release download v0.6.2 --pattern '*.AppImage' --dir "$dir"
           chmod +x "$dir"/*.AppImage
           mkdir "$dir/old" "$dir/new"
           (cd "$dir/old" && "$dir"/*.AppImage --appimage-extract >/dev/null)
