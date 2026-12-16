@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/zip-gate/src/index.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/zip-gate/src/index.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Metered-inflation zip bomb gate, shared by the docx engine, the pptx engine
@@ -384,6 +384,33 @@ export async function inflateRawWithinCap(
     at += chunk.byteLength
   }
   return out
+}
+
+/** Read one small ZIP part with a hard cap, without inflating the other parts. */
+export async function readZipPart(
+  bytes: Uint8Array,
+  name: string,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const matches = scanParts(bytes).filter((part) => part.name === name)
+  if (matches.length === 0) return null
+  const part = matches[0]!
+  if (
+    matches.length > 1 ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 0 ||
+    part.usize > maxBytes
+  ) {
+    throw new Error('zip rejected: ambiguous or oversized part')
+  }
+  const data = bytes.subarray(part.dataStart, part.dataStart + part.csize)
+  const result = part.method === 0 ? data : await inflateRawWithinCap(data, part.usize)
+  if (!result || result.byteLength !== part.usize)
+    throw new Error('zip rejected: invalid part size')
+  const crc = new Crc32()
+  crc.update(result)
+  if (crc.value !== part.crc32) throw new Error('zip rejected: invalid part CRC')
+  return result
 }
 
 /** UTF-8 with the high bytes preserved, matching what JSZip does with names. */

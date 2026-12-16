@@ -76,7 +76,7 @@ export type HwpSaveApi = {
   /** `export: "pdf"`: Save As picked PDF; nothing is saved, the renderer writes the PDF copy to `path` (v0.13.0) */
   beginSave(mode: BeginSaveMode): Promise<{ ok: true; path: string; format: HwpFormat } | { ok: true; path: string; export: "pdf" } | { ok: true; canceled: true } | { ok: false; error: string; reason?: "tracked" | "memo" }>;
   newTabs(bytes: Uint8Array, format: HwpFormat): Promise<TabSpot[]>;
-  commitSave(bytes: Uint8Array, tabs?: MeasuredTab[], options?: { auto?: boolean; memos?: MemoSnapshot[] | null; structure?: HwpStructure | null; preview?: SavePreview | null }): Promise<{ ok: true; path: string; backupPath?: string; tailsLost?: true; memosLost?: number } | { ok: false; error: string }>;
+  commitSave(bytes: Uint8Array, tabs?: MeasuredTab[], options?: { auto?: boolean; memos?: MemoSnapshot[] | null; structure?: HwpStructure | null; preview?: SavePreview | null }): Promise<{ ok: true; path: string; backupPath?: string; tailsLost?: true; memosLost?: number } | { ok: false; error: string; /** v0.13.8: IeumOffice's backup folder could not be written (Workbench keeps revisions and never sends it) */ reason?: "backup_dir" }>;
   abortSave(): void;
 };
 /** The submission-copy contract used by Ieum's separate clean-copy workflow. */

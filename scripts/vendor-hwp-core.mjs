@@ -12,12 +12,17 @@ const commit = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encodi
 if (commit !== readFileSync(join(root, IEUM_HWP_PIN_FILE), 'utf8').match(/^commit: (.+)$/m)?.[1]) throw new Error('Ieum source differs from its pin');
 // preview-parts (v0.13.0, decision 0146): save-fixes writes the saved file's preview (PrvText/PrvImage) through it
 const names = ['hwp5-file', 'tracked-changes', 'field-kinds', 'section-tails', 'tab-widths', 'save-plan', 'save-fixes', 'memos', 'preview-parts'];
-const files = [...names.map((name) => [`apps/hwp/src/main/${name}.ts`, `hwp/${name}.ts`]), ['packages/file-parse/src/hwp.ts', 'file-parse/hwp.ts'], ['apps/hwp/src/renderer/save-flow.ts', 'hwp/save-flow.ts']];
+const files = [...names.map((name) => [`apps/hwp/src/main/${name}.ts`, `hwp/${name}.ts`]), ['packages/file-parse/src/hwp.ts', 'file-parse/hwp.ts'], ['apps/hwp/src/renderer/save-flow.ts', 'hwp/save-flow.ts'],
+  // v0.13.7+: the HWP reader masks hidden-information marks (hwp-redaction) with agent-core's leaf helpers
+  ['packages/file-parse/src/hwp-redaction.ts', 'file-parse/hwp-redaction.ts'], ['packages/file-parse/src/redaction-error.ts', 'file-parse/redaction-error.ts'],
+  ...['hiding-memo', 'hiding-langs', 'redact-core'].map((name) => [`packages/agent-core/src/${name}.ts`, `agent-core/${name}.ts`])];
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const manifest = { source: 'https://github.com/pblsketch/ieumoffice', commit, changes: 'Attribution headers; explicit .ts imports; local HWP contract/ZIP gate/file parser; pinned shared layout engine and HWP5 stream codec resource resolvers', files: [] };
 for (const [input, output] of files) {
   const original = readFileSync(join(source, input), 'utf8');
-  let text = original.replace(/\bfrom (['"])(\.[^'"]+)\1/g, (_, q, path) => `from ${q}${path.endsWith('.ts') ? path : path + '.ts'}${q}`)
+  let text = original.replace(/\bfrom (['"])(\.[^'"]+)\1/g, (_, q, path) => `from ${q}${/\.(ts|mjs|js)$/.test(path) ? path : path + '.ts'}${q}`)
+    .replaceAll("'../../studio-plugin/save-readback.mjs'", "'../../../vendor/ieumoffice/apps/hwp/studio-plugin/save-readback.mjs'")
+    .replace(/'@genoffice\/agent-core\/(hiding-memo|redact-core)'/g, "'../agent-core/$1.ts'")
     .replaceAll("'../shared/ipc.ts'", "'../../../packages/contracts/src/hwp.ts'")
     .replaceAll("'@genoffice/file-parse'", "'../file-parse/hwp.ts'")
     .replaceAll("'@genoffice/docx-engine'", "'../zip-gate/index.ts'")
@@ -25,6 +30,8 @@ for (const [input, output] of files) {
   // The stream codec is shipped next to the gateway. Test/checkouts read the identical pinned upstream binary.
   if (output === 'hwp/hwp5-file.ts' || output === 'hwp/tracked-changes.ts') {
     text = text.replaceAll("'@genoffice/hwp5-wasm'", "'../../../vendor/ieumoffice/packages/hwp5-wasm/src/index.ts'");
+    // v0.13.7 moved the OLE2 padding fix into a shared module (no imports of its own): read from the pinned checkout
+    text = text.replaceAll("'@genoffice/electron-utils/ole2-padding'", "'../../../vendor/ieumoffice/packages/electron-utils/src/ole2-padding.ts'");
   }
   if (output === 'hwp/hwp5-file.ts') {
     const fallback = "return createRequire(import.meta.url).resolve('@genoffice/hwp5-wasm/pkg/hwp5_wasm_bg.wasm')";

@@ -296,6 +296,9 @@ function threadResponse(id, thread) {
     approvalPolicy: thread.approvalPolicy,
     sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
     reasoningEffort: "medium",
+    // Like Codex: a thread started with config.default_permissions naming a profile in config.permissions reports it
+    // (IeumOffice v0.14 refuses a document-AI chat whose profile Codex did not confirm).
+    ...(thread.profile ? { activePermissionProfile: { id: thread.profile } } : {}),
   };
 }
 
@@ -844,7 +847,8 @@ async function handle(message) {
     case "thread/start": {
       if (process.env.FAKE_ENGINE_ARGS_LOG) appendFileSync(process.env.FAKE_ENGINE_ARGS_LOG, `${JSON.stringify({ engine: "codex", pid: process.pid, method, config: params.config ?? null })}\n`);
       const threadId = `thr_${++counter}`;
-      const thread = { approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: params.sandbox ?? "workspace-write", mode: params.sandbox ?? "workspace-write", instructions: params.developerInstructions ?? null, policy: null, cwd: params.cwd ?? "/tmp", used: 11_000, turn: null, browser: browserNote(params.developerInstructions), roots: [] };
+      const profile = typeof params.config?.default_permissions === "string" && params.config?.permissions?.[params.config.default_permissions] ? params.config.default_permissions : null;
+      const thread = { approvalPolicy: params.approvalPolicy ?? "on-request", sandbox: params.sandbox ?? "workspace-write", mode: params.sandbox ?? "workspace-write", instructions: params.developerInstructions ?? null, policy: null, cwd: params.cwd ?? "/tmp", used: 11_000, turn: null, browser: browserNote(params.developerInstructions), roots: [], profile };
       threads.set(threadId, thread);
       return reply(threadResponse(threadId, thread));
     }

@@ -4,6 +4,10 @@
  * ChatGPT sign-in card, free AI, local AI, and the advanced keys / media panes with the new key
  * providers) moves, unchanged, into one fold "고급 · 다른 AI 연결", closed by default, under one plain line.
  * The AI-use choice and the first-connection notice stay where they were, under the two cards.
+ * v0.14.0 replaced the free-AI cards with Solar Free, a first item above the cards whose sign-up runs in
+ * IeumOffice's main process (install token, proof of work, Upstage consent). Workbench has no such service,
+ * so its switch could only fail ("network"): the section is left out, not folded. The local AI section is
+ * now the first part after the cards.
  */
 export function foldOtherAiConnections(code: string): string {
   const fail = (): never => { throw new Error("Original AI settings section changed; review the 고급 · 다른 AI 연결 fold"); };
@@ -12,7 +16,9 @@ export function foldOtherAiConnections(code: string): string {
     return code.indexOf(marker);
   };
   const cards = at('      <div className="set-sub-cards" ref={cardsRef}>\n');
-  const free = at('      <h4 className="set-pane-subtitle set-sub-title free-ai-title" id="set-free-ai">\n');
+  const solar = "      <FreeSolarSection lang={lang} settings={settings} />\n";
+  at(solar);
+  const free = at('      {settings && <LocalAiSection t={t} settings={settings} onApply={change} />}\n');
   const use = at('      {settings && (\n        <>\n          <div className="set-field" data-ai-use="">\n');
   const advanced = at('      <button\n        type="button"\n        className="set-adv-toggle"\n');
   const endMarker = '          {advanced(tab, showCard)}\n        </>\n      )}\n';
@@ -31,6 +37,7 @@ export function foldOtherAiConnections(code: string): string {
         <>
 `;
   code = code.slice(0, cards) + ours + code.slice(use, advanced) + fold + others + code.slice(free, use) + code.slice(advanced, end) + "        </>\n      )}\n" + code.slice(end);
+  code = code.replace(solar, "");
   const state = "  const [advancedOpen, setAdvancedOpen] = useState(openTab !== undefined)\n";
   at(state);
   return code.replace(state, state + "  const [wbOtherOpen, setWbOtherOpen] = useState(openTab !== undefined)\n");

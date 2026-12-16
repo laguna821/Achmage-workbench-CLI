@@ -1,5 +1,6 @@
-// Adapted from IeumOffice apps/hwp/src/renderer/save-flow.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice apps/hwp/src/renderer/save-flow.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
+import { hwpReadbackValid } from '../../../vendor/ieumoffice/apps/hwp/studio-plugin/save-readback.mjs'
 import type {
   BeginSaveMode,
   HwpSaveApi,
@@ -34,14 +35,13 @@ export interface SaveEditorPort {
   savedCopiesAgree?(): Promise<boolean>
   /** the memos the editor holds; null when it cannot list them */
   listMemos(): Promise<MemoSnapshot[] | null>
-  /** hold off user input while memos are listed and the bytes are exported */
-  setMemoLock(locked: boolean): Promise<unknown>
+  documentRevision(): Promise<number>
   /** how the editor lays out the given tabs; null for one it cannot measure */
   measureTabs(spots: TabSpot[]): Promise<(TabMeasure | null)[]>
   /** the document's preview as it is now: its first lines and first page (decision 0146) */
   savePreview(): Promise<SavePreview>
   /** clear the editor's unsaved state after the host stored the bytes */
-  notifySaved(fileName?: string): Promise<unknown>
+  notifySaved(fileName?: string, expectedRevision?: number): Promise<unknown>
 }
 
 export type SaveOutcome =
@@ -70,12 +70,30 @@ export type SaveOutcome =
    */
   | {
       kind: 'failed'
-      reason: 'protected' | 'tracked' | 'verify' | 'export' | 'write'
+      reason: 'protected' | 'tracked' | 'verify' | 'export' | 'write' | 'backup_dir'
       detail?: string
       verify?: SaveVerifyInfo
     }
 
 const fileNameOf = (path: string) => path.split(/[\\/]/).pop() ?? path
+
+const dirOf = (path: string): string => {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const sep = normalized.lastIndexOf('/')
+  return sep < 0 ? '' : sep === 0 ? '/' : normalized.slice(0, sep)
+}
+
+/** True when `backupPath` sits inside the same folder as `savedPath`. */
+export function isBackupBesideDocument(savedPath: string, backupPath: string): boolean {
+  const a = dirOf(savedPath)
+  const b = dirOf(backupPath)
+  if (a === b) return true
+  // Case-insensitive comparison for Windows drive paths
+  if (/^[A-Za-z]:(?:\/|$)/.test(a) && /^[A-Za-z]:(?:\/|$)/.test(b)) {
+    return a.toLowerCase() === b.toLowerCase()
+  }
+  return false
+}
 
 const detailOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -107,30 +125,21 @@ async function measuredTabs(
 }
 
 /**
- * Export HWPX with the memo list the bytes correspond to. The editor is locked while both
- * happen, so no keystroke can add or remove a memo between the list and the export. If the
- * lock cannot be taken, the list is not trusted (only raw memo records are checked) but the
- * save still goes ahead; a save never fails over this.
+ * Trust the live memo list only if it and the HWPX export saw the same revision.
+ * When an edit slips in, the main process can still check the raw memo records.
  */
 async function exportHwpxWithMemos(editor: SaveEditorPort): Promise<{
   bytes: Uint8Array
   memos: MemoSnapshot[] | null
+  revision: number | null
 }> {
-  let locked = false
-  try {
-    await editor.setMemoLock(true)
-    locked = true
-  } catch {
-    // fall through: export without a list
-  }
-  if (!locked) return { bytes: await editor.exportHwpx(), memos: null }
-  try {
-    const memos = await editor.listMemos().catch(() => null)
-    const bytes = await editor.exportHwpx()
-    return { bytes, memos }
-  } finally {
-    await editor.setMemoLock(false).catch(() => {})
-  }
+  const before = await editor.documentRevision().catch(() => null)
+  const memos = before === null ? null : await editor.listMemos().catch(() => null)
+  const bytes = await editor.exportHwpx()
+  const after = before === null ? null : await editor.documentRevision().catch(() => null)
+  return before !== null && before === after
+    ? { bytes, memos, revision: before }
+    : { bytes, memos: null, revision: null }
 }
 
 export type StalenessAction = 'save' | 'saveAs' | 'print' | 'pdf' | 'submission'
@@ -230,7 +239,14 @@ export type SubmissionSaveOutcome =
   | {
       kind: 'failed'
       reason:
-        'protected' | 'tracked' | 'same_as_open' | 'strip_failed' | 'verify' | 'export' | 'write'
+        | 'protected'
+        | 'tracked'
+        | 'same_as_open'
+        | 'strip_failed'
+        | 'verify'
+        | 'export'
+        | 'write'
+        | 'backup_dir'
       detail?: string
       failedMarks?: string[]
       verify?: SaveVerifyInfo
@@ -295,24 +311,20 @@ export async function runSave(
 
   let bytes: Uint8Array
   let memos: MemoSnapshot[] | null | undefined
+  let hwpxRevision: number | null = null
   try {
     if (begin.format === 'hwp') {
       const verify = await editor.exportHwpVerify()
-      if (!verify.recovered || verify.pageCountBefore !== verify.pageCountAfter) {
-        const whole =
-          verify.pageCountAfter > 0 &&
-          verify.pageCountBefore !== verify.pageCountAfter &&
-          (await editor.savedCopiesAgree?.().catch(() => false)) === true
-        if (!whole) {
-          api.abortSave()
-          return { kind: 'failed', reason: 'verify', verify }
-        }
+      if (!(await hwpReadbackValid(verify, () => editor.savedCopiesAgree?.() ?? false))) {
+        api.abortSave()
+        return { kind: 'failed', reason: 'verify', verify }
       }
       bytes = await editor.exportHwp()
     } else {
       const exported = await exportHwpxWithMemos(editor)
       bytes = exported.bytes
       memos = exported.memos
+      hwpxRevision = exported.revision
     }
   } catch (error) {
     api.abortSave()
@@ -332,10 +344,17 @@ export async function runSave(
     // the write (a deferred autosave or a declined overwrite prompt) — that is
     // a cancel, not a failure, and nothing lands in a notice
     if (commit.error === EXTERNAL_MODIFIED) return { kind: 'canceled' }
+    if (commit.reason === 'backup_dir') {
+      return { kind: 'failed', reason: 'backup_dir', detail: commit.error }
+    }
     return { kind: 'failed', reason: 'write', detail: commit.error }
   }
   // the file is already written; a failed notification only leaves the editor's own dirty flag set
-  await editor.notifySaved(fileNameOf(commit.path)).catch(() => {})
+  if (begin.format === 'hwp') {
+    await editor.notifySaved(fileNameOf(commit.path)).catch(() => {})
+  } else if (hwpxRevision !== null) {
+    await editor.notifySaved(fileNameOf(commit.path), hwpxRevision).catch(() => {})
+  }
   return {
     kind: 'saved',
     path: commit.path,
@@ -437,6 +456,9 @@ export async function runSubmissionSave(
   if (!commit.ok) {
     if (commit.error === EXTERNAL_MODIFIED) return { kind: 'canceled' }
     if (commit.reason === 'same_as_open') return { kind: 'failed', reason: 'same_as_open' }
+    if (commit.reason === 'backup_dir') {
+      return { kind: 'failed', reason: 'backup_dir', detail: commit.error }
+    }
     return { kind: 'failed', reason: 'write', detail: commit.error }
   }
   // Never call editor.notifySaved: the original document's path and dirty state stay untouched.

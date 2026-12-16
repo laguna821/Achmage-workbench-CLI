@@ -314,7 +314,9 @@ function originalOfficeConversation(): Plugin {
       const boundary = app === "docs" || app === "slides" ? "  const newChat = () => {"
         : app === "pdf" || app === "markdown" || app === "hwp" ? "  const startNewChat = (): void => {"
         : "  const newChat = (): void => {";
-      const panelExport = app === "docs" ? "export const AiPanel = memo(AiPanelInner)" : "export function AiPanel(";
+      // v0.14.0 memoizes the HTML panel (b4fd2ce): `export const AiPanel = memo(function AiPanel(`.
+      const panelExport = app === "docs" ? "export const AiPanel = memo(AiPanelInner)" : app === "html" ? "export const AiPanel = memo(function AiPanel(" : "export function AiPanel(";
+      const panelOriginal = app === "docs" ? "const OriginalAiPanel = memo(AiPanelInner)" : app === "html" ? "const OriginalAiPanel = memo(function AiPanel(" : "function OriginalAiPanel(";
       for (const marker of [panelExport, "new AgentLoop", boundary]) {
         if (code.split(marker).length !== 2) this.error(`Original ${app} AI panel changed: review the Workbench conversation adapter`);
       }
@@ -324,7 +326,7 @@ function originalOfficeConversation(): Plugin {
       if (handler < 0) this.error(`Original ${app} new-chat handler changed`);
       const start = handler + boundary.length;
       code = code.slice(0, start) + "\n    void window.workbenchOfficeAi.newSession().catch((error) => window.alert(error.message));\n    return;" + code.slice(start);
-      code = code.replace(panelExport, app === "docs" ? "const OriginalAiPanel = memo(AiPanelInner)" : "function OriginalAiPanel(").replace("new AgentLoop", "new WorkbenchAgentLoop");
+      code = code.replace(panelExport, panelOriginal).replace("new AgentLoop", "new WorkbenchAgentLoop");
       // A panel of an earlier checkout would run over its own checkout's agent core (WorkbenchAgentLoop.over);
       // since the Hangul page moved to the main pin (unit hwp13) no panel does.
       const loop = legacy

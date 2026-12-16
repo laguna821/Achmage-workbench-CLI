@@ -118,6 +118,12 @@ WORKBENCH_STUDIO_PATCHES['workbench-file-menu'] = {
       find: "  { command: 'importPdf', id: 'ext:ieum-import-pdf' },\n",
       replace: '',
     },
+    {
+      // v0.13.7's document-open password (암호) runs through the Electron main process (hwpApi.passwordStatus,
+      // setOpenPassword); Workbench's Hangul bridge has no such channel, so the item would fail when chosen.
+      find: "  { command: 'password', id: 'ext:ieum-open-password' },\n",
+      replace: '',
+    },
   ],
 }
 

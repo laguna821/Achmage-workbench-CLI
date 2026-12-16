@@ -1,13 +1,91 @@
-// Adapted from IeumOffice apps/hwp/src/main/save-plan.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice apps/hwp/src/main/save-plan.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import type { HwpFormat } from '../../../packages/contracts/src/hwp.ts'
 
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+const MAX_PARENT_TAG_LEN = 24
+const MAX_BACKUP_FILE_NAME_LEN = 240
+
+function splitPathParts(filePath: string): { dir: string; name: string; parentName: string } {
+  const trimmed = filePath.replace(/[\\/]+$/, '')
+  const sepIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (sepIdx < 0) {
+    return { dir: '', name: trimmed, parentName: '' }
+  }
+  const name = trimmed.slice(sepIdx + 1)
+  const rawDir = trimmed.slice(0, sepIdx)
+  const dir = rawDir === '' ? '/' : /^[A-Za-z]:$/.test(rawDir) ? `${rawDir}/` : rawDir
+  const dirStripped = rawDir.replace(/[\\/]+$/, '')
+  const parentSepIdx = Math.max(dirStripped.lastIndexOf('/'), dirStripped.lastIndexOf('\\'))
+  const rawParent = parentSepIdx >= 0 ? dirStripped.slice(parentSepIdx + 1) : dirStripped
+  const parentName = /^[A-Za-z]:$/.test(rawParent) ? '' : rawParent
+  return { dir, name, parentName }
+}
+
+function canonicalDirForHash(dir: string): string {
+  let normalized = dir.replace(/\\/g, '/')
+  if (normalized.startsWith('//')) {
+    normalized = '//' + normalized.slice(2).replace(/\/+/g, '/')
+  } else {
+    normalized = normalized.replace(/\/+/g, '/')
+  }
+  if (normalized.length > 1 && !/^[A-Za-z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, '')
+  }
+  if (process.platform === 'win32' || /^[A-Za-z]:\//.test(normalized)) {
+    normalized = normalized.toLowerCase()
+  }
+  return normalized
+}
+
+const ILLEGAL_FILENAME_CHAR = /[<>:"/\\|?*]/
+
+function sanitizeParentTag(parentName: string): string {
+  const cleaned = Array.from(parentName, (ch) =>
+    ch.charCodeAt(0) < 0x20 || ILLEGAL_FILENAME_CHAR.test(ch) ? '_' : ch,
+  )
+    .join('')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, MAX_PARENT_TAG_LEN)
+    .replace(/[.\s]+$/g, '')
+  if (!cleaned || WINDOWS_RESERVED_NAME.test(cleaned)) return ''
+  return cleaned
+}
+
 /**
- * Where the bytes a save is about to replace are kept. Beside the document so
- * the user can find it without the app.
+ * Where the bytes a save is about to replace are kept.
+ * By default (`backupDir` absent or empty), kept beside the document as `<path>.bak`
+ * so the user can find it without the app. When a custom backup folder is configured,
+ * places `<name>.<parent>.<hash8>.bak` inside that folder so documents with the same
+ * file name in different folders never overwrite each other's backup.
  */
-export function backupPathFor(path: string): string {
-  return `${path}.bak`
+export function backupPathFor(path: string, backupDir?: string | null): string {
+  const trimmedDir = typeof backupDir === 'string' ? backupDir.trim() : ''
+  if (!trimmedDir) {
+    return `${path}.bak`
+  }
+  const { dir, name, parentName } = splitPathParts(path)
+  const dirHash = createHash('sha256').update(canonicalDirForHash(dir)).digest('hex').slice(0, 8)
+  const tag = sanitizeParentTag(parentName)
+  let fileName = tag ? `${name}.${tag}.${dirHash}.bak` : `${name}.${dirHash}.bak`
+  if (fileName.length > MAX_BACKUP_FILE_NAME_LEN) {
+    fileName = `${name}.${dirHash}.bak`
+  }
+  if (fileName.length > MAX_BACKUP_FILE_NAME_LEN) {
+    const fullHash = createHash('sha256')
+      .update(`${canonicalDirForHash(dir)}/${name}`)
+      .digest('hex')
+      .slice(0, 8)
+    const dot = name.lastIndexOf('.')
+    const ext = dot > 0 ? name.slice(dot) : ''
+    const stem = dot > 0 ? name.slice(0, dot) : name
+    const suffix = `${ext}.${fullHash}.bak`
+    const maxStem = Math.max(1, MAX_BACKUP_FILE_NAME_LEN - suffix.length)
+    fileName = `${stem.slice(0, maxStem)}${suffix}`
+  }
+  return join(trimmedDir, fileName)
 }
 
 /**

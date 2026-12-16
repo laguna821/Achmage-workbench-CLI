@@ -1,4 +1,4 @@
-// Adapted from IeumOffice apps/hwp/src/main/preview-parts.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice apps/hwp/src/main/preview-parts.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in hwp.manifest.json.
 import { crc32, deflateSync } from 'node:zlib'
 import { hasStream, openHwp, rewriteStreams } from './hwp5-file.ts'

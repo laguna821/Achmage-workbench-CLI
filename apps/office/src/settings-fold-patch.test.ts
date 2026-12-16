@@ -15,8 +15,9 @@ it("keeps only the Claude Code and Codex cards in view and folds every other AI 
   expect(before).toContain("provider === 'claude-code' || provider === 'codex'");
   expect(before).toContain('data-ai-use=""');
   expect(after).toContain("provider !== 'claude-code' && provider !== 'codex'");
-  expect(after).toContain('id="set-free-ai"');
-  expect(after).toContain("<FreeAiCards");
+  expect(after).toContain("<LocalAiSection");
+  // Solar Free signs up in IeumOffice's main process, which Workbench does not have: left out.
+  expect(out).not.toContain("<FreeSolarSection");
   expect(after).toContain("{advanced(tab, showCard)}");
   expect(after).toContain("{wbOtherOpen && (");
   // Nothing upstream offers is dropped: every card list, the free and local AI and the key panes remain.
@@ -24,5 +25,5 @@ it("keeps only the Claude Code and Codex cards in view and folds every other AI 
   expect(out.match(/ref=\{cardsRef\}/g)).toHaveLength(1);
 });
 it("fails loudly when the original section changes", () => {
-  expect(() => foldOtherAiConnections(source.replace('id="set-free-ai"', 'id="set-free"'))).toThrow(/고급 · 다른 AI 연결/);
+  expect(() => foldOtherAiConnections(source.replace("<LocalAiSection t={t}", "<LocalAiSection key=\"a\" t={t}"))).toThrow(/고급 · 다른 AI 연결/);
 });

@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/errors.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/errors.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Why taking in a skill (from a folder, a zip file or GitHub), checking a

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ENGINE_BEHIND } from './hwp-engine-behind.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const folder = resolve(root, 'third_party/hop');
 const manifest = JSON.parse(readFileSync(resolve(folder, 'manifest.json'), 'utf8'));
@@ -40,9 +41,12 @@ const set = JSON.parse(readFileSync(resolve(folder, 'patches-0.9.1/manifest.json
 const ieumDir = resolve(root, 'vendor/ieumoffice/vendor/rhwp-core');
 const upstream = JSON.parse(readFileSync(resolve(ieumDir, 'package.json'), 'utf8'));
 const ieumPin = readFileSync(resolve(root, 'vendor/ieumoffice.PINNED'), 'utf8').match(/^commit: (.+)$/m)?.[1];
-if (set.ieum.commit !== ieumPin || set.ieum.engine !== upstream.version || upstream.rhwp.commit !== set.base.commit) throw new Error('The Hangul patch set differs from the pinned IeumOffice engine');
+const behind = set.ieum.commit === ieumPin ? [] : ENGINE_BEHIND.commit === ieumPin && ENGINE_BEHIND.from === set.ieum.commit ? ENGINE_BEHIND.patches : null;
+const expectedEngine = behind?.length ? ENGINE_BEHIND.engine : set.ieum.engine;
+if (behind === null || expectedEngine !== upstream.version || upstream.rhwp.commit !== set.base.commit) throw new Error('The Hangul patch set differs from the pinned IeumOffice engine');
 const upstreamCopies = set.patches.filter((entry) => entry.source === 'ieum');
-if (JSON.stringify(upstream.rhwp.patches) !== JSON.stringify(upstreamCopies.map((entry) => entry.file.slice(5)))) throw new Error('The combined engine is missing or has reordered IeumOffice patches');
+if (JSON.stringify(upstream.rhwp.patches) !== JSON.stringify([...upstreamCopies.map((entry) => entry.file.slice(5)), ...behind])) throw new Error('The combined engine is missing or has reordered IeumOffice patches');
+if (behind.length) console.log(`HOP: the engine lacks ${behind.length} newer IeumOffice engine patches (${behind[0].slice(0, 4)}–${behind.at(-1).slice(0, 4)}); its patch set is IeumOffice ${set.ieum.tag}'s`);
 for (const entry of upstreamCopies) {
   const upstreamPatch = readFileSync(resolve(ieumDir, 'patches', entry.file.slice(5)));
   if (createHash('sha256').update(upstreamPatch).digest('hex') !== entry.upstreamSha256) throw new Error(`IeumOffice patch contents changed: ${entry.file}`);
