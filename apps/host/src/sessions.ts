@@ -52,6 +52,8 @@ import {
   type ImportRequest,
   type Attachment,
   type SendResult,
+  type SendMode,
+  type SteerRefusal,
   type ExportMarkdownResult,
   type SearchPage,
   type UpdateFolderRequest,
@@ -349,7 +351,7 @@ function plain(text: string) {
 export type NoteHook = (notes: string[], cwd: string, sessionId: string) => { prompt: string; refs: { path: string; title: string }[] };
 
 /** A request steered into a running turn, kept until the session's next own turn starts. */
-type Steered = { requestId: string; text: string; refs: DocRef[]; attachments: Attachment[]; item: Extract<TranscriptItem, { kind: "user" }> | null; dropped: boolean; draft?: boolean };
+type Steered = { requestId: string; text: string; refs: DocRef[]; attachments: Attachment[]; item: Extract<TranscriptItem, { kind: "user" }> | null; /** Reported dropped while the steer request was on its way: by a stop, or because the turn ended by itself first. */ dropped: false | "stopped" | "ended"; draft?: boolean };
 
 /** An archived conversation is read-only: nothing is sent to it or queued for it until 되돌리기. */
 const archivedRefusal = () => new HttpError(409, "archived", "보관한 대화에는 보낼 수 없습니다. 대화를 되돌린 뒤에 보내 주세요.");
@@ -424,6 +426,8 @@ export class SessionManager {
   readonly resources: ResourceManager;
   /** Requests the person pressed "지금 바로 실행" for (PC or phone button): they start regardless of the limit. */
   private readonly forcing = new Set<string>();
+  /** 0.6.4 K1: how long a cut-in is asked again while the engine has not registered its turn yet (tests shorten it). */
+  steerPatience = { everyMs: 250, withinMs: 8_000 };
   /** Requests that waited in the line and have started (the phone says "차례가 되어 시작했습니다" once). */
   private readonly fromLine = new Set<string>();
   private lastAsked = 0;
@@ -990,22 +994,25 @@ export class SessionManager {
         if (patch.lastError) this.holdQueued(sessionId);
         this.drainSoon(sessionId);
       }
+      // 0.6.4 K1: the card is answered and the engine works again — what waited only for the card goes now.
+      if (session.status === "awaitingApproval" && (patch.status === "running" || patch.status === "starting")) this.afterApproval(sessionId);
     },
     providerStatus: (status) => {
       this.engineRevisions.set(status.provider, (this.engineRevisions.get(status.provider) ?? 0) + 1);
       this.bus.publish({ type: "provider.status", status: this.decorateProvider(status) });
     },
-    steerDropped: (sessionId, turnKeys, unsure = false) => {
+    steerDropped: (sessionId, turnKeys, unsure = false, ended = false) => {
       if (!this.sessions.has(sessionId)) return;
       const lost: Steered[] = [];
       for (const key of turnKeys) {
         const entry = this.steering.get(sessionId)?.get(key);
         if (!entry) continue;
         // Reported while the steer request itself was still on its way: settled when it returns.
-        if (!entry.item) entry.dropped = true;
+        if (!entry.item) entry.dropped = ended ? "ended" : "stopped";
         else lost.push(entry);
       }
-      this.requeueDropped(sessionId, lost, unsure);
+      if (ended) this.sendDropped(sessionId, lost);
+      else this.requeueDropped(sessionId, lost, unsure);
     },
     image: (sessionId, image) => this.images.onEngineImage(sessionId, image),
     drawing: (sessionId, drawing) => this.images.onEngineDrawing(sessionId, drawing),
@@ -1058,6 +1065,37 @@ export class SessionManager {
         : `멈췄기 때문에 작업 중에 보낸 요청 ${lost.length}개는 전해지지 않았습니다. 입력창 위 목록에서 다시 보내거나 지울 수 있습니다.`,
       at: Date.now(),
     });
+  }
+
+  /**
+   * 0.6.4 K1: requests steered in that the engine never took although nobody stopped anything (the turn ended by
+   * itself first, or the engine turned the request away while it worked): they go as the next turn at once, ahead
+   * of what waits, under their own request id — the conversation keeps one line for each, not a 「전해지지 않음」 copy.
+   */
+  private sendDropped(sessionId: string, lost: Steered[]) {
+    const session = this.sessions.get(sessionId);
+    if (!session || !lost.length) return;
+    for (const entry of lost) this.steering.get(sessionId)?.delete(entry.requestId);
+    const again: QueuedMessage[] = lost.map((entry) => ({
+      id: entry.requestId,
+      text: entry.text,
+      refs: entry.refs,
+      create: null,
+      at: Date.now(),
+      after: "engine" as const,
+      ...(entry.item?.runSettings ? { runSettings: entry.item.runSettings } : {}),
+      ...(entry.attachments.length ? { attachments: entry.attachments } : {}),
+      ...(entry.item?.origin ? { origin: entry.item.origin } : {}),
+      ...(entry.item?.actor ? { actor: entry.item.actor } : {}),
+      ...(entry.item?.chain ? { chain: entry.item.chain } : {}),
+      ...(entry.item?.actorName ? { actorName: entry.item.actorName } : {}),
+      ...(entry.draft ? { draft: true } : {}),
+    }));
+    const ids = new Set(again.map((entry) => entry.id));
+    this.saveSession({ ...session, queued: [...again, ...session.queued.filter((entry) => !ids.has(entry.id))] });
+    this.sink.upsertItem(sessionId, { kind: "notice", id: `steer-resent:${lost[0]!.requestId}`, level: "info", text: "작업이 먼저 끝나, 덧붙인 말을 다음 요청으로 바로 보냈습니다.", at: Date.now() });
+    // Already idle (reported after the turn's end): it goes now; otherwise the turn's end sends it.
+    this.drainSoon(sessionId);
   }
 
   registerAdapter(adapter: ProviderAdapter) {
@@ -1180,10 +1218,12 @@ export class SessionManager {
   }
 
   /** Keep every waiting request of a session until the user sends it; the number newly kept. `slotsWait`: requests waiting for a slot stay in the line. */
-  private holdQueued(sessionId: string, slotsWait = false) {
+  private holdQueued(sessionId: string, slotsWait = false, cutInsGo = false) {
     const session = this.sessions.get(sessionId);
     // A room closes its outstanding turns on restart. Leave those for the room to withdraw.
-    const keep = (entry: QueuedMessage) => !entry.held && (!slotsWait || !entry.slot || Boolean(session?.expert?.tableId && this.store.table.turnByRequest(entry.id)));
+    // `cutInsGo` (0.6.4 K1, a stop): a request that waited only for the stop itself (pressed while stopping, or
+    // 「멈추고 바로 보내기」) still goes; everything else is kept, as after any stop.
+    const keep = (entry: QueuedMessage) => !entry.held && !(cutInsGo && entry.after === "stopping") && (!slotsWait || !entry.slot || Boolean(session?.expert?.tableId && this.store.table.turnByRequest(entry.id)));
     const fresh = session?.queued.filter(keep).length ?? 0;
     if (session && fresh) this.saveSession({ ...session, queued: session.queued.map((entry) => (keep(entry) ? { ...entry, held: true } : entry)) });
     return fresh;
@@ -1205,6 +1245,24 @@ export class SessionManager {
       // An edit in the queue replaces the prepared request with the person's words.
       ...(prepared ? { activate: prepared.activate, requireGrant: prepared.requireGrant, engineText: prepared.text === entry.text ? prepared.engineText : entry.text } : {}),
     });
+  }
+
+  /**
+   * 0.6.4 K1: requests that wanted to cut in while a card waited, in order, once it is answered: into the turn when
+   * the engine takes them, else they wait for its end (with their new reason). Never a failure notice of their own.
+   */
+  private afterApproval(sessionId: string) {
+    setTimeout(() => {
+      const ids = (this.sessions.get(sessionId)?.queued ?? []).filter((entry) => entry.after === "approval" && !entry.held).map((entry) => entry.id);
+      void (async () => {
+        for (const id of ids) {
+          const entry = this.sessions.get(sessionId)?.queued.find((item) => item.id === id);
+          const status = this.sessions.get(sessionId)?.status;
+          if (!entry || entry.after !== "approval" || (status !== "running" && status !== "starting")) continue;
+          await this.sendWaiting(sessionId, entry).catch(() => undefined);
+        }
+      })();
+    }, 0);
   }
 
   /** The turn ended normally: the oldest request not kept back becomes the next turn. */
@@ -1293,7 +1351,7 @@ export class SessionManager {
    * (archived, or its document removed) conversation refuses; the request leaves its queue only when
    * its user item is written (see `sendWaiting`).
    */
-  async sendQueued(sessionId: string, queuedId: string): Promise<SendResult> {
+  async sendQueued(sessionId: string, queuedId: string, mode: "steer" | "interrupt" = "steer"): Promise<SendResult> {
     const session = this.requireSession(sessionId);
     const entry = session.queued.find((item) => item.id === queuedId);
     if (!entry) throw new HttpError(404, "queued_not_found", "보낼 예정인 요청이 없습니다.");
@@ -1301,7 +1359,23 @@ export class SessionManager {
     if (retired) throw new HttpError(409, "document_removed", retired);
     // Refused before anything leaves the queue: the request waits for 되돌리기.
     if (session.archivedAt) throw archivedRefusal();
+    // 0.6.4 K1 「멈추고 바로 보내기」: the running turn stops and this request goes first once the stop completes.
+    if (mode === "interrupt" && session.status !== "idle" && session.status !== "error" && this.canSteerMember(session, entry.actor)) {
+      const first: QueuedMessage = { ...entry, held: false, after: "stopping" };
+      this.saveSession({ ...session, queued: [first, ...session.queued.filter((item) => item.id !== queuedId)] });
+      this.stopForCutIn(sessionId);
+      return { duplicate: false, delivery: "queued" };
+    }
     return this.sendWaiting(sessionId, entry);
+  }
+
+  /** 0.6.4 K1: the stop 「멈추고 바로 보내기」 asks for (once: a stop already under way is not asked again). */
+  private stopForCutIn(sessionId: string) {
+    if (this.requireSession(sessionId).status === "interrupting") return;
+    void this.interrupt(sessionId).catch((error: unknown) => {
+      this.sink.upsertItem(sessionId, { kind: "notice", id: `cut-in-stop:${Date.now()}`, level: "error", at: Date.now(),
+        text: `작업을 멈추지 못했습니다: ${error instanceof Error ? error.message : String(error)} · 요청은 입력창 위 목록에서 이 작업이 끝나면 보냅니다.` });
+    });
   }
 
   /**
@@ -2572,7 +2646,7 @@ export class SessionManager {
     refs: DocRef[] = [],
     from: { sessionId: string; label: string } | null = null,
     create: CreateTarget | null = null,
-    mode: "auto" | "steer" | "queue" = "auto",
+    mode: SendMode = "auto",
     options: SendOptions = {},
   ): Promise<SendResult> {
     if (this.gate && !this.gate.settled) {
@@ -2631,12 +2705,20 @@ export class SessionManager {
   /** The plan windows an engine last reported (the 5-hour usage; 0.5.7 F1 reads it as 세션 잇기 does). */
   engineUsage(provider: Provider): UsageWindow[] { return this.adapters.get(provider)?.status().usage ?? []; }
 
+  /**
+   * The running turn's settings, as far as a cut-in must share them: engine, model, effort and role. 0.6.4 K1: not the
+   * access — a changed access reaches the running engine (`setAccess`) and does not keep a cut-in out.
+   */
   private sameRunSettings(sessionId: string, next: RunSettings): boolean {
-    const active = this.loadItems(sessionId).findLast(item => item.kind === "user");
-    const previous = active?.kind === "user" ? active.runSettings : null;
+    const previous = this.runningSettings(sessionId);
     if (!previous) return !next.profileId;
     return previous.provider === next.provider && previous.model === next.model && previous.effort === next.effort
-      && previous.access === next.access && previous.instructions === next.instructions;
+      && previous.instructions === next.instructions;
+  }
+
+  private runningSettings(sessionId: string): RunSettings | null {
+    const active = this.loadItems(sessionId).findLast(item => item.kind === "user");
+    return active?.kind === "user" ? active.runSettings ?? null : null;
   }
 
   removeAgentProfile(id: string, expectedRevision: number) {
@@ -2650,7 +2732,7 @@ export class SessionManager {
   private async sendPrepared(
     sessionId: string, requestId: string, text: string, refs: DocRef[],
     from: { sessionId: string; label: string } | null, create: CreateTarget | null,
-    mode: "auto" | "steer" | "queue", options: SendOptions, releasePreparation: () => void,
+    mode: SendMode, options: SendOptions, releasePreparation: () => void,
   ): Promise<SendResult> {
     const session = this.requireSession(sessionId);
     // An archived conversation is read-only (it is shown from 보관함 and the right sidebar's 연결):
@@ -2750,19 +2832,35 @@ export class SessionManager {
       // The engine is working. A request steers into the running turn (the engine takes it at its
       // next step) when it can; otherwise it waits and becomes the next turn ("끝나면 보내기").
       const adapter = this.adapter(session.provider);
-      // A request to plan first is a turn of its own: it waits for the running one.
-      const steerable =
-        !this.office.busy(sessionId) &&
-        this.sameRunSettings(sessionId, settings) &&
-        mode !== "queue" &&
-        !plan &&
-        Boolean(adapter.steer) &&
-        (session.status === "running" || session.status === "starting") &&
-        !from &&
-        !create &&
-        !refs.some((ref) => ref.mode === "edit") &&
-        this.canSteerMember(session, sender.actor);
-      if (steerable) {
+      // 0.6.4 K1: why a request that wanted to cut in waits instead (null: it may cut in). A request to plan first is a
+      // turn of its own; "끝나면 보내기" (queue) never wanted to cut in and has no reason.
+      const memberOk = this.canSteerMember(session, sender.actor);
+      const refusal: SteerRefusal | null =
+        mode === "queue" ? null
+        : session.status === "awaitingApproval" ? "approval"
+        : session.status === "interrupting" ? "stopping"
+        : !memberOk ? "member"
+        : mode === "interrupt" ? null
+        : this.office.busy(sessionId) || create || refs.some((ref) => ref.mode === "edit") ? "document"
+        : plan ? "plan"
+        : !this.sameRunSettings(sessionId, settings) ? "settings"
+        : !adapter.steer || from || (session.status !== "running" && session.status !== "starting") ? "engine"
+        : null;
+      // 0.6.4 K1 「멈추고 바로 보내기」: the running turn stops, and this request goes first as soon as the stop completes.
+      if (mode === "interrupt" && memberOk) {
+        const current = this.requireSession(sessionId);
+        mustStillGo();
+        const first: QueuedMessage = {
+          id: requestId, text: trimmed, runSettings: settings, refs, create, at: Date.now(), after: "stopping",
+          ...(attachments.length ? { attachments } : {}), ...(plan ? { plan: true } : {}), ...(notes.length ? { notes } : {}),
+          ...(origin ? { origin } : {}), ...(draft ? { draft: true } : {}), ...(options.automated ? { automated: true } : {}), ...sender,
+        };
+        this.saveSession({ ...current, queued: [first, ...current.queued] });
+        this.stopForCutIn(sessionId);
+        return { duplicate: false, delivery: "queued" };
+      }
+      let missed: SteerRefusal | null = refusal;
+      if (mode !== "queue" && mode !== "interrupt" && !refusal) {
         const pinned: { ref: DocRef; pinned: string; pinnedView: string | null; proposal: Proposal | null }[] = [];
         for (const ref of refs) pinned.push({ ref, ...(await this.documents.prepare(ref, sessionId, requestId, execution.cwd)) });
         const entry: Steered = { requestId, text: trimmed, refs, attachments, item: null, dropped: false, ...(draft ? { draft: true } : {}) };
@@ -2771,7 +2869,25 @@ export class SessionManager {
         mustStillGo();
         const steering = this.steering.get(sessionId) ?? new Map<string, Steered>();
         this.steering.set(sessionId, steering.set(requestId, entry));
-        const steered = await adapter.steer!(session, this.engineWork(session, work), steerText, requestId, files).catch(() => false);
+        // A changed access reaches the running engine first (0.6.4 K1: it no longer keeps the cut-in out).
+        if (this.runningSettings(sessionId)?.access !== settings.access) await adapter.setAccess?.({ ...this.requireSession(sessionId), access: settings.access }).catch(() => undefined);
+        // 0.6.4 K1: right after a turn starts the engine may not have registered it yet ("starting"): asked again every
+        // `everyMs` while the turn starts or runs, up to `withinMs`, so one press lands.
+        const deadline = Date.now() + this.steerPatience.withinMs;
+        const attempt = () => adapter.steer!(this.requireSession(sessionId), this.engineWork(session, work), steerText, requestId, files).catch(() => false as const);
+        let answer = await attempt();
+        const working = () => { const status = this.requireSession(sessionId).status; return status === "running" || status === "starting"; };
+        while (answer !== true && (answer === "starting" || this.requireSession(sessionId).status === "starting") && working() && Date.now() < deadline) {
+          await new Promise((done) => setTimeout(done, this.steerPatience.everyMs));
+          if (!working()) break;
+          mustStillGo();
+          answer = await attempt();
+        }
+        const steered = answer === true;
+        if (!steered) {
+          const now = this.requireSession(sessionId).status;
+          missed = now === "awaitingApproval" ? "approval" : now === "interrupting" ? "stopping" : answer === "starting" || now === "starting" ? "starting" : "engine";
+        }
         if (steered) {
           if (!seen) this.store.saveRequest(requestId, sessionId, fingerprint, origin, sender);
           entry.item = {
@@ -2796,17 +2912,19 @@ export class SessionManager {
             const now = this.requireSession(sessionId);
             if (now.queued.some((item) => item.id === requestId)) this.saveSession({ ...now, queued: now.queued.map((item) => (item.id === requestId ? { ...item, id: `again-${randomUUID()}`, held: true } : item)) });
           }
-          if (entry.dropped) this.requeueDropped(sessionId, [entry]);
+          if (entry.dropped === "ended") this.sendDropped(sessionId, [entry]);
+          else if (entry.dropped) this.requeueDropped(sessionId, [entry]);
           return { duplicate: false, delivery: "steered" };
         }
         steering.delete(requestId);
       }
       const current = this.requireSession(sessionId);
       if (current.status !== "idle" && current.status !== "error") {
+        const why = missed ? { refusal: missed } : {};
         if (waiting) {
-          // It already waits: it keeps its place and, since the user asked to send it, follows the turn.
-          this.saveSession({ ...current, queued: current.queued.map((item) => (item.id === requestId ? { ...item, held: false } : item)) });
-          return { duplicate: false, delivery: "queued" };
+          // It already waits: it keeps its place and, since the user asked to send it, follows the turn (or its cause's end).
+          this.saveSession({ ...current, queued: current.queued.map((item) => (item.id === requestId ? { ...item, held: false, ...(missed ? { after: missed } : {}) } : item)) });
+          return { duplicate: false, delivery: "queued", ...why };
         }
         const later: QueuedMessage = {
           id: requestId,
@@ -2821,10 +2939,11 @@ export class SessionManager {
           ...(origin ? { origin } : {}),
           ...(draft ? { draft: true } : {}),
           ...(options.automated ? { automated: true } : {}),
+          ...(missed ? { after: missed } : {}),
           ...sender,
         };
         this.saveSession({ ...current, queued: [...current.queued, later] });
-        return { duplicate: false, delivery: "queued" };
+        return { duplicate: false, delivery: "queued", ...why };
       }
       // The turn ended meanwhile: this request starts the next one.
     }
@@ -3599,7 +3718,7 @@ export class SessionManager {
     const broke = turnBreakOf(status, end.cause);
     const made = provenanceOf(end);
     this.planEnded(sessionId, status);
-    const waiting = broke ? this.holdQueued(sessionId) : 0;
+    const waiting = broke ? this.holdQueued(sessionId, false, broke === "stop") : 0;
     if (broke && waiting) this.sink.upsertItem(sessionId, { kind: "notice", id: `queue-held:${Date.now()}`, level: "info", text: heldNotice(broke, waiting), at: Date.now() });
     this.finishCreate(sessionId, status, made);
     this.images.afterTurn(sessionId, status);

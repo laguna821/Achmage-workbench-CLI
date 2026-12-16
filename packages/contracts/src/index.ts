@@ -254,7 +254,12 @@ export type QueuedMessage = { id: string; text: string; refs: DocRef[]; create: 
    * shown and edited exactly as typed (ruling R6). Absent: written by anything else (a workflow, a
    * remote Hub, a review batch, an AI draft) or by a build before this mark: shown with stored values hidden.
    */
-  draft?: boolean };
+  draft?: boolean;
+  /**
+   * 0.6.4 K1: it wanted to cut in and could not (why). Never kept back by a stop: it goes by itself when its cause
+   * ends — the card is answered, the stop completes, the turn ends.
+   */
+  after?: SteerRefusal };
 
 /**
  * A file pasted or dropped into the input (a picture, a PDF, any file), kept by the gateway by its
@@ -935,9 +940,10 @@ export type SendMessageRequest = {
   /**
    * While the engine is working: "steer" puts the request into the running turn (the engine takes
    * it at its next step), "queue" sends it as the next turn when this one ends, "auto" steers when
-   * the engine can and queues otherwise. An idle session just starts a turn.
+   * the engine can and queues otherwise, "interrupt" (0.6.4 K1) stops the running turn and sends the request
+   * first as soon as the stop completes. An idle session just starts a turn.
    */
-  mode?: "auto" | "steer" | "queue";
+  mode?: SendMode;
   /** Files pasted or dropped into the input (uploaded first to /api/attachments). */
   attachments?: Attachment[];
   /** "계획 먼저": the engine only plans this turn and waits for the go-ahead. */
@@ -946,7 +952,27 @@ export type SendMessageRequest = {
   notes?: string[];
 };
 
-export type SendResult = { duplicate: boolean; delivery: "turn" | "steered" | "queued"; /** 0.5.3: queued because no slot was free (the resource manager's line), not behind this conversation's own turn. */ waitingFor?: "slot" };
+export type SendResult = { duplicate: boolean; delivery: "turn" | "steered" | "queued"; /** 0.5.3: queued because no slot was free (the resource manager's line), not behind this conversation's own turn. */ waitingFor?: "slot";
+  /** 0.6.4 K1: a request that wanted to cut in (`auto` while a turn runs, or `steer`) and waits instead: why. */
+  refusal?: SteerRefusal };
+
+/** How a request is sent while the engine works (see `SendMessageRequest.mode`). */
+export type SendMode = "auto" | "steer" | "queue" | "interrupt";
+
+/** 0.6.4 K1: why a cut-in waits instead of going into the running turn. */
+export type SteerRefusal = "starting" | "approval" | "stopping" | "settings" | "plan" | "document" | "member" | "engine";
+
+/** One sentence per refusal: why, and what happens next (the composer's notice and the line under a waiting request). */
+export const STEER_REFUSAL_LINE: Record<SteerRefusal, string> = {
+  starting: "엔진이 아직 요청을 받을 준비가 되지 않아 끼어들지 못했습니다. 이 작업이 끝나는 즉시 보냅니다.",
+  approval: "승인을 기다리는 중이라 끼어들 수 없습니다. 카드에 답하면 바로 전합니다.",
+  stopping: "작업을 멈추는 중이라 끼어들 수 없습니다. 멈춤이 끝나는 즉시 보냅니다.",
+  settings: "모델·추론 강도를 바꾼 요청이라 지금 작업에 끼워 넣을 수 없습니다. 이 작업이 끝나는 즉시 새 설정으로 보냅니다.",
+  plan: "계획 먼저 요청은 따로 하는 일이라 지금 작업에 끼워 넣을 수 없습니다. 이 작업이 끝나는 즉시 보냅니다.",
+  document: "문서를 고치거나 새로 만드는 요청은 지금 작업에 끼워 넣을 수 없습니다. 이 작업이 끝나는 즉시 보냅니다.",
+  member: "팀 구성원이 맡은 일이라 다른 곳에서 온 요청은 끼워 넣지 않습니다. 이 작업이 끝나는 즉시 보냅니다.",
+  engine: "지금 작업에는 끼워 넣을 수 없어 이 작업이 끝나는 즉시 보냅니다.",
+};
 
 export type HandoffRequest = {
   requestId: string;

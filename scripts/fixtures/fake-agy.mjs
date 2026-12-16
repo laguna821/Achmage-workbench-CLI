@@ -35,7 +35,8 @@
 //                     (as agy 1.5.28 does it) and the answer ends with file:// links. "여러 장": six pictures; "말만": the
 //                     step but no picture; "jpg": a JPEG
 // Images in the prompt are named back first ("받은 그림 N장 · B바이트"). A second session/prompt while
-// one runs is taken into the running turn (agy 1.5.0 "steering"): "끼어든 요청을 받았습니다: …".
+// one runs is taken into the running turn (agy 1.5.0 "steering"): "끼어든 요청을 받았습니다: …" — unless it says
+// "거절" (0.6.4 K1): that second prompt is refused at once and the running one goes on.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, isAbsolute } from "node:path";
@@ -214,6 +215,7 @@ function server() {
     log({ event: "prompt", sessionId: session.id, text, images: images.map((image) => ({ mimeType: image.mimeType, bytes: Buffer.from(image.data ?? "", "base64").length })), resources: blocks.filter((block) => block.type === "resource_link" || block.type === "resource").map((block) => block.uri ?? block.resource?.uri) });
     // Steering: a prompt while one runs joins it (agy 1.5.0); it is answered when the turn ends.
     if (session.running) {
+      if (/거절/.test(text)) return fail(id, -32000, "busy: a prompt is already running (stand-in)");
       session.steers.push({ id, text });
       session.history.push({ role: "user", text });
       return;

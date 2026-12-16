@@ -983,10 +983,12 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Put a request into the running turn (`turn/steer`); false when that turn is already over. */
-  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
+  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []): Promise<boolean | "starting"> {
     const threadId = session.nativeSessionId;
     const turnId = threadId ? this.activeTurns.get(threadId) : undefined;
-    if (!threadId || !turnId || !this.rpc || this.interrupting.has(threadId)) return false;
+    if (!this.rpc || (threadId && this.interrupting.has(threadId))) return false;
+    // 0.6.4 K1: the turn is asked for but Codex has not answered `turn/start` yet (or the thread is still being made).
+    if (!threadId || !turnId) return "starting";
     // Noted before sending: Codex may record the message before its answer to the request arrives.
     this.steers.set(threadId, [...(this.steers.get(threadId) ?? []), turnKey]);
     try {
@@ -1415,7 +1417,8 @@ export class CodexAdapter implements ProviderAdapter {
         const dropped = this.steers.get(threadId) ?? [];
         this.steers.delete(threadId);
         this.userMessages.delete(threadId);
-        if (dropped.length) this.sink.steerDropped(sessionId, dropped);
+        // 0.6.4 K1: nobody stopped it — the turn simply ended first: they go as the next turn (not 「전해지지 않음」).
+        if (dropped.length) this.sink.steerDropped(sessionId, dropped, false, !interrupted && turn.status === "completed");
         const status = interrupted ? "interrupted" : turn.status === "failed" ? "failed" : "completed";
         for (const [itemId, pending] of this.approvals) {
           if (pending.sessionId === sessionId && (pending.params as { threadId?: string }).threadId === threadId) {

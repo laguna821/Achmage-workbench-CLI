@@ -1180,9 +1180,11 @@ export class ClaudeAdapter implements ProviderAdapter {
    * Put a request into the running turn: Claude Code folds it in between tool steps ("next"), or
    * runs it right after the turn when the turn has no further step.
    */
-  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
+  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []): Promise<boolean | "starting"> {
     const runtime = this.runtimes.get(session.id);
-    if (!runtime || !runtime.turnActive || runtime.interrupting) return false;
+    if (runtime?.interrupting) return false;
+    // 0.6.4 K1: the process is starting, or `send` still applies the access / model / effort before the turn is marked.
+    if (!runtime || !runtime.turnActive) return "starting";
     // The uuid lets a stop name exactly which of these Claude Code dropped.
     const uuid = randomUUID();
     runtime.steered.push({ turnKey, uuid });
