@@ -1632,7 +1632,24 @@ kbd {
   grid-column: 1 / -1;
   grid-row: 2;
   max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-block: var(--space-3xs);
   margin-bottom: var(--space-2);
+}
+/* 0.6.4: two or three can be up together (the layout, the changed access default, the secret store). Each has a
+   row of its own (they were drawn one over another), and a standing notice says all its words, on two lines if
+   it must: it is the only place its way out is told. */
+.topbar > .top-notice.layout-problem ~ .top-notice.layout-problem {
+  grid-row: 3;
+}
+.topbar > .top-notice.layout-problem ~ .top-notice.layout-problem ~ .top-notice.layout-problem {
+  grid-row: 4;
+}
+.topbar > .top-notice.layout-problem .top-notice-text {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 900px) {
   .topbar.has-standing-notice {
