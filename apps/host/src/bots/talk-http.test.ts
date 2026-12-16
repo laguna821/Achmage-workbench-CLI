@@ -82,15 +82,37 @@ describe("/api/experts … talk routes", () => {
     expect((await call("PUT", "/api/experts/talk/template", { text: "앞머리 없음" })).status).toBe(400);
   });
 
-  it("a paired device reads, and writes nothing here (its screens are a later unit)", async () => {
+  // 0.6.4 E3 (changed deliberately): the phone screen starts, takes, keeps and projects a coffee chat (the device gateway
+  // admits only PHONE_ROUTES, to a device holding every project — devices/phone-routes.test.ts); settings stay the PC's.
+  it("a paired device starts, takes, keeps and projects a coffee chat; the settings stay the PC's", async () => {
     const kit = await talkKit();
     const call = await serve(kit);
-    const { expert } = expertWithDesk(kit);
+    const { expert, desk } = expertWithDesk(kit);
     const device = { "x-workbench-device": "phone-1" };
     expect((await call("GET", `/api/experts/${expert.id}/talk`, undefined, device)).status).toBe(200);
-    expect((await call("POST", `/api/experts/${expert.id}/talks`, {}, device)).status).toBe(403);
-    expect((await call("PUT", "/api/experts/talk/attention", { daily: 9 }, device)).status).toBe(403);
-    expect((await call("POST", `/api/experts/${expert.id}/talk/topic-now`, {}, device)).status).toBe(403);
+    kit.wire.talk.setFrequency(expert.id, "weekly");
+    const coffee = await call("POST", `/api/experts/${expert.id}/talks`, { subject: "휴대폰에서" }, device);
+    expect(coffee.status).toBe(201);
+    await talkCommands(() => kit.wire.talk).talk!.run({ sessionId: desk.id, args: ["offer", "--kind", "link", "--title", "연결", "--body", "두 문장. 입니다."], input: "" });
+    await settleTalk(kit);
+    const [topic] = (await call("GET", "/api/experts/talk/topics?states=invited,offered", undefined, device)).body.topics;
+    const taken = await call("POST", `/api/experts/talk/topics/${topic.id}/take`, {}, device);
+    expect(taken.status).toBe(200);
+    await settleTalk(kit);
+    kit.claude.finish(taken.body.talk.sessionId);
+    await kit.manager.send(taken.body.talk.sessionId, "p1", "휴대폰에서 친 말", [], null, null, "queue");
+    await settleTalk(kit);
+    const kept = await call("POST", `/api/experts/talk/talks/${taken.body.talk.id}/keep`, {}, device);
+    expect(kept.status).toBe(200);
+    expect(kept.body.mine).toBe(1);
+    const project = await call("POST", `/api/experts/talk/talks/${taken.body.talk.id}/project`, {}, device);
+    expect(project.status).toBe(200);
+    expect(project.body.proposalId).toBeTruthy();
+    for (const [method, path, body] of [["PUT", "/api/experts/talk/attention", { daily: 9 }], ["POST", `/api/experts/${expert.id}/talk/topic-now`, {}], ["PUT", `/api/experts/${expert.id}/talk/frequency`, { frequency: "daily_short" }]] as const) {
+      const refused = await call(method, path, body, device);
+      expect(refused.status, path).toBe(403);
+      expect(refused.body.message).toBe("이 설정은 PC에서 바꿉니다. 커피챗을 열고, 남기고, 해 보자를 누르는 것은 휴대폰에서도 됩니다.");
+    }
   });
 });
 

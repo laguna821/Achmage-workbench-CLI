@@ -145,7 +145,7 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
             <Memory api={api} view={view} phone={phone} names={names} onEvidence={openEvidence} onChanged={onChanged} onToast={onToast} />
           </div>
           {/* 0.5.8 52b: 이야깃거리 — the topics it brought, 커피챗, how often it speaks first, past talks and their kept notes. */}
-          <ExpertTalk api={api} state={state} expert={expert} phone={phone} onOpenSession={onOpenSession}
+          <ExpertTalk api={api} state={state} expert={expert} phone={phone} deviceTalks={view.deviceEdits === true} onOpenSession={onOpenSession}
             onOpenNote={(path) => api.openFile(expert.homeWorkId, path).then((artifact) => artifact.id)} onOpenDocument={onOpenDocument} />
           {/* 0.5.8 54a: 원탁 — 「원탁 열기」 and the rooms this expert sat at. */}
           <ExpertTables api={api} state={state} expert={expert} phone={phone} onOpenRoom={setTableId} />

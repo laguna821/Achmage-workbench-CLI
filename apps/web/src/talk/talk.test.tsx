@@ -110,6 +110,22 @@ describe("the expert page: 이야깃거리", () => {
     await waitFor(() => expect(within(choices).getByRole("radio", { name: "주 3회" }).getAttribute("aria-checked")).toBe("true"));
   });
 
+  it("0.6.4 E3: a paired phone holding every project at the level 전부 starts and takes a coffee chat; otherwise the section stays away", async () => {
+    const phone = Object.assign(fakeApi((call) => (call.path === "/api/experts/talk/attention" ? today : view())), { isRemote: true, devicePermissions: async () => ["read", "send", "approve"] }) as unknown as Api & { calls: Call[] };
+    const { unmount } = render(<ExpertTalk api={phone} state={stateWith()} expert={expert} phone deviceTalks onOpenSession={vi.fn()} onOpenNote={vi.fn()} onOpenDocument={vi.fn()} now={() => NOW} />);
+    const section = await screen.findByRole("region", { name: "이야깃거리" });
+    expect(await within(section).findByRole("button", { name: /커피챗 시작/ })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: /이야기하기/ })).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "지금 이야깃거리 하나" })).toBeNull();
+    expect(phone.calls.some((call) => call.path === "/api/experts/talk/attention")).toBe(false);
+    unmount();
+    const other = Object.assign(fakeApi(() => view()), { isRemote: true, devicePermissions: async () => ["read", "send", "approve"] }) as unknown as Api & { calls: Call[] };
+    render(<ExpertTalk api={other} state={stateWith()} expert={expert} phone deviceTalks={false} onOpenSession={vi.fn()} onOpenNote={vi.fn()} onOpenDocument={vi.fn()} now={() => NOW} />);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.queryByRole("region", { name: "이야깃거리" })).toBeNull();
+    expect(other.calls).toEqual([]);
+  });
+
   it("nothing on the page counts the topics (the section label has no number)", async () => {
     const api = fakeApi((call) => (call.path === "/api/experts/talk/attention" ? today : view()));
     render(<ExpertTalk api={api} state={stateWith()} expert={expert} phone={false} onOpenSession={vi.fn()} onOpenNote={vi.fn()} onOpenDocument={vi.fn()} now={() => NOW} />);

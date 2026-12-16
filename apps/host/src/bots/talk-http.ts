@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Provider } from "@workbench/contracts";
+import { matchPhoneRoute, type Provider } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import { readBody, sendJson } from "../http.ts";
 import type { AttentionNumber } from "./attention.ts";
@@ -7,7 +7,8 @@ import type { TalkService } from "./talk-service.ts";
 
 // 0.5.8 52a routes for the screens, inside `/api/experts` (behind the gateway token; no engine holds it, and an engine
 // under the talk grant is kept from the gateway's address by the deny list). Nothing here reads who acts from a body:
-// these are the person at this PC. A paired device may read; it writes nothing here (its screens are a later unit).
+// these are the person at this PC. A paired device reaches only the routes of PHONE_ROUTES (0.6.4 E3: start, take, keep,
+// 해 보자 — the device gateway admitted it, holding every project); every other write here is the PC's.
 // There is no route that offers a topic, appends a 줄거리 line or a summary: those are the engine tool's ways in.
 //
 //   GET  /api/experts/talk/topics[?expertId=&states=invited,offered]   → { topics: TalkTopic[] }   (the home list: invited, every expert)
@@ -48,7 +49,8 @@ export async function handleTalk(talk: TalkService, attention: AttentionNumber, 
   const parts = url.pathname.replace(/^\/api\/experts\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   const device = req.headers["x-workbench-device"] !== undefined;
   const write = method !== "GET";
-  const refuseDevice = () => { if (device && write) throw new HttpError(403, "pc_only", "커피챗과 이야깃거리는 지금은 이 PC의 화면이나 메신저에서 다룹니다."); };
+  const onPhoneList = device && matchPhoneRoute(method, url.pathname) !== null;
+  const refuseDevice = () => { if (device && write && !onPhoneList) throw new HttpError(403, "pc_only", "이 설정은 PC에서 바꿉니다. 커피챗을 열고, 남기고, 해 보자를 누르는 것은 휴대폰에서도 됩니다."); };
 
   if (parts[0] === "talk") {
     const [, area, id, action] = parts;
