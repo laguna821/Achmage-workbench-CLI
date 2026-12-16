@@ -2240,8 +2240,36 @@ export class SessionManager {
    * `preferred` (the messenger channel's default engine): the engine of a child that has to be MADE when
    * the document has none yet; it never replaces or changes one that exists.
    */
+  /**
+   * 0.6.4 D1: why an engine cannot run a document or page AI here (null: it can). Claude and Codex always can, as the
+   * main chat offers them always; Gemini once its adapter is there, agy is found on this PC and Google has not blocked
+   * the account (the main chat offers it once found).
+   */
+  private agentEngineProblem(provider: Provider): string | null {
+    if (provider !== "gemini") return null;
+    const adapter = this.adapters.get("gemini");
+    if (!adapter) return "Gemini 엔진이 아직 준비되지 않았습니다.";
+    const status = adapter.status();
+    if (status.gemini?.suspended) return "Google이 이 계정의 Gemini 사용을 막았습니다. 설정 › AI 엔진 › Gemini에서 확인해 주세요.";
+    if (!status.installed) return "이 PC에서 Antigravity CLI를 찾지 못했습니다. 설정 › AI 엔진 › Gemini에서 설치할 수 있습니다.";
+    return null;
+  }
+
+  /** The engine a new document / page AI starts with: the wanted one, or — said in one line — the next usable one. */
+  private agentEngine(wanted: Provider): { provider: Provider; line: ((kind: string) => string) | null } {
+    const problem = this.agentEngineProblem(wanted);
+    if (!problem) return { provider: wanted, line: null };
+    const remembered = this.prefs().engine;
+    const next: Provider = remembered === "codex" || remembered === "claude" ? remembered : "claude";
+    return { provider: next, line: (kind) => `${PROVIDER_LABEL[wanted]}를 지금 쓸 수 없어 이 ${kind}는 ${PROVIDER_LABEL[next]}로 시작했습니다. ${problem}` };
+  }
+
+  private agentEngineLine(sessionId: string, line: string) {
+    this.sink.upsertItem(sessionId, { kind: "notice", id: `agent-engine:${sessionId}`, level: "info", text: line, at: Date.now() });
+  }
+
   documentSession(artifactId: string, parentSessionId: string | null, fresh = false, provider?: Provider, preferred?: Provider): Session {
-    if (provider !== undefined && provider !== "claude" && provider !== "codex") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
+    if (provider !== undefined && provider !== "claude" && provider !== "codex" && provider !== "gemini") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
     const artifact = this.documents.get(artifactId), work = this.requireWork(artifact.workId);
     const workspace = this.workspaces.requireActive(artifact.workspaceId ?? this.workspaces.defaultFor(work).id, work.id);
     let parent = parentSessionId ? this.requireSession(parentSessionId) : null;
@@ -2254,9 +2282,11 @@ export class SessionManager {
     const prior = children.find(entry => entry.id === this.store.getMeta(selectionKey)) ?? children[0];
     if (prior && !fresh && (!provider || prior.provider === provider)) return prior;
     if (children.some(entry => this.office.busy(entry.id) || !["idle", "error"].includes(entry.status) || entry.queued.length)) throw new HttpError(409, "document_agent_busy", "진행 중인 문서 AI와 대기 요청을 마치거나 멈춘 뒤 엔진이나 대화를 바꿔 주세요.");
-    // Document AI keeps its engines (Claude, Codex): a Gemini main conversation's documents get the person's default one.
-    const notGemini = (value: Provider | undefined | null) => (value === "gemini" ? undefined : value ?? undefined);
-    const chosen = provider ?? notGemini(prior?.provider) ?? notGemini(preferred) ?? notGemini(parent?.provider) ?? (this.prefs().engine === "codex" ? "codex" : "claude");
+    // 0.6.4 D1: every engine the main chat offers, Gemini too (a document AI's requests are a person's); one that cannot
+    // be used here is replaced by the next usable one, said in the new conversation.
+    const wanted = provider ?? prior?.provider ?? preferred ?? parent?.provider ?? (this.prefs().engine === "codex" ? "codex" : "claude");
+    const engine = this.agentEngine(wanted);
+    const chosen = engine.provider;
     const existing = !fresh ? children.find(entry => entry.provider === chosen) : null;
     if (existing) { this.store.setMeta(selectionKey, existing.id); return existing; }
     const defaults = prior?.provider === chosen ? prior : parent?.provider === chosen ? parent : null;
@@ -2264,12 +2294,13 @@ export class SessionManager {
     const child = { ...session, documentAgent: { artifactId, parentSessionId: parent?.id ?? null, ...(!prior && parent ? { legacySessionId: parent.id } : {}) } };
     this.saveSession(child);
     this.store.setMeta(selectionKey, child.id);
+    if (engine.line) this.agentEngineLine(child.id, engine.line("문서 AI"));
     return child;
   }
 
   /** The page child has its own provider run. Its main conversation remains independently usable. */
   async browserSession(pageId: string, parentSessionId: string | null, provider?: Provider): Promise<Session> {
-    if (provider !== undefined && provider !== "claude" && provider !== "codex") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
+    if (provider !== undefined && provider !== "claude" && provider !== "codex" && provider !== "gemini") throw new HttpError(400, "invalid_provider", "지원하지 않는 엔진입니다.");
     const page = this.sharedBrowser.get(pageId);
     if (page.status !== "ready") throw new HttpError(409, "browser_interrupted", "웹 페이지를 먼저 열어 주세요.");
     const current = page.sessionId ? this.requireSession(page.sessionId) : null;
@@ -2295,13 +2326,17 @@ export class SessionManager {
       if (parent?.pageAgent || parent?.documentAgent || parent?.workspaceId !== page.workspaceId) parent = null;
     }
     if (parent && (parent.workId !== page.workId || parent.workspaceId !== page.workspaceId || this.hidden(parent.workId, parent.id))) throw new HttpError(403, "browser_parent_scope", "같은 작업공간의 메인 대화를 선택해 주세요.");
-    const chosen = provider ?? (parent?.provider === "gemini" ? undefined : parent?.provider) ?? (this.prefs().engine === "codex" ? "codex" : "claude");
+    // 0.6.4 D1: Gemini too, as in the main chat; an engine that cannot be used here is replaced, said in one line.
+    const engine = this.agentEngine(provider ?? parent?.provider ?? (this.prefs().engine === "codex" ? "codex" : "claude"));
+    const chosen = engine.provider;
     const prior = [...this.sessions.values()].reverse().find(entry => entry.pageAgent?.pageId === pageId && entry.provider === chosen && entry.workspaceId === page.workspaceId && !this.hidden(page.workId, entry.id));
     if (prior) { this.sharedBrowser.attach(pageId, prior); return prior; }
     const defaults = parent?.provider === chosen ? parent : null;
     const created = this.createSession(page.workId, { workspaceId: page.workspaceId, provider: chosen, purpose: `${page.title.slice(0, 60)} · 웹 AI`, model: defaults?.model, effort: defaults?.effort, access: parent?.access, profileId: defaults?.profileId, browser: true }, false);
     const child = { ...created, pageAgent: { pageId, parentSessionId: parent?.id ?? null } };
-    this.saveSession(child); this.sharedBrowser.attach(pageId, child); return child;
+    this.saveSession(child); this.sharedBrowser.attach(pageId, child);
+    if (engine.line) this.agentEngineLine(child.id, engine.line("웹 AI"));
+    return child;
   }
 
   /** "격리 사본에서": a new session working in a git worktree of the work's repository. */

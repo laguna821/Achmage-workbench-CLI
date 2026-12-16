@@ -6,6 +6,7 @@ import { ApiRequestError } from "../api.ts";
 import { browserUrl, type SharedBrowser } from "../browser-state.ts";
 import { isBusy, turnRunning, type State, type Transcript as Conversation } from "../state.ts";
 import { canCutIn, enterWhileBusyOf } from "../cut-in.ts";
+import { engineChoices } from "../engines.ts";
 import { Icon } from "./Icon.tsx";
 import { IconButton } from "./ui/Hig.tsx";
 import { Popover, MenuItem } from "./Popover.tsx";
@@ -29,7 +30,8 @@ import { restoreSurfaceFocus } from "./controls/menu-navigation.ts";
 import "../styles/browser.css";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const ENGINES: SelectOption<Provider>[] = (["codex", "claude"] as const).map(provider => ({ value: provider, label: PROVIDER_LABEL[provider], icon: <EngineMark provider={provider} size={16} /> }));
+/** 0.6.4 D1: the engines the main chat offers (Gemini once it is found on this PC). */
+const enginesOf = (providers: State["providers"]): SelectOption<Provider>[] => engineChoices(providers).map(provider => ({ value: provider, label: PROVIDER_LABEL[provider], icon: <EngineMark provider={provider} size={16} /> }));
 export type BrowserTarget = { workspaceId?: string; profileId?: string; url?: string };
 type NewTarget = BrowserTarget;
 const createKey = "workbench.browser.creation";
@@ -318,7 +320,7 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
           <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} status={state.providers[session.provider]} inherited={modelInheritance(null, session.modelDefault)} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(session.provider, choice)} onRefresh={live => api.refreshProviders(session.provider, live)}
             onChange={choice => void run(async () => { setCreatedSession(await api.updateSession(session.id, choice)); })} />
           <Select className="plain agent-engine" label="이 대화의 AI 엔진" value={session.provider} disabled={isBusy(session) || session.queued.length > 0} side="top"
-            icon={<EngineMark provider={session.provider} size={14} />} options={ENGINES}
+            icon={<EngineMark provider={session.provider} size={14} />} options={enginesOf(state.providers)}
             title={isBusy(session) || session.queued.length > 0 ? "응답과 대기 요청을 마치거나 멈춘 뒤 엔진을 바꿀 수 있습니다." : "엔진별 대화가 유지됩니다. 다른 엔진을 선택하면 해당 엔진의 대화가 열립니다."}
             onChange={provider => void run(async () => {
               const draft = readDraft(`browser:${pageId}:${session.id}`);

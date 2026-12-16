@@ -118,3 +118,41 @@ it("opens the saved file in Ieum, adopts its external save, and supplies the cur
     expect(f.manager.office.nativeContext(f.main.id).text).toContain('"revision":2');
   } finally { await f.close(); }
 }, 10_000);
+
+// 0.6.4 D1: the document AI may use every engine the main chat offers — Gemini too; never replaced silently.
+function geminiSetup(installed = true) {
+  const dir = mkdtempSync(join(tmpdir(), "wb-document-gemini-")), store = new Store(join(dir, "state.sqlite"));
+  const manager = new SessionManager(store, new EventBus(), { hostId: "test", hostLabel: "test", managedWorksDir: join(dir, "works"), dataDir: dir });
+  const fake = (provider: "claude" | "gemini"): ProviderAdapter => ({
+    provider, init: async () => {}, status: () => ({ ...emptyStatus(provider), installed: provider === "claude" || installed }), refreshStatus: async () => emptyStatus(provider), login: async () => ({ url: null, message: "" }),
+    send: async () => {}, interrupt: async () => {}, answerApproval: async () => false, shutdown: async () => {},
+  });
+  manager.registerAdapter(fake("claude")); manager.registerAdapter(fake("gemini"));
+  const work = manager.createWork({ title: "제미나이 문서" });
+  const open = (name: string) => { const path = join(work.cwd, name); writeFileSync(path, "원문\n"); return manager.openFile(work.id, path); };
+  return { manager, work, open, close: async () => { await manager.shutdown(); store.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+it("a document of a Gemini conversation gets a Gemini document AI; Gemini can be picked from the column's engine menu", async () => {
+  const f = geminiSetup();
+  try {
+    const main = f.manager.createSession(f.work.id, { provider: "gemini" });
+    const agent = f.manager.documentSession(f.open("강의.md").id, main.id);
+    expect(agent).toMatchObject({ provider: "gemini", documentAgent: { parentSessionId: main.id } });
+    const claudeMain = f.manager.createSession(f.work.id, { provider: "claude" });
+    const doc = f.open("보고서.md");
+    expect(f.manager.documentSession(doc.id, claudeMain.id).provider).toBe("claude");
+    expect(f.manager.documentSession(doc.id, claudeMain.id, false, "gemini")).toMatchObject({ provider: "gemini", documentAgent: { artifactId: doc.id } });
+  } finally { await f.close(); }
+});
+
+it("Gemini that cannot be used here: the document AI starts with Claude and one line says which and why", async () => {
+  const f = geminiSetup(false);
+  try {
+    const main = f.manager.createSession(f.work.id, { provider: "gemini" });
+    const agent = f.manager.documentSession(f.open("강의.md").id, main.id);
+    expect(agent.provider).toBe("claude");
+    const line = f.manager.items(agent.id).items.find((item) => item.kind === "notice");
+    expect(line && line.kind === "notice" ? line.text : "").toMatch(/Gemini.*Claude/);
+  } finally { await f.close(); }
+});

@@ -8,6 +8,7 @@ import { Store } from "./store.ts";
 import { BrowserRegistry, pageAction, webUrl } from "./browser-registry.ts";
 import { SessionManager } from "./sessions.ts";
 import { EventBus } from "./bus.ts";
+import { emptyStatus, type ProviderAdapter } from "./providers/types.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 it("opens an actual blank tab without admitting arbitrary about, data or script documents", () => {
@@ -607,4 +608,20 @@ it("uses a tab whose document is there but still loading after the wait; one tha
   const empty = g.registry.list().pages[0]!;
   g.registry.poll({ driverId: g.driverId, pages: [{ ...native(empty), url: "about:blank" }], results: [] });
   await expect(blank).rejects.toMatchObject({ code: "browser_page_loading" });
+});
+
+// 0.6.4 D1: the page AI may be Gemini as the main chat may; a Gemini conversation's page gets a Gemini page AI.
+it("a Gemini conversation's page gets a Gemini page AI, and Gemini can be picked for a page", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-page-gemini-")), store = new Store(join(dir, "state.sqlite"));
+  const manager = new SessionManager(store, new EventBus(), { hostId: "here", hostLabel: "여기", managedWorksDir: dir, dataDir: dir });
+  cleanup.push(async () => { await manager.shutdown(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const gemini: ProviderAdapter = { provider: "gemini", init: async () => {}, status: () => ({ ...emptyStatus("gemini"), installed: true }), refreshStatus: async () => emptyStatus("gemini"),
+    login: async () => ({ url: null, message: "" }), send: async () => {}, interrupt: async () => {}, answerApproval: async () => false, shutdown: async () => {} };
+  manager.registerAdapter(gemini);
+  const work = manager.createWork({ title: "프로젝트", cwd: dir }), main = manager.createSession(work.id, { provider: "gemini" });
+  const driverId = randomUUID(); manager.sharedBrowser.poll({ driverId, pages: [], results: [] });
+  const open = () => { const page = manager.sharedBrowser.create({ requestId: randomUUID(), driverId, workspaceId: work.defaultWorkspaceId!, profileId: "default", url: "https://example.com" }); manager.sharedBrowser.poll({ driverId, pages: [native(page)], results: [] }); return page; };
+  expect(await manager.browserSession(open().pageId, main.id)).toMatchObject({ provider: "gemini", pageAgent: { parentSessionId: main.id } });
+  const claudeMain = manager.createSession(work.id, { provider: "claude" });
+  expect(await manager.browserSession(open().pageId, claudeMain.id, "gemini")).toMatchObject({ provider: "gemini" });
 });

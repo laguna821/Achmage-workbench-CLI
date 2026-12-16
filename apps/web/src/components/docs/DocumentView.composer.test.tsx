@@ -26,8 +26,10 @@ const artifact = { id: "doc", workId: "w", name: "메모.txt", path: "/w/메모.
 const A = { id: "a", workId: "w", provider: "codex", purpose: "메모.txt · 문서 AI", status: "idle", queued: [], archivedAt: null, model: null, effort: null, createdAt: 1, updatedAt: 1, documentAgent: { artifactId: "doc", parentSessionId: "main" } } as unknown as Session;
 const onClaude = { ...A, id: "a2", provider: "claude" } as Session;
 
-function setup() {
-  const documentSession = vi.fn(async (_artifactId: string, _parent: string | null, _fresh?: boolean, provider?: string) => (provider === "claude" ? onClaude : A));
+const onGemini = { ...A, id: "a3", provider: "gemini" } as Session;
+
+function setup(options: { gemini?: boolean } = {}) {
+  const documentSession = vi.fn(async (_artifactId: string, _parent: string | null, _fresh?: boolean, provider?: string) => (provider === "claude" ? onClaude : provider === "gemini" ? onGemini : A));
   const registerDocument = vi.fn(async (artifactId: string, input: { viewId: string; windowId: string; sessionId?: string | null }) => {
     const view = { artifactId, viewId: input.viewId, windowId: input.windowId, sessionId: input.sessionId ?? null, revision: 1, dirty: false, label: "", mode: "write", expiresAt: Date.now() + 60_000 };
     return { view, writer: null, writeToken: "lease" };
@@ -41,7 +43,7 @@ function setup() {
     get: (target, key: string) => (key === "forDocument" ? () => api : key in target ? target[key] : key === "then" ? undefined : vi.fn(async () => ({}))),
   }) as unknown as Api;
   const models = [{ id: "fake", label: "Fake", description: null, efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: true }];
-  const state = { ...initialState, ready: true, works: { w: work }, artifacts: { doc: artifact }, sessions: { a: A, a2: onClaude }, providers: { codex: { models }, claude: { models } } } as unknown as State;
+  const state = { ...initialState, ready: true, works: { w: work }, artifacts: { doc: artifact }, sessions: { a: A, a2: onClaude, a3: onGemini }, providers: { codex: { models }, claude: { models }, ...(options.gemini ? { gemini: { models, installed: true } } : {}) } } as unknown as State;
   const onSend = vi.fn(async () => true);
   render(
     <AppearanceContext.Provider value={{ lookOf: (provider: "codex" | "claude") => DEFAULT_APPEARANCE[provider].light } as React.ContextType<typeof AppearanceContext>}>
@@ -106,5 +108,22 @@ describe("the document AI's input is the conversation's composer", () => {
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Claude/ }));
     await waitFor(() => expect(documentSession).toHaveBeenLastCalledWith("doc", "a", false, "claude"));
     await waitFor(() => expect(within(bar()).getByRole("button", { name: /Claude/ }).textContent).toBe("Claude"));
+  });
+
+  // 0.6.4 D1: the engines the main chat offers — Gemini once it is found on this PC.
+  it("offers Gemini in the target menu once it is installed, and picking it asks for Gemini's conversation of this document", async () => {
+    const { documentSession } = setup({ gemini: true });
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")?.disabled).toBe(false));
+    fireEvent.click(within(bar()).getByRole("button", { name: /Codex/ }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Gemini/ }));
+    await waitFor(() => expect(documentSession).toHaveBeenLastCalledWith("doc", "a", false, "gemini"));
+  });
+
+  it("does not offer Gemini where it is not installed", async () => {
+    setup();
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")?.disabled).toBe(false));
+    fireEvent.click(within(bar()).getByRole("button", { name: /Codex/ }));
+    await screen.findByRole("menuitemcheckbox", { name: /Claude/ });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Gemini/ })).toBeNull();
   });
 });

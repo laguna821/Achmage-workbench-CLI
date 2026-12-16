@@ -39,6 +39,7 @@ import type { MentionItem } from "../../mention.ts";
 import { CreateChip, CreateTargetButton, stemOf } from "../CreateTarget.tsx";
 import { OfficeCompare } from "./OfficeCompare.tsx";
 import { QueuedList } from "../WorkView.tsx";
+import { engineChoices } from "../../engines.ts";
 import { AgentColumn } from "../companion/AgentColumn.tsx";
 import { Beside, useStoredRatio } from "../companion/Beside.tsx";
 import { companionMinimum } from "../../companion.ts";
@@ -1668,7 +1669,8 @@ export default function DocumentView({
               </button>
               <Popover open={targetOpen} onClose={() => setTargetOpen(false)} placement="above" align="right" role="menu" label="받는 곳">
                 <div className="menu-label">이 문서의 AI: 엔진마다 대화가 따로 있습니다</div>
-                {session ? (["codex", "claude"] as const).map((provider) => {
+                {/* 0.6.4 D1: the engines the main chat offers (Gemini once it is found on this PC). */}
+                {session ? engineChoices(state.providers).map((provider) => {
                   const current = !handoffTo && session.provider === provider;
                   return (
                     <MenuItem key={provider} active={current} disabled={!current && session.provider !== provider && (engineLocked || agentChanging)} disabledReason="응답과 대기 요청을 마치거나 멈춘 뒤 엔진을 바꿀 수 있습니다."
