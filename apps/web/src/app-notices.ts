@@ -16,10 +16,36 @@ export const APP_NOTICE_TITLE: Record<AppNoticeId, string> = {
 /** A problem; the changed default is only told. */
 const PROBLEM: ReadonlySet<string> = new Set<AppNoticeId>(["layout", "vault"]);
 
-/** The notices that are there now and were not before (both as comma lists of ids): what the bar says once. */
-export function freshNotices(before: string, now: string): AppNoticeId[] {
-  const was = new Set(before.split(",").filter(Boolean));
-  return now.split(",").filter((id): id is AppNoticeId => Boolean(id) && !was.has(id));
+const ALL: readonly AppNoticeId[] = ["layout", "access", "vault"];
+const SAID_KEY = "workbench.appNoticesSaid";
+/** What was said in this run, for where the browser's storage is refused: the notice is still said once per run. */
+let saidHere: AppNoticeId[] | null = null;
+
+/** The notices the bar has said and whose cause has not gone away since; kept across restarts. */
+export function readNoticesSaid(): AppNoticeId[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(SAID_KEY) ?? "[]");
+    return Array.isArray(kept) ? ALL.filter((id) => kept.includes(id)) : [];
+  } catch { return saidHere ?? []; }
+}
+export function writeNoticesSaid(said: readonly AppNoticeId[]): void {
+  saidHere = [...said];
+  try { localStorage.setItem(SAID_KEY, JSON.stringify(said)); } catch { /* storage refused: `saidHere` holds it for this run */ }
+}
+
+/**
+ * What the bar says now (`fresh`) and what is remembered as said. A notice is said once for as long as its cause
+ * lasts: not again at the next start (owner, about the secret store's notice: "여전히 위에 가려서 뜨는데"), nor after a
+ * moment in which the screen held it back (a title being edited), and again only after its cause went away and came back.
+ *   said      what was remembered
+ *   shown     the notices on screen now
+ *   standing  the notices whose cause is there, shown or not
+ *   known     the notices whose cause the app can tell at this moment; until it can, that notice is not forgotten
+ */
+export function noticesToSay(said: readonly string[], shown: readonly AppNoticeId[], standing: readonly AppNoticeId[], known: readonly AppNoticeId[]): { fresh: AppNoticeId[]; said: AppNoticeId[] } {
+  const kept = ALL.filter((id) => said.includes(id) && (standing.includes(id) || !known.includes(id)));
+  const fresh = shown.filter((id) => !kept.includes(id));
+  return { fresh, said: [...kept, ...fresh] };
 }
 
 /** The bar's one line for notices that just appeared: about a problem when there is one among them. */

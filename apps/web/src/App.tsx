@@ -52,7 +52,7 @@ import { attentionPlace } from "./attention-place.ts";
 import { WindowKeys, readWindowKeysPref, useWindowShell, windowKeysNote, windowKeysShown } from "./components/WindowKeys.tsx";
 import { TopNotice } from "./components/TopNotice.tsx";
 import { EMPTY_NOTICES, asSlot, failure, noticeReducer, type Notify } from "./top-notice.ts";
-import { APP_NOTICE_TITLE, freshNotices, noticeSaid, type AppNotice } from "./app-notices.ts";
+import { APP_NOTICE_TITLE, noticeSaid, noticesToSay, readNoticesSaid, writeNoticesSaid, type AppNotice, type AppNoticeId } from "./app-notices.ts";
 import { ACCESS_DEFAULT_NOTICE, showsAccessNotice } from "./access-default.ts";
 import { Wordmark, BrandSymbol, useBrandGreeting } from "./components/BrandMark.tsx";
 import { Popover } from "./components/Popover.tsx";
@@ -623,10 +623,12 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const standingNotice = editingTitle ? null : layoutProblem;
   // The vault refused this gateway (sec-vault round 2, I3): said on its own standing row until it opens.
   const [vaultProblem, setVaultProblem] = useState<string | null>(null);
+  // Whether the gateway has said how its secret store is: until then "no problem" is not known (app-notices.ts).
+  const [vaultKnown, setVaultKnown] = useState(false);
   useEffect(() => {
     if (!api) return;
     let live = true;
-    void api.hostStatus().then((host) => { if (live) setVaultProblem(host.vault?.state === "refused" ? host.vault.message ?? "" : null); }).catch(() => undefined);
+    void api.hostStatus().then((host) => { if (live) { setVaultProblem(host.vault?.state === "refused" ? host.vault.message ?? "" : null); setVaultKnown(true); } }).catch(() => undefined);
     return () => { live = false; };
   }, [api]);
   const retryVault = useCallback(async () => {
@@ -634,6 +636,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     try {
       const next = await api.request<import("@workbench/contracts").HostVaultStatus>("POST", "/api/host/vault/retry");
       setVaultProblem(next.state === "refused" ? next.message ?? "" : null);
+      setVaultKnown(true);
     } catch (error) { setVaultProblem(error instanceof Error ? error.message : String(error)); }
   }, [api]);
   const standingVault = editingTitle || layoutProblem ? null : vaultProblem;
@@ -851,12 +854,16 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const appNoticeIds = [standingNotice ? "layout" : "", accessNotice ? "access" : "", standingVault !== null ? "vault" : ""].filter(Boolean).join(",");
   // The bell counts what waits: unread notifications and the app's own standing notices.
   const bellCount = attentionState.list.unread + (appNoticeIds ? appNoticeIds.split(",").length : 0);
-  const noticesSaid = useRef("");
+  // Said once for as long as its cause lasts, also across restarts: what stands whether or not the screen shows it at
+  // this moment (a title being edited holds notices back), and what the app can tell yet (nothing is forgotten before).
+  const standingIds = [layoutProblem ? "layout" : "", showsAccessNotice(prefs) ? "access" : "", vaultProblem !== null ? "vault" : ""].filter(Boolean).join(",");
+  const knownIds = ["layout", state.ready ? "access" : "", vaultKnown ? "vault" : ""].filter(Boolean).join(",");
   useEffect(() => {
-    const fresh = freshNotices(noticesSaid.current, appNoticeIds);
-    noticesSaid.current = appNoticeIds;
-    if (fresh.length) showNotice({ type: "show", slot: { ...noticeSaid(fresh), action: { label: "알림 열기", run: () => setAttentionOpen(true) } } });
-  }, [appNoticeIds]);
+    const ids = (list: string) => list.split(",").filter(Boolean) as AppNoticeId[];
+    const next = noticesToSay(readNoticesSaid(), ids(appNoticeIds), ids(standingIds), ids(knownIds));
+    writeNoticesSaid(next.said);
+    if (next.fresh.length) showNotice({ type: "show", slot: { ...noticeSaid(next.fresh), action: { label: "알림 열기", run: () => setAttentionOpen(true) } } });
+  }, [appNoticeIds, standingIds, knownIds]);
   // Project tabs: the window shows ONE project — the focused tab's, or none (home): its tabs on every strip, its
   // panes on screen (tabs.ts). Off for "모든 프로젝트의 탭 보기", a window of one session, and until the preferences are read.
   const everyProject = Boolean(single) || !state.ready || readNavigator(prefs.navigator).tabsAll;
