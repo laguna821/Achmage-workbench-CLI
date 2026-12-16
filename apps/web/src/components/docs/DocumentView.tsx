@@ -833,12 +833,17 @@ export default function DocumentView({
   useEffect(() => {
     if (!artifact || !base || artifact.revision <= base.revision || saving.current) return;
     if (ownRevisions.current.has(artifact.revision)) return;
+    // 0.6.4 H2: while the rich editor (HTML, Markdown) has the page it holds the document and follows new revisions
+    // itself. The copy kept here is for the source and plain views; reading it again after each of the editor's own
+    // saves — the whole file, as JSON, then a redraw of this view — made a large HTML tab stutter as one typed. It is
+    // read when one of those views is shown (this effect runs again then: the kept copy is still the older revision).
+    if (officeEditing && richTextEditor) return;
     if (text === base.text) void load(false);
     else {
       setConflict({ code: "revision_conflict", message: `다른 곳에서 새 판(${revisionWord(artifact.revision)})이 생겼습니다. 내 편집은 그대로 두었습니다.` });
       setSaveState("conflict");
     }
-  }, [artifact, base, text, load]);
+  }, [artifact, base, text, load, officeEditing, richTextEditor]);
 
   const proposals = useMemo(
     () => Object.values(state.proposals).filter((proposal) => proposal.artifactId === artifactId && (proposal.status === "pending" || proposal.status === "running")),
@@ -1077,9 +1082,12 @@ export default function DocumentView({
       : saveState;
   const designLabel =
     designStatus.state === "saving" ? "저장 중" : designStatus.state === "dirty" ? "저장 안 됨" : designStatus.state === "conflict" ? "충돌" : designStatus.state === "error" ? "저장 못 함" : `${revisionWord(artifact.revision)} 저장됨`;
+  // The revision this view shows: the embedded editor's own while it has the page (the copy kept here is not re-read
+  // then, H2), the kept copy's otherwise.
+  const heldRevision = officeEditing ? officeStatus.revision ?? artifact.revision : base?.revision ?? artifact.revision;
   const statusLabel =
     shownState === "saved"
-      ? `${revisionWord(base?.revision ?? artifact.revision)} 저장됨`
+      ? `${revisionWord(heldRevision)} 저장됨`
       : shownState === "same"
         ? revisionWord(officeStatus.revision ?? base?.revision ?? artifact.revision)
       : shownState === "saving"
@@ -1590,7 +1598,7 @@ export default function DocumentView({
               ) : null}
               {includeDoc ? (
                 <span className="ref-chip">
-                  <Icon name="file" size={12} /> 현재 문서 {revisionWord(base?.revision ?? artifact.revision)}
+                  <Icon name="file" size={12} /> 현재 문서 {revisionWord(heldRevision)}
                   {unsaved || (design && designStatus.state === "dirty") || (officeEditing && officeStatus.dirty) ? " (보낼 때 저장)" : ""}
                   <button type="button" onClick={() => setIncludeDoc(false)} aria-label="문서 빼기">
                     <Icon name="x" size={11} />
@@ -1626,7 +1634,7 @@ export default function DocumentView({
             </div>
           }
           onSend={async (message, mode) => {
-            const candidates: DocRefInput[] = includeDoc ? [{ artifactId, ...(selection ? { revision: base?.revision ?? artifact.revision } : {}), mode: effectiveMode, selection: selection && textual ? selection : selection ? { ...selection } : null }] : [];
+            const candidates: DocRefInput[] = includeDoc ? [{ artifactId, ...(selection ? { revision: heldRevision } : {}), mode: effectiveMode, selection: selection && textual ? selection : selection ? { ...selection } : null }] : [];
             for (const id of others) {
               const other = state.artifacts[id];
               if (other) candidates.push({ artifactId: other.id, mode: "review", selection: null });

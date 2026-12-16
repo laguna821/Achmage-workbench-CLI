@@ -83,9 +83,10 @@ describe("저장 안 됨 on a document in the embedded editor", () => {
     const view = await open();
     act(() => editor.report!({ dirty: true, changed: true, same: false, revision: 1, conflict: null }));
     expect(view.label()).toBe("저장 안 됨");
-    // 저장됨 is the editor's own clean report.
+    // 저장됨 is the editor's own clean report, and the revision is the one the editor says it saved (0.6.4 H2: it was
+    // the revision of the copy this view keeps, which followed only after the whole document had been read again).
     act(() => editor.report!({ dirty: false, changed: false, same: false, revision: 2, conflict: null }));
-    expect(view.label()).toBe("1판 저장됨");
+    expect(view.label()).toBe("2판 저장됨");
   });
 });
 
