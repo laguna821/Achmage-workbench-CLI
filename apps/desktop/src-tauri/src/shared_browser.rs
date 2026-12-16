@@ -422,21 +422,28 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
         "list" => {
             let pages: Vec<Page> = app.state::<SharedBrowser>().pages.lock().unwrap().values().cloned().collect();
             let mut keys: HashMap<String, Vec<String>> = HashMap::new();
+            let mut pressed: HashSet<String> = HashSet::new();
             for page in pages {
                 if let Some(view) = app.get_webview(&label(&page.page_id)) {
                     // User input happens only on a visible page. Hidden pages keep the actual DOM/run.
                     if page.visible && !page.loading {
                         if let Ok(value) = evaluate(view, api_expression(&format!("api.state({})", json!(page.control)))).await {
                             update_control(&app, &page.page_id, &value);
-                            let pressed = forwarded_keys(&value);
-                            if !pressed.is_empty() { keys.insert(page.page_id.clone(), pressed); }
+                            let forwarded = forwarded_keys(&value);
+                            if !forwarded.is_empty() { keys.insert(page.page_id.clone(), forwarded); }
+                            // A press inside the page: only the flag, no position or target, goes to the app.
+                            if value["pressed"] == true { pressed.insert(page.page_id.clone()); }
                         }
                     }
                 } else { app.state::<SharedBrowser>().pages.lock().unwrap().remove(&page.page_id); }
             }
             // Keys go out with this one listing only (they are not kept on the page record).
             let mut listed: Vec<Value> = app.state::<SharedBrowser>().pages.lock().unwrap().values().map(|page| json!(page)).collect();
-            for entry in listed.iter_mut() { if let Some(pressed) = entry["pageId"].as_str().and_then(|id| keys.remove(id)) { entry["keys"] = json!(pressed); } }
+            for entry in listed.iter_mut() {
+                let Some(id) = entry["pageId"].as_str().map(str::to_string) else { continue };
+                if let Some(forwarded) = keys.remove(&id) { entry["keys"] = json!(forwarded); }
+                if pressed.contains(&id) { entry["pressed"] = json!(true); }
+            }
             Ok(Value::Array(listed))
         }
         "present" => {

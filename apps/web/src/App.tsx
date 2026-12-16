@@ -25,7 +25,7 @@ import { EventHub } from "./components/EventHub.tsx";
 import { PhoneMessenger } from "./components/PhoneMessenger.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
 import { AttentionInbox, CompletionNotifications, EngineDrawings, ShownPanels, ShownPanelsContext, completionSurface, sessionsOnScreen, visibleSessionIds, watchAttentionPresence } from "./completion-notifications.ts";
-import { SharedBrowser, type BrowserNativeCommand } from "./browser-state.ts";
+import { SharedBrowser, isPagePress, type BrowserNativeCommand } from "./browser-state.ts";
 import { BrowserView, NewBrowserDialog, openBrowserTab, type BrowserTarget } from "./components/BrowserView.tsx";
 import type { AttentionPayload, SequencedEvent } from "@workbench/contracts";
 import { useOfficeControl } from "./office-control.ts";
@@ -411,7 +411,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const seenAgentPages = useRef(new Set<string>());
   const lastNativeInteraction = useRef(0), lastDomInteraction = useRef(0);
   useEffect(() => {
-    const remember = () => { lastDomInteraction.current = Date.now(); };
+    // A press inside a native page, replayed for the outside-press handlers, is not the person using the app's own DOM.
+    const remember = (event: Event) => { if (!isPagePress(event)) lastDomInteraction.current = Date.now(); };
     window.addEventListener("pointerdown", remember, true); window.addEventListener("keydown", remember, true);
     return () => { window.removeEventListener("pointerdown", remember, true); window.removeEventListener("keydown", remember, true); };
   }, []);
