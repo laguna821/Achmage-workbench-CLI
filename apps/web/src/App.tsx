@@ -3701,8 +3701,12 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
 {!phoneBar ?           <button type="button" className="ghost-button small shell-bell" aria-haspopup="dialog" aria-expanded={attentionOpen} aria-label={bellCount ? `알림, 확인할 것 ${bellCount}개` : "알림"} title="알림" data-app-notice={appNotices.some((notice) => notice.kind === "error") ? "error" : appNotices.length ? "info" : undefined} onClick={() => setAttentionOpen(true)}><Icon name="bell" size={18} />{bellCount ? <span className="shell-attention-count">{bellCount}</span> : null}</button> : null}
           {!compactShell ? workspaceLayoutTools : null}
           <div className="anchor">
-            <button type="button" className={`icon-button${menuOpen ? " pressed" : ""}`} onClick={() => setMenuOpen(!menuOpen)} aria-label="더 보기" title="작업 현황, 화면, 설정" aria-expanded={menuOpen}>
+            {/* On a phone's width the bell is inside this menu: the key carries its count and its mark for a problem
+                (0.6.4 review, finding 7 — a secret store that would not open was behind ⋯ with nothing to say so). */}
+            <button type="button" className={`icon-button${menuOpen ? " pressed" : ""}`} onClick={() => setMenuOpen(!menuOpen)} aria-label={phoneBar && bellCount ? `더 보기, 확인할 알림 ${bellCount}개` : "더 보기"} title="작업 현황, 화면, 설정" aria-expanded={menuOpen}
+              data-app-notice={phoneBar ? (appNotices.some((notice) => notice.kind === "error") ? "error" : appNotices.length ? "info" : undefined) : undefined}>
               <Icon name="dots" size={18} />
+              {phoneBar && bellCount ? <span className="shell-attention-count shell-more-count" aria-hidden>{bellCount}</span> : null}
             </button>
             <Popover open={menuAt === "top"} onClose={closeMenu} align="right">
               {settingsBody()}
