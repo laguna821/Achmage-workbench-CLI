@@ -5,6 +5,7 @@ import { talkApi } from "./talk-api.ts";
 import { TopicRow } from "./TopicRow.tsx";
 import { expertName, liveTopic } from "./talk-words.ts";
 import { useOpenWhenKnown } from "./open-known.ts";
+import { useLeaving } from "./leaving.ts";
 import { talkVersion, useTalkRead } from "./use-talk.ts";
 import "./talk.css";
 
@@ -19,7 +20,7 @@ export function NowTalk({ api, state, onOpenSession, now }: { api: Api; state: S
   const { data, reload } = useTalkRead(api, api.isRemote ? null : "talk:invitations", talkVersion(state.pkm), (client) => talkApi(client).invitations());
   const open = useOpenWhenKnown(state, onOpenSession);
   const at = (now ?? Date.now)();
-  const topics = (data ?? []).filter((topic) => liveTopic(topic, at)).sort((a, b) => (b.invitedAt ?? b.createdAt) - (a.invitedAt ?? a.createdAt));
+  const topics = useLeaving(data ?? []).filter((topic) => liveTopic(topic, at)).sort((a, b) => (b.invitedAt ?? b.createdAt) - (a.invitedAt ?? a.createdAt));
   if (!topics.length) return null;
   return (
     <section className="talk-now" aria-label="전문가가 가져온 이야깃거리" data-now-talk="">

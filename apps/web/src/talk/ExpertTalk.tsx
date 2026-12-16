@@ -10,6 +10,7 @@ import { TopicRow } from "./TopicRow.tsx";
 import { SaidFirstSmall } from "./SaidFirst.tsx";
 import { fileName, liveTopic } from "./talk-words.ts";
 import { useOpenArtifactWhenKnown, useOpenWhenKnown } from "./open-known.ts";
+import { useLeaving } from "./leaving.ts";
 import { talkVersion, useTalkRead } from "./use-talk.ts";
 import { usePhoneCommand } from "../phone/phone-command.ts";
 import "./talk.css";
@@ -48,10 +49,12 @@ export function ExpertTalk({ api, state, expert, phone, deviceTalks = false, onO
   const [line, setLine] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [frequency, setFrequency] = useState<TalkFrequency | null>(null);
+  // 0.6.4 E5: a topic answered on its row stays a moment with its line (talk/leaving.ts).
+  const shownTopics = useLeaving(data?.topics ?? []);
   if (status === "off" || !talkHere) return null;
   const calls = talkApi(api);
   const at = (now ?? Date.now)();
-  const topics = (data?.topics ?? []).filter((topic) => liveTopic(topic, at));
+  const topics = shownTopics.filter((topic) => liveTopic(topic, at));
   const talks = [...(data?.talks ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const current = frequency ?? data?.settings.frequency ?? "on_call";
   const retired = expert.state === "retired";
