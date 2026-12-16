@@ -13,9 +13,9 @@ function fixture(action?: DesktopRunner) {
   const run: DesktopRunner = async (args, signal) => {
     calls.push(args);
     const command = args.includes("snapshot") ? "snapshot" : args.includes("list-windows") ? "list-windows" : args.at(-2) ?? "click";
-    if (command === "list-windows") return { version: "2.6", command, ok: true, data: [{ id: "window-1", app_name: "Editor", title: "Draft", pid: 123, process_instance: instance }] };
-    if (command === "snapshot") return { version: "2.6", command, ok: true, data: { app: "Editor", window: { id: "window-1" }, snapshot_id: `snap${++n}`, complete: false, tree: [{ ref: `@snap${n}:e1`, role: "button" }] } };
-    return action ? action(args, signal) : { version: "2.6", command: "click", ok: true, data: { disposition: { delivery: "delivered_unverified", retry: "unsafe" } } };
+    if (command === "list-windows") return { version: "2.7", command, ok: true, data: [{ id: "window-1", app_name: "Editor", title: "Draft", pid: 123, process_instance: instance }] };
+    if (command === "snapshot") return { version: "2.7", command, ok: true, data: { app: "Editor", window: { id: "window-1" }, snapshot_id: `snap${++n}`, complete: false, tree: [{ ref: `@snap${n}:e1`, role: "button" }] } };
+    return action ? action(args, signal) : { version: "2.7", command: "click", ok: true, data: { disposition: { delivery: "delivered_unverified", retry: "unsafe" } } };
   };
   const store = { getMeta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => { meta.set(key, value); }, metaEntries: (prefix: string) => [...meta].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) };
   const service = new DesktopService(dir, store, { session: id => ({ id, archivedAt: null }) as Session, item: (_id, item) => items.push(item) }, run);
@@ -65,9 +65,9 @@ describe("the window-picker card", () => {
     const dir = mkdtempSync(join(tmpdir(), "workbench-desktop-pick-")), meta = new Map<string, string>();
     const shown = new Map<string, TranscriptItem>(), resumed: [string, string][] = [];
     let turn = "request-1";
-    const run: DesktopRunner = async (args) => args.includes("list-windows") ? { version: "2.6", command: "list-windows", ok: true, data: windows }
-      : args.includes("snapshot") ? { version: "2.6", command: "snapshot", ok: true, data: { app: "Editor", window: { id: "window-1" }, snapshot_id: "snap1", complete: true } }
-      : { version: "2.6", command: "status", ok: true };
+    const run: DesktopRunner = async (args) => args.includes("list-windows") ? { version: "2.7", command: "list-windows", ok: true, data: windows }
+      : args.includes("snapshot") ? { version: "2.7", command: "snapshot", ok: true, data: { app: "Editor", window: { id: "window-1" }, snapshot_id: "snap1", complete: true } }
+      : { version: "2.7", command: "status", ok: true };
     const store = { getMeta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => { meta.set(key, value); }, metaEntries: () => [] };
     const service = new DesktopService(dir, store, {
       session: id => ({ id, archivedAt: id === "archived" ? 1 : null }) as Session,

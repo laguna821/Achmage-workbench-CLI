@@ -1,5 +1,5 @@
 {
-  "revision": "d3dc190afbf34cd2377252398ddd5c30efbd093a",
+  "revision": "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29",
   "files": [
     {
       "source": "LICENSE",
@@ -15,15 +15,15 @@
     },
     {
       "source": "npm/lib/windows-bin.js",
-      "upstreamSha256": "e6b06724c524a73ab446fded639447451ddc020dcc4d8bf6c9278f408761f768"
+      "upstreamSha256": "a1a2835e58336dcfae148e0bdcfe23c4d85141d42b825b2ed7eff84dbf69b79c"
     },
     {
       "source": "npm/package.json",
-      "upstreamSha256": "cc0eeaf2593fa467c98c7bffdbb7fae70cfccf0b225965f5017dc65b406c0e1b"
+      "upstreamSha256": "7b9f15b085a20c659c22c42c381f0072a9bf916d063d9dde04f2258dba428682"
     },
     {
       "source": "docs/json-output.md",
-      "upstreamSha256": "a02c3ccad0cd3eaf715f59c3e4ead3d39acb9f27c3baa14a765baa7252b60e29"
+      "upstreamSha256": "b64bb275c51e5a7bbc0f696c5f4234cb1f22cfd71b775211a8b2ad2b59e44a23"
     }
   ],
   "changes": [

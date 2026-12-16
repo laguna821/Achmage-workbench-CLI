@@ -12,8 +12,8 @@
 
 ## 재사용 범위
 
-- [agent-desktop v1.1.0 원본](https://github.com/vercel-labs/agent-desktop/tree/d3dc190afbf34cd2377252398ddd5c30efbd093a)의 공식 6종 OS/CPU CLI archive와 JSON 2.6 계약을 사용한다.
-- [공식 릴리즈](https://github.com/vercel-labs/agent-desktop/releases/tag/v1.1.0)의 크기·SHA-256을 `scripts/agent-desktop-manifest.json`에 고정한다. 이 릴리즈 commit은 이전 조사 checkout 93ae89e와 구별한다.
+- [agent-desktop v1.4.1 원본](https://github.com/vercel-labs/agent-desktop/tree/e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29)의 공식 6종 OS/CPU CLI archive와 JSON 2.7 계약을 사용한다.
+- [공식 릴리즈](https://github.com/vercel-labs/agent-desktop/releases/tag/v1.4.1)의 크기·SHA-256을 `scripts/agent-desktop-manifest.json`에 고정한다. 이 릴리즈 commit은 이전 조사 checkout 93ae89e와 구별한다.
 - 원본 npm archive 검사·설치 함수와 플랫폼 표를 재사용한다. Workbench의 임시 폴더를 전달하는 매개변수만 추가했다. 자동 postinstall, 기존 host 정리, 전역 PATH 변경, 스킬 자동 설치는 호출하지 않는다.
 - Workbench가 추가한 부분은 세션·창 선택, 공유 물리 입력 제어, 명령 기록, UI/API/엔진 연결이다. 키보드·마우스 엔진을 다시 만들지 않는다.
 - 출처·변경점·라이선스는 `vendor/agent-desktop/PROVENANCE.json`과 `third_party/agent-desktop/`에 보존한다.

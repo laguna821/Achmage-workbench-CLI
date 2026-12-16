@@ -208,7 +208,7 @@ export class DesktopService {
     delete env.AGENT_DESKTOP_SESSION;
     delete env.AGENT_DESKTOP_AGENT_ID;
     return new Promise((resolve, reject) => execFile(this.installer.binary!, args, { env, signal, timeout: 35_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-      try { const result = JSON.parse(stdout) as DesktopEnvelope; if (result.version !== "2.6" || typeof result.ok !== "boolean") throw new Error("외부 앱 응답 버전이 다릅니다."); resolve(result); }
+      try { const result = JSON.parse(stdout) as DesktopEnvelope; if (result.version !== "2.7" || typeof result.ok !== "boolean") throw new Error("외부 앱 응답 버전이 다릅니다."); resolve(result); }
       catch (parseError) { reject(error ?? new Error(stderr.trim() || message(parseError))); }
     }));
   }
