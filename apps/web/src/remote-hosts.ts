@@ -15,6 +15,13 @@ const endedBy = (code: unknown): "expired" | "revoked" | "changed" | null => {
   const value = typeof code === "string" ? code.toLowerCase() : "";
   return value === "device_expired" ? "expired" : value === "device_revoked" || value === "invalid_credential" || value === "invalid_grant" ? "revoked" : value === "grant_changed" ? "changed" : null;
 };
+/** The other PC this app was showing (0.6.4): reopened, the desktop app goes back to it. Public: a host id only. */
+export const ACTIVE_HOST_KEY = "workbench.activeHost";
+const activeStore = (): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null => { try { return globalThis.localStorage ?? null; } catch { return null; } };
+const remembered = {
+  get: () => { try { return activeStore()?.getItem(ACTIVE_HOST_KEY) ?? null; } catch { return null; } },
+  set: (hostId: string | null) => { try { if (hostId) activeStore()?.setItem(ACTIVE_HOST_KEY, hostId); else activeStore()?.removeItem(ACTIVE_HOST_KEY); } catch { /* not kept: the app opens on this PC */ } },
+};
 export class WorkbenchHostConnections implements HostConnectionsController {
   private readonly storage: HostConnectionStorage;
   private readonly createPeer: (options: PeerOptions) => RemotePeer;
@@ -44,11 +51,13 @@ export class WorkbenchHostConnections implements HostConnectionsController {
       else if (status.status === "connecting") { if (this.value.message !== ENDED_WORDS.changed) this.publish({ phase: "connecting", message: "기기에 다시 연결하고 있습니다." }); }
       else if (ended && (status.status === "disconnected" || status.status === "closed")) {
         // The PC ended this approval: say which, keep no dead credential, and offer a new approval (not the road).
+        if (remembered.get() === host.hostId) remembered.set(null);
         this.publish({ phase: "error", ended, message: ENDED_WORDS[ended] });
         void this.storage.forgetCredential(host.hostId).then(() => this.publish({})).catch(() => {});
       }
       else if (status.status === "disconnected" || status.status === "closed") this.publish({ phase: "offline", message: viaTailscale(host.endpoint) ? ROAD_GONE : status.reason || "연결이 끊겼습니다. 작업은 해당 PC에서 계속됩니다." });
     });
+    remembered.set(host.hostId);
     this.publish({ activeHostId: host.hostId, phase: "connected", verificationCode: undefined, message: undefined, ended: undefined });
   }
   connectOffer = async (text: string, label: string, options: { remember?: boolean } = {}) => {
@@ -107,7 +116,7 @@ export class WorkbenchHostConnections implements HostConnectionsController {
       peer.close();
       // The PC answered that this approval is over (revoked, removed or expired): a dead credential is not kept.
       const ended = (error as { status?: unknown } | null)?.status === 401;
-      if (ended) await this.storage.forgetCredential(hostId);
+      if (ended) { await this.storage.forgetCredential(hostId); if (remembered.get() === hostId) remembered.set(null); }
       const expired = ended && endedBy((error as { code?: unknown }).code) === "expired";
       this.publish({ phase: "error", ...(ended ? { ended: expired ? "expired" as const : "revoked" as const } : {}),
         message: expired ? ENDED_WORDS.expired : ended ? "이 기기의 연결 권한이 끝났습니다. PC에서 새 연결 링크를 만들어 다시 등록해 주세요." : viaTailscale(host.endpoint) ? ROAD_GONE : error instanceof Error ? error.message : "기기에 연결하지 못했습니다." });
@@ -148,8 +157,20 @@ export class WorkbenchHostConnections implements HostConnectionsController {
     target.addEventListener("online", check); page.addEventListener("visibilitychange", shown);
     return () => { clearInterval(timer); target.removeEventListener("online", check); page.removeEventListener("visibilitychange", shown); };
   }
+  /**
+   * The desktop app opened again (it always holds this PC's own token, so resume() is not for it): back to the other
+   * PC it was showing, when that PC is still saved here with a credential. 「이 PC 사용」 forgets the choice.
+   */
+  resumeActive = async () => {
+    if (this.value.activeHostId || this.value.phase !== "local") return null;
+    const hostId = remembered.get();
+    if (!hostId || !this.storage.list().some(host => host.hostId === hostId) || !await this.storage.credential(hostId)) return null;
+    if (this.value.activeHostId || this.value.phase !== "local") return null;
+    await this.selectHost(hostId).catch(() => {});
+    return hostId;
+  };
   disconnect = async () => {
-    await this.gate?.(); ++this.operation; this.pairing?.close(); this.pairing = null; this.active?.close(); this.active = null;
+    await this.gate?.(); ++this.operation; remembered.set(null); this.pairing?.close(); this.pairing = null; this.active?.close(); this.active = null;
     this.publish({ activeHostId: null, phase: "local", verificationCode: undefined, message: undefined, ended: undefined });
   };
   remove = async (hostId: string) => {

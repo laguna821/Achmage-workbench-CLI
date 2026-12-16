@@ -303,3 +303,36 @@ it("R4: choosing a PC whose approval ran out says it ran out", async () => {
   await expect(ended.selectHost("desk")).rejects.toThrow();
   expect(ended.getSnapshot()).toMatchObject({ phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." });
 });
+
+// ── 0.6.4 track R5: the desktop app comes back to the PC it was showing ──
+
+it("R5: the app reopened (it has its own PC's token too) goes back to the other PC it was showing", async () => {
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "연구실 노트북", { remember: true });
+  expect(localStorage.getItem("workbench.activeHost")).toBe("desk");
+  const reopened = pc({ rememberedAt: 1_000 }), app = tab(reopened);
+  expect(await app.resumeActive()).toBe("desk");
+  expect(reopened.connect).toHaveBeenCalledExactlyOnceWith(CREDENTIAL);
+  expect(app.getSnapshot()).toMatchObject({ phase: "connected", activeHostId: "desk" });
+});
+
+it("R5: after 「이 PC 사용」 the app reopens on its own PC", async () => {
+  const connections = tab(pc({ rememberedAt: 1_000 }));
+  await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+  await connections.disconnect();
+  expect(localStorage.getItem("workbench.activeHost")).toBeNull();
+  const reopened = pc({ rememberedAt: 1_000 }), app = tab(reopened);
+  expect(await app.resumeActive()).toBeNull();
+  expect(reopened.connect).not.toHaveBeenCalled();
+  expect(app.getSnapshot()).toMatchObject({ phase: "local", activeHostId: null });
+});
+
+it("R5: nothing is tried for a PC no longer saved or without a credential, and an ended approval does not come back", async () => {
+  localStorage.setItem("workbench.activeHost", "gone");
+  const none = pc(), app = tab(none);
+  expect(await app.resumeActive()).toBeNull();
+  expect(none.connect).not.toHaveBeenCalled();
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "연구실 노트북", { remember: true });
+  const ended = tab(pc({ connect: async () => { throw Object.assign(new Error("revoked"), { status: 401 }); } }));
+  expect(await ended.resumeActive()).toBe("desk");
+  expect(localStorage.getItem("workbench.activeHost")).toBeNull();
+});
