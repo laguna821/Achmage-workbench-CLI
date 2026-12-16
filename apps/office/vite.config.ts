@@ -121,6 +121,9 @@ function workbenchPlatform(): Plugin {
     "@genoffice/electron-utils/office-encryption": platform("electron-utils.ts"),
     // 고급 인쇄's Electron print and pdfium worker thread (v0.13.0), like pdf-export / print-window below.
     "@genoffice/electron-utils/print-arranged": platform("unused.ts"),
+    // v0.14: the main process's proxy for its own fetch. The original builds a node:net BlockList when it loads,
+    // which a page's worker does not have: with it in the bundle the slides and sheets workers died at their start.
+    "@genoffice/electron-utils/proxy-dispatcher": platform("electron-utils.ts"),
   };
   // Modules of the slides main code Workbench replaces, by their path relative to it.
   const LOCAL: Record<string, string> = {
@@ -159,6 +162,9 @@ function workbenchPlatform(): Plugin {
     enforce: "pre",
     resolveId(source, importer) {
       if (BY_NAME[source]) return BY_NAME[source];
+      // Vite would put an empty module in its place without a word, and whatever is made from it when the importer
+      // loads (`new BlockList()`) stops the whole editor: the importer needs a platform stand-in above.
+      if (source === "node:net" || source === "net") this.error(`${source} reached the editors' build from ${importer}: map its importer to a platform stand-in (BY_NAME)`);
       if (importer?.startsWith(slidesMain) && LOCAL[source]) return LOCAL[source];
       if (importer?.startsWith(sheetsMain) && SHEETS_LOCAL[source]) return SHEETS_LOCAL[source];
       // The engine's streamed save writes through Node streams; the main code gets one that writes the working copy.

@@ -63,7 +63,7 @@ const docx = (...args: string[]) => execFileSync("python3", ["-I", "-c", DOCX_PY
 
 docx("make", join(cwd, "계획.docx"), "가을 특강 계획", "질문에서 시작하는 글쓰기", "10월 28일 오후 3시");
 
-const child = spawn(process.execPath, ["apps/host/src/main.ts"], {
+const child = spawn(process.execPath, ["apps/host/dist/host.mjs"], {
   env: { ...process.env, WORKBENCH_DATA_DIR: dataDir, WORKBENCH_WEB_DIR: "apps/web/dist", WORKBENCH_HOST_LABEL: "노트북" },
   stdio: ["ignore", "pipe", "inherit"],
 });

@@ -46,7 +46,7 @@ const pptx = (...args: string[]) => execFileSync("python3", ["-I", "-c", PPTX_PY
 
 copyFileSync(join(import.meta.dirname, "fixtures/cover.pptx"), join(cwd, "표지.pptx"));
 
-const child = spawn(process.execPath, ["apps/host/src/main.ts"], {
+const child = spawn(process.execPath, ["apps/host/dist/host.mjs"], {
   env: { ...process.env, WORKBENCH_DATA_DIR: dataDir, WORKBENCH_WEB_DIR: "apps/web/dist", WORKBENCH_HOST_LABEL: "노트북" },
   stdio: ["ignore", "pipe", "inherit"],
 });

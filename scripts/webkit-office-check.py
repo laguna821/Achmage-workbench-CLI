@@ -83,11 +83,11 @@ else:
             v = re.search(r"<%s[^>]*>([^<]*)</%s>" % (tag, tag), m.group(1)) if m else None
             return v.group(1) if v else ""
         return f"{cell('B2', 'v')} (D2 {cell('D2', 'f')}={cell('D2', 'v')})"
-    DOC_NAME, FIRST_TEXT, TYPED, read_text = "비품.xlsx", "통합 문서를 모두 로드했습니다", "77", xlsx_cell
+    DOC_NAME, FIRST_TEXT, TYPED, read_text = "비품.xlsx", "다 열었습니다", "77", xlsx_cell
     shutil.copyfile(os.path.join(repo, "scripts", "fixtures", "supplies.xlsx"), os.path.join(cwd, DOC_NAME))
 
 host = subprocess.Popen(
-    ["node", os.environ.get("HOST_ENTRY", "apps/host/src/main.ts")],
+    ["node", os.environ.get("HOST_ENTRY", "apps/host/dist/host.mjs")],
     cwd=repo,
     env={**os.environ, "WORKBENCH_DATA_DIR": data_dir, "WORKBENCH_WEB_DIR": "apps/web/dist"},
     stdout=subprocess.PIPE,

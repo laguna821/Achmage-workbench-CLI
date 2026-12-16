@@ -69,7 +69,7 @@ const xlsx = (...args: string[]) => execFileSync("python3", ["-I", "-c", XLSX_PY
 
 copyFileSync(join(import.meta.dirname, "fixtures/supplies.xlsx"), join(cwd, "비품.xlsx"));
 
-const child = spawn(process.execPath, ["apps/host/src/main.ts"], {
+const child = spawn(process.execPath, ["apps/host/dist/host.mjs"], {
   env: { ...process.env, WORKBENCH_DATA_DIR: dataDir, WORKBENCH_WEB_DIR: "apps/web/dist", WORKBENCH_HOST_LABEL: "노트북" },
   stdio: ["ignore", "pipe", "inherit"],
 });
@@ -147,7 +147,7 @@ async function setCell(p: Page, ref: string, value: string) {
  * to scroll (a person does not type in that first second either).
  */
 async function loaded(p: Page) {
-  await waitFor("workbook loaded", async () => ((await editorFrame(p)?.locator("body").innerText()) ?? "").includes("통합 문서를 모두 로드했습니다"), 60_000);
+  await waitFor("workbook loaded", async () => ((await editorFrame(p)?.locator("body").innerText()) ?? "").includes("다 열었습니다"), 60_000);
   await p.waitForTimeout(1_500);
 }
 

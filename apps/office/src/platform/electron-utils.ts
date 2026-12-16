@@ -40,6 +40,17 @@ export function safeExternalUrl(url: unknown, options?: { allowedProtocols?: rea
   }
 }
 
+// ── v0.14: the proxy of the main process's own fetch (@genoffice/electron-utils/proxy-dispatcher) ───────
+// The worker's fetch is the browser's, which follows the system proxy by itself: no proxy is read from an
+// environment and none is installed. (The original module makes a node:net BlockList as it loads; see vite.config.ts.)
+export const resolveProxyUrlFromEnv = (): string | null => null;
+export const redactProxyUrl = (proxyUrl: string) => {
+  try { const url = new URL(proxyUrl); url.username = ""; url.password = ""; return url.toString(); } catch { return ""; }
+};
+export const installProxyRoutingDispatcher = async (_options?: unknown): Promise<never> => {
+  throw new Error("Workbench에서는 쓰지 않는 기능입니다.");
+};
+
 // ── files on disk: one working copy, never shared, never changed behind the editor ─────────
 export const recordDiskState = async () => null;
 export const isModifiedSince = async () => false;
