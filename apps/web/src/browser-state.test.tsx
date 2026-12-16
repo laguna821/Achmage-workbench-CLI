@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrowserAction, BrowserDriverPoll, BrowserDriverReply, BrowserJob, BrowserJobResult, BrowserPage, BrowserPageCreate, NativeBrowserPage, Session, Work, Workspace } from "@workbench/contracts";
 import type { Api } from "./api.ts";
-import { SharedBrowser, type BrowserNative, type BrowserNativeCommand } from "./browser-state.ts";
+import { SharedBrowser, PAGE_PRESSED, type BrowserNative, type BrowserNativeCommand } from "./browser-state.ts";
+import { Popover } from "./components/Popover.tsx";
 import { BrowserView, NewBrowserDialog, BrowserSearch, openBrowserTab } from "./components/BrowserView.tsx";
 import type { WorkActions } from "./components/WorkView.tsx";
 import { initialState } from "./state.ts";
@@ -544,4 +545,121 @@ it("a resting page reads as an ordinary open page in the 새 웹 탭 list (no �
   expect(lost.textContent).toContain("연결 중단");
   fireEvent.click(resting);
   expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ pageId: "page-a" }));
+});
+
+// 0.6.4 B2: a page is hidden only by what really covers it.
+const presented = (f: ReturnType<typeof fixture>) => f.native.mock.calls.map(call => call[0]).filter((command): command is Extract<BrowserNativeCommand, { kind: "present" }> => command.kind === "present");
+const placed = (element: HTMLElement, rect: DOMRect) => {
+  vi.spyOn(element, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(element, "getClientRects").mockImplementation(() => [element.getBoundingClientRect()] as unknown as DOMRectList);
+};
+
+it("B2: a non-modal [role=dialog] in another pane leaves the page on screen; only one that overlaps it hides it", async () => {
+  const f = fixture(); await f.browser.poll();
+  const surface = document.createElement("div"), panel = document.createElement("div");
+  document.body.append(surface, panel); panel.setAttribute("role", "dialog"); panel.className = "nav-floating";
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 300, 500));
+  placed(panel, new DOMRect(700, 60, 240, 300));
+  f.browser.surface("slot", "page-a", surface, true);
+  await f.browser.present(); expect(presented(f).at(-1)!.pages[0]!.visible).toBe(true);
+  vi.mocked(panel.getBoundingClientRect).mockReturnValue(new DOMRect(200, 60, 240, 300));
+  await f.browser.present(); expect(presented(f).at(-1)!.pages[0]!.visible).toBe(false);
+  vi.mocked(panel.getBoundingClientRect).mockReturnValue(new DOMRect(700, 60, 240, 300));
+  panel.setAttribute("aria-modal", "true"); // A modal still blocks the whole window.
+  await f.browser.present(); expect(presented(f).at(-1)!.pages[0]!.visible).toBe(false);
+  surface.remove(); panel.remove();
+});
+
+it("B2: a press inside a native page closes an open popover as an outside press does", async () => {
+  const f = fixture(); await f.browser.poll();
+  const surface = document.createElement("div"); document.body.append(surface);
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 300, 500));
+  f.browser.surface("slot", "page-a", surface, true);
+  const onClose = vi.fn(), heard = vi.fn();
+  window.addEventListener(PAGE_PRESSED, heard);
+  render(<div className="anchor"><button type="button">메뉴</button><Popover open onClose={onClose} label="메뉴"><button type="button">하나</button></Popover></div>);
+  await f.browser.poll(); expect(onClose).not.toHaveBeenCalled();
+  f.setNatives([{ ...nativePage(), pressed: true } as NativeBrowserPage]);
+  await act(async () => { await f.browser.poll(); });
+  expect(heard).toHaveBeenCalledOnce(); expect((heard.mock.calls[0]![0] as CustomEvent).detail).toEqual({ pageId: "page-a" });
+  expect(onClose).toHaveBeenCalledOnce();
+  // The flag is not part of the page record handed to the gateway.
+  expect(f.endpoint.poll.mock.calls.at(-1)![0].pages[0]).not.toHaveProperty("pressed");
+  window.removeEventListener(PAGE_PRESSED, heard); surface.remove();
+});
+
+it("B2: pages stay on screen through one or two failed polls and are hidden only after three in a row", async () => {
+  const f = fixture(); await f.browser.poll();
+  const surface = document.createElement("div"); document.body.append(surface);
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 300, 500));
+  f.browser.surface("slot", "page-a", surface, true);
+  const visible = async () => { await f.browser.present(); return presented(f).at(-1)!.pages[0]!.visible; };
+  expect(await visible()).toBe(true);
+  f.endpoint.poll.mockRejectedValueOnce(new TypeError("slow")).mockRejectedValueOnce(new TypeError("slow"));
+  await f.browser.poll(); await f.browser.poll();
+  expect(await visible()).toBe(true); expect(f.browser.getState().connected).toBe(true);
+  await f.browser.poll(); // succeeds: the count starts again
+  f.endpoint.poll.mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new TypeError("lost"));
+  await f.browser.poll(); await f.browser.poll(); expect(await visible()).toBe(true);
+  await f.browser.poll(); expect(await visible()).toBe(false); expect(f.browser.getState().connected).toBe(false);
+  await f.browser.poll(); expect(await visible()).toBe(true);
+  surface.remove();
+});
+
+// 0.6.4 B3: no redraw when nothing changed.
+it("B3: a poll that brings the same pages notifies nobody and keeps the same page objects", async () => {
+  const f = fixture(); await f.browser.poll();
+  const listener = vi.fn(); f.browser.subscribe(listener);
+  const before = f.browser.getState();
+  await f.browser.poll(); await f.browser.poll();
+  expect(listener).not.toHaveBeenCalled(); expect(f.browser.getState()).toBe(before);
+  f.setNatives([{ ...nativePage(), title: "바뀐 제목" }]);
+  await f.browser.poll();
+  expect(listener).toHaveBeenCalledOnce(); expect(f.browser.getState().pages[0]!.native?.title).toBe("바뀐 제목");
+});
+
+it("B3: with no web viewport mounted nothing is laid out, and streaming text does not ask for a layout", async () => {
+  const f = fixture();
+  const stop = f.browser.start();
+  await act(async () => { await settle(); await vi.advanceTimersByTimeAsync(40); });
+  // One presentation hides whatever a previous renderer left on screen; then no more while nothing is mounted.
+  const first = presented(f).length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  expect(presented(f).length).toBe(first); expect(first).toBeLessThanOrEqual(1);
+  const surface = document.createElement("div"); document.body.append(surface);
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 300, 500));
+  const remove = f.browser.surface("slot", "page-a", surface, true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+  expect(presented(f).at(-1)!.pages[0]!.visible).toBe(true);
+  const scheduled = vi.spyOn(window, "requestAnimationFrame");
+  const log = document.createElement("p"); document.body.append(log);
+  for (let i = 0; i < 5; i++) { log.append(document.createTextNode(`토큰 ${i} `)); await Promise.resolve(); }
+  expect(scheduled).not.toHaveBeenCalled();
+  const menu = document.createElement("div"); menu.setAttribute("role", "menu"); document.body.append(menu); await Promise.resolve();
+  expect(scheduled).toHaveBeenCalled();
+  remove(); stop(); surface.remove(); log.remove(); menu.remove();
+});
+
+// 0.6.4 B1: pop-ups open (in the shell); a new-tab link opens a tab; only a refused address is listed, and the list can be emptied.
+it("B1: a new-tab link the shell hands over opens once as a web tab of the same page; nothing of it goes to the gateway", async () => {
+  const f = fixture(); await f.browser.poll();
+  const opened = vi.fn(); const off = f.browser.onOpenTab(opened);
+  f.setNatives([{ ...nativePage(), openTabs: ["https://accounts.example.com/next", "javascript:alert(1)", 7] } as unknown as NativeBrowserPage]);
+  await f.browser.poll();
+  expect(opened.mock.calls).toEqual([["page-a", "https://accounts.example.com/next"]]);
+  expect(f.endpoint.poll.mock.calls.at(-1)![0].pages[0]).not.toHaveProperty("openTabs");
+  f.setNatives([nativePage()]); await f.browser.poll();
+  expect(opened).toHaveBeenCalledOnce(); off();
+});
+
+it("B1: the 차단된 새 창 strip lists only what the shell refused and 닫기 empties it", async () => {
+  const blocked = { ...nativePage(), popups: [{ id: "p1", url: "file:///etc/passwd" }] };
+  const f = fixture([{ ...page(), native: blocked }]); f.setNatives([blocked]); await f.browser.poll();
+  await act(async () => render(<BrowserView browser={f.browser} api={f.api} state={f.state} pageId="page-a" visible parentSessionId="main" actions={f.actions} onNew={() => {}} onClosed={() => {}} onTranscript={() => {}} onOpenSession={() => {}} focusItem={null} onFocusDone={() => {}} />));
+  expect(screen.getByText("차단된 새 창")).toBeTruthy(); expect(screen.getByText("file:///etc/passwd")).toBeTruthy();
+  expect(screen.queryByText(/새 탭으로 열기/)).toBeNull();
+  f.native.mockImplementationOnce(async command => { expect(command).toEqual({ kind: "popups-clear", pageId: "page-a" }); f.setNatives([nativePage()]); return null; });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "닫기" })));
+  expect(f.native).toHaveBeenCalledWith({ kind: "popups-clear", pageId: "page-a" });
+  expect(screen.queryByText("차단된 새 창")).toBeNull();
 });

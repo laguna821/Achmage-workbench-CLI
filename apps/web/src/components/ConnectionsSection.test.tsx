@@ -207,3 +207,32 @@ it("E1: the sign-in card offers 다시 로그인 (the same connect key, on the c
   expect(screen.getByText("이 PC의 앱에서 설정 › 연결을 열어 로그인하세요.")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+// 0.6.4 B4: 설정 › 연결 shows the web tabs' sign-ins (cookie names and domains only, read by the shell).
+it("웹 탭 로그인 lists each site as 연결됨 or 로그인 안 됨 with 로그인, and says the AI's browser signs in separately", async () => {
+  const { connections } = fakeConnections(viewOf());
+  const read = vi.fn(async () => [{ domain: "google.com", name: "SID" }, { domain: "github.com", name: "user_session" }, { domain: "dropbox.com", name: "jar" }]);
+  const open = vi.fn();
+  await act(async () => { render(<ConnectionsSection connections={connections} providers={{}} engineActions={engineActions} browser={null} browserActions={{} as never} pc={pc} webTabs={{ read, open }} />); });
+  const group = screen.getByRole("region", { name: "웹 탭 로그인" });
+  const rowOf = (label: string) => within(group).getByText(label, { selector: ".settings-row *" }).closest(".settings-row") as HTMLElement;
+  for (const label of ["Google", "GitHub", "Dropbox"]) { expect(rowOf(label).textContent).toContain("연결됨"); expect(within(rowOf(label)).queryByRole("button", { name: "로그인" })).toBeNull(); }
+  for (const label of ["네이버", "Notion", "Slack", "Microsoft"]) expect(rowOf(label).textContent).toContain("로그인 안 됨");
+  expect(group.textContent).toContain("AI가 쓰는 브라우저는 로그인을 따로 보관합니다");
+  fireEvent.click(within(rowOf("Notion")).getByRole("button", { name: "로그인" }));
+  expect(open).toHaveBeenCalledWith("https://www.notion.so/login");
+  read.mockResolvedValueOnce([...await read(), { domain: "notion.so", name: "token_v2" }]);
+  await act(async () => fireEvent.click(within(group).getByRole("button", { name: "다시 확인" })));
+  expect(rowOf("Notion").textContent).toContain("연결됨");
+});
+
+it("웹 탭 로그인 says when it cannot tell, and is absent where there are no web tabs", async () => {
+  const { connections } = fakeConnections(viewOf());
+  await act(async () => { render(<ConnectionsSection connections={connections} providers={{}} engineActions={engineActions} browser={null} browserActions={{} as never} pc={pc} webTabs={{ read: async () => null, open: vi.fn() }} />); });
+  const group = screen.getByRole("region", { name: "웹 탭 로그인" });
+  expect(group.textContent).toContain("웹 탭을 하나 열어 두면 확인합니다.");
+  expect(within(group).queryByText("Google")).toBeNull();
+  cleanup();
+  await section(connections);
+  expect(screen.queryByRole("region", { name: "웹 탭 로그인" })).toBeNull();
+});

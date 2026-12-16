@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AGY_OWN_TOOLS, type AgentBrowserStatus, type ChannelsState, type ConnectionCell, type ConnectionRow, type ConnectionsView, type ImageUploadView, type Provider, type ProviderStatus } from "@workbench/contracts";
+import { AGY_OWN_TOOLS, SIGN_IN_SITES, signedIn, type AgentBrowserStatus, type CookieMark, type ChannelsState, type ConnectionCell, type ConnectionRow, type ConnectionsView, type ImageUploadView, type Provider, type ProviderStatus } from "@workbench/contracts";
 import type { DropboxState } from "../../../../packages/contracts/src/dropbox.ts";
 import type { TailscaleState } from "../host-connections.ts";
 import { ENGINE_NAME, ENGINES, STATE_TONE, STATE_WORD, type ConnectionsApi } from "../connections.ts";
@@ -74,7 +74,14 @@ export type PcActions = {
   onEngines(): void;
 };
 
-export function ConnectionsSection({ connections, providers, engineActions, gemini, browser, browserActions, pc, copyMcp, startNew = false }: {
+/** 웹 탭 로그인 (0.6.4 B4): what the web tabs' profile is signed in to, read by the desktop shell (names and domains only). */
+export type WebTabSignIns = {
+  read(): Promise<CookieMark[] | null>;
+  /** Opens a site's sign-in page in a web tab. */
+  open(url: string): void;
+};
+
+export function ConnectionsSection({ connections, providers, engineActions, gemini, browser, browserActions, pc, copyMcp, startNew = false, webTabs }: {
   connections: ConnectionsApi;
   providers: Partial<Record<Provider, ProviderStatus>>;
   engineActions: EngineActions;
@@ -86,6 +93,8 @@ export function ConnectionsSection({ connections, providers, engineActions, gemi
   copyMcp?: (name: string, to: "claude" | "codex") => Promise<void>;
   /** Opened from the key button's 새로 연결. */
   startNew?: boolean;
+  /** Absent where there are no web tabs (a phone, a detached session window). */
+  webTabs?: WebTabSignIns;
 }) {
   const view = connections.view;
   const [adding, setAdding] = useState(startNew);
@@ -191,8 +200,28 @@ export function ConnectionsSection({ connections, providers, engineActions, gemi
         : <SettingsRow label="Codex 계정 커넥터" hint={view.codexAppsNote ?? "Codex 계정 커넥터 목록을 읽는 중입니다."} />) : null}
     </SettingsGroup>
 
+    {webTabs ? <WebTabGroup webTabs={webTabs} /> : null}
+
     <PcGroup api={connections} browser={browser} browserActions={browserActions} pc={pc} />
   </>;
+}
+
+/** 웹 탭 로그인: each known site, 연결됨 or 로그인 안 됨 with 「로그인」. Sign-ins live in the web tabs' profile and outlast restarts. */
+function WebTabGroup({ webTabs }: { webTabs: WebTabSignIns }) {
+  const [cookies, setCookies] = useState<CookieMark[] | null | undefined>(undefined);
+  const [problem, setProblem] = useState("");
+  const read = () => { setProblem(""); void webTabs.read().then(setCookies, (reason) => { setCookies(null); setProblem(fail(reason)); }); };
+  useEffect(read, []); // eslint-disable-line react-hooks/exhaustive-deps -- read when the page opens; 다시 확인 reads again
+  return <SettingsGroup title="웹 탭 로그인" action={<button type="button" className="text-button" disabled={cookies === undefined} onClick={read}>다시 확인</button>}>
+    <p className="conn-note">웹 탭에서 로그인한 사이트입니다. 앱을 다시 시작해도 로그인이 남습니다. AI가 쓰는 브라우저는 로그인을 따로 보관합니다.</p>
+    {problem ? <p className="settings-error" role="alert">{problem}</p> : null}
+    {cookies === null && !problem ? <SettingsRow label="웹 탭 로그인" hint="웹 탭을 하나 열어 두면 확인합니다." /> : null}
+    {cookies === null ? null : SIGN_IN_SITES.map((site) => {
+      const on = cookies ? signedIn(site, cookies) : false;
+      return <SettingsRow key={site.id} label={site.label} state={cookies === undefined ? { text: "확인 중" } : on ? { text: "연결됨", tone: "ok" } : { text: "로그인 안 됨" }}
+        control={cookies && !on ? <button type="button" className="button small" onClick={() => webTabs.open(site.signInUrl)}>로그인</button> : undefined} />;
+    })}
+  </SettingsGroup>;
 }
 
 /** Each engine as a whole: load the person's tools at all (0.5.3's switch), and their hooks. */

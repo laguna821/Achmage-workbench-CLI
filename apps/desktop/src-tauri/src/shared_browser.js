@@ -25,6 +25,10 @@
     else if (control.owner !== 'human') control = { generation: control.generation + 1, owner: 'human' };
   };
   for (const name of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(name, human, { capture: true, passive: true });
+  // A press in this page never reaches the app's own document, so its popovers and menus could not tell an outside
+  // press. It is handed over with the next state read (`pressed`) and replayed there as one.
+  let pressed = false;
+  window.addEventListener('pointerdown', event => { if (event.isTrusted) pressed = true; }, { capture: true, passive: true });
   // The app's bookmark keys, Ctrl/⌘+D and Ctrl/⌘+Shift+B, while this page has the keyboard: the native view
   // keeps key events from the app, so they are taken here (the page's own use of them loses, as in a browser)
   // and handed over with the next state read (`keys`). Read by the physical key, so a Korean input mode works.
@@ -121,7 +125,7 @@
     return { control };
   };
   Object.defineProperty(window, '__ACHMAGE_PAGE__', { value: Object.freeze({
-    state: wanted => { refreshDocument(); return { control: bind(wanted), interactionAt, keys: takeKeys(), ...metadata() }; },
+    state: wanted => { refreshDocument(); const wasPressed = pressed; pressed = false; return { control: bind(wanted), interactionAt, keys: takeKeys(), pressed: wasPressed, ...metadata() }; },
     run: (action, wanted, expectedNonce) => {
       refreshDocument();
       try { const result = run(action, wanted, expectedNonce); refreshDocument(); return { ...result, ...metadata() }; }

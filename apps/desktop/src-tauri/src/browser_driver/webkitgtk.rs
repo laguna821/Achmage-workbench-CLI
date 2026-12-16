@@ -4,7 +4,7 @@ use serde_json::json;
 use tauri::Webview;
 use gtk::glib::prelude::*;
 use gtk::prelude::*;
-use webkit2gtk::{Download, DownloadExt, PermissionRequest, PermissionRequestExt, URIRequestExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt};
+use webkit2gtk::{Download, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PermissionRequest, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, URIRequestExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt, WindowPropertiesExt};
 use super::{Page, new_id, now};
 
 type Pages = Arc<Mutex<HashMap<String, Page>>>;
@@ -233,4 +233,39 @@ pub async fn cancel_download(view: Webview, pages: Pages, page_id: String, downl
         }).map_err(|error| error.to_string())?;
         rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "다운로드 취소 결과를 확인하지 못했습니다.".to_string())?
     }).await.map_err(|error| error.to_string())?
+}
+
+/// WebKit asks a new-window policy for a link with a target before it creates a window; `window.open` creates one
+/// without asking. A clicked link is taken here (as a web tab, no opener needed) and the window is not made.
+/// wry's own policy handler answers only navigation decisions and passes this one on.
+pub fn route_link_tabs(view: &Webview, open: impl Fn(&str) + Send + 'static) -> Result<(), String> {
+    view.with_webview(move |native| {
+        native.inner().connect_decide_policy(move |_, decision, kind| {
+            if !matches!(kind, PolicyDecisionType::NewWindowAction) { return false; }
+            let Some(action) = decision.dynamic_cast_ref::<NavigationPolicyDecision>().and_then(|decision| decision.navigation_action()) else { return false; };
+            if !matches!(action.navigation_type(), NavigationType::LinkClicked) { return false; }
+            let Some(url) = action.request().and_then(|request| request.uri()) else { return false; };
+            open(url.as_str());
+            decision.ignore();
+            true
+        });
+    }).map_err(|error| error.to_string())
+}
+
+pub fn popup_opened(window: &tauri::WebviewWindow) {
+    let target = window.clone();
+    let _ = window.with_webview(move |native| {
+        let webview = native.inner();
+        let closing = target.clone();
+        // wry destroys only the view on window.close(); the empty window goes too, after this signal.
+        webview.connect_close(move |_| { let closing = closing.clone(); gtk::glib::idle_add_local_once(move || { let _ = closing.destroy(); }); });
+        let sizing = target;
+        webview.connect_ready_to_show(move |view| {
+            let Some(properties) = view.window_properties() else { return };
+            let geometry = properties.geometry();
+            if geometry.width() >= 200 && geometry.height() >= 150 {
+                let _ = sizing.set_size(tauri::LogicalSize::new(f64::from(geometry.width().min(1600)), f64::from(geometry.height().min(1200))));
+            }
+        });
+    });
 }

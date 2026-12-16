@@ -25,7 +25,7 @@ import { EventHub } from "./components/EventHub.tsx";
 import { PhoneMessenger } from "./components/PhoneMessenger.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
 import { AttentionInbox, CompletionNotifications, EngineDrawings, ShownPanels, ShownPanelsContext, completionSurface, sessionsOnScreen, visibleSessionIds, watchAttentionPresence } from "./completion-notifications.ts";
-import { SharedBrowser, type BrowserNativeCommand } from "./browser-state.ts";
+import { SharedBrowser, isPagePress, type BrowserNativeCommand } from "./browser-state.ts";
 import { BrowserView, NewBrowserDialog, openBrowserTab, type BrowserTarget } from "./components/BrowserView.tsx";
 import type { AttentionPayload, SequencedEvent } from "@workbench/contracts";
 import { useOfficeControl } from "./office-control.ts";
@@ -419,7 +419,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const seenAgentPages = useRef(new Set<string>());
   const lastNativeInteraction = useRef(0), lastDomInteraction = useRef(0);
   useEffect(() => {
-    const remember = () => { lastDomInteraction.current = Date.now(); };
+    // A press inside a native page, replayed for the outside-press handlers, is not the person using the app's own DOM.
+    const remember = (event: Event) => { if (!isPagePress(event)) lastDomInteraction.current = Date.now(); };
     window.addEventListener("pointerdown", remember, true); window.addEventListener("keydown", remember, true);
     return () => { window.removeEventListener("pointerdown", remember, true); window.removeEventListener("keydown", remember, true); };
   }, []);
@@ -2182,6 +2183,17 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     } catch (error) { fail(error); return false; }
     finally { browserOpening.current = false; }
   };
+  // B1: a link a web page opens in a new tab (target=_blank) opens as a web tab in that page's pane, one after another.
+  useEffect(() => {
+    let queue: Promise<unknown> = Promise.resolve();
+    return sharedBrowser.onOpenTab((pageId, url) => {
+      queue = queue.then(() => {
+        const page = sharedBrowser.getState().pages.find(entry => entry.pageId === pageId);
+        const paneId = findTab(layoutRef.current, `browser:${pageId}`)?.pane.id ?? layoutRef.current.focus;
+        return openBrowserRef.current(paneId, { workspaceId: page?.workspaceId, profileId: page?.profileId, url, ...(page?.workId ? { workId: page.workId } : {}) });
+      }).catch(() => {});
+    });
+  }, [sharedBrowser]);
   /**
    * "새 프로젝트…" makes the project at once (it used to lead to home's input, where nothing visibly happened; the owner,
    * 2026-11-15): it opens, and its row in the list waits for its name. In a folder (a folder's "이 폴더에 새 프로젝트",
@@ -3398,6 +3410,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const closeSettings = () => { setSettingsAt(null); setSheet(null); setSettingsListFirst(false); setMessengerKind(null); setConnectionsNew(false); };
   /** A setting that opens its own dialog: 설정 closes first (no dialog on top of a dialog); it reopens on the same section. */
   const fromSettings = (open: () => void) => () => { closeSettings(); open(); };
+  // 설정 › 연결 › 웹 탭 로그인 (B4): the default web-tab profile's sign-ins; 「로그인」 opens the site in a web tab.
+  const webTabSignIns = { read: () => sharedBrowser.signIns("default"), open: (url: string) => fromSettings(() => { void openBrowserRef.current(layoutRef.current.focus, { url, profileId: "default" }); })() };
   // 설정 › AI 엔진 › Gemini: 설치 and 로그인 open a terminal tab the person sees (Google's installer, agy's own sign-in).
   const geminiActions: GeminiActions = {
     settings: (patch) => void api?.setGemini(patch).catch(fail),
@@ -3457,7 +3471,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         gemini={geminiActions} browser={state.browser} browserActions={browserActions} startNew={connectionsNew}
         copyMcp={async (name, to) => { await api.copyMcp(name, to); setToast(`${to === "claude" ? "Claude" : "Codex"}에 ${name}을(를) 추가했습니다. 새 대화부터 쓸 수 있습니다.`); }}
         pc={{ onMessenger: () => showSettingsSection("messenger"), onDevices: () => showSettingsSection("devices"), onDropbox: fromSettings(() => setDropboxOpen(true)),
-          onImageUpload: fromSettings(() => setImageUploadOpen(true)), onEngines: () => showSettingsSection("engines") }} />
+          onImageUpload: fromSettings(() => setImageUploadOpen(true)), onEngines: () => showSettingsSection("engines") }}
+        webTabs={sharedBrowser.available ? webTabSignIns : undefined} />
         : <p className="settings-lead">이 기기에서는 연결을 바꿀 수 없습니다. 작업하는 PC의 앱에서 설정하세요.</p>;
       case "devices": return <DevicesSection local={!api.isRemote} panel={devicePanel?.()} onConnections={onConnections ? fromSettings(onConnections) : undefined}
         onPush={fromSettings(() => setPushSettingsOpen(true))} onMessenger={api.isRemote ? undefined : () => showSettingsSection("messenger")} />;

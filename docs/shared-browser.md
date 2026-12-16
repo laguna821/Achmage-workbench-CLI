@@ -12,7 +12,15 @@ The new-tab menu and workspace menu open the shared page with address/history/pr
 
 Native actions use a document nonce, navigation revision and stable element references. A changed document or disconnected element rejects a stale action. Human control increments a generation. A trusted pointer/key/wheel event inside the page revokes AI control before the event acts; queued AI actions check the fence in the document. UI presence is not this authority. Native interaction timestamps also identify the pane the person actually used.
 
-Untrusted remote pages receive no Workbench command capability. The capability binds trusted webview labels, not the containing main window. App commands are enumerated in `AppManifest`, including the previously omitted attention commands. Navigation is restricted to HTTP(S), excludes the local app origin, and cannot expose local files. The existing `office_browser` converter policy is unchanged. Popups are denied and offered as explicit new-page links.
+Untrusted remote pages receive no Workbench command capability. The capability binds trusted webview labels, not the containing main window. App commands are enumerated in `AppManifest`, including the previously omitted attention commands. Navigation is restricted to HTTP(S), excludes the local app origin, and cannot expose local files. The existing `office_browser` converter policy is unchanged.
+
+## New windows and pop-ups (0.6.4)
+
+A new-window request whose address fails the same navigation rule (`allowed_url`: not HTTP(S), carries credentials, or the app's own gateway origin) is denied and listed in the tab's 「차단된 새 창」 strip until the person presses 닫기. An allowed request opens as follows:
+
+- `window.open` (a sign-in pop-up): a related window (`NewWindowResponse::Create`, `WebviewWindowBuilder::window_features` → related view on Linux, the opener's WebView2 environment on Windows, its WK configuration on macOS). It shares the tab's web process and profile, so `window.opener`/`postMessage` work and the sign-in's cookies land in the tab's profile. It is labelled `wb-popup:<pageId>:<n>`, which no capability names, so it has no Workbench command; it gets no page-control script; it keeps the tab's navigation rule; it is transient for (owned by / a child of) the main window; and it is destroyed when its opener's tab closes or rests, or the app exits. On Linux it follows the size the page asked for at `ready-to-show` and closes on `window.close()`.
+- A clicked `target=_blank` link (Linux only): WebKit asks a new-window policy before it creates a window; that policy is ignored and the address opens as a Workbench web tab in the same pane (handed over with the next listing as `openTabs`).
+- Windows and macOS: the pinned Tauri/Wry pass only the address, size and opener, so a link and `window.open` cannot be told apart there; every allowed new window opens as a related pop-up window.
 
 ## Downloads and site permissions
 

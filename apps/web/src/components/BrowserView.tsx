@@ -274,7 +274,8 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
     {marks.bar}
     {error || data.error || page?.error ? <p role="alert" className="browser-error">{error || data.error || page?.error}</p> : null}
     {pending ? <div className="browser-pending" role="status">앞선 동작 결과 확인 중 <button type="button" className="button small" disabled={busy} onClick={() => void run(async () => { const result = await browser.reconcile(pageId); if (!result) throw new Error("아직 실행 결과를 기다리고 있습니다."); if (result.error) throw new Error(result.error); })}>결과 다시 확인</button>{pending.status === "unknown" ? <button type="button" className="ghost-button small" disabled={busy} onClick={() => { browser.dismissPending(pageId); setError("결과 확인을 끝냈습니다. 이전 동작을 다시 실행하지 않았습니다."); }}>페이지를 직접 확인했어요</button> : null}</div> : null}
-    {page?.native?.popups.length ? <div className="browser-popups"><span>차단된 새 창</span>{page.native.popups.map(popup => <button type="button" className="text-button" key={popup.id} title={popup.url} onClick={() => onNew({ workspaceId: page.workspaceId, profileId: page.profileId, url: popup.url })}>{popup.url} · 새 탭으로 열기</button>)}</div> : null}
+    {/* B1: allowed pop-ups open as windows and new-tab links as tabs; only an address the app refuses is listed here. */}
+    {page?.native?.popups.length ? <div className="browser-popups" role="status"><span>차단된 새 창</span>{page.native.popups.map(popup => <span className="browser-popup-url" key={popup.id} title={popup.url}>{popup.url}</span>)}<button type="button" className="text-button" onClick={() => void browser.dismissPopups(pageId).catch(reason => setError(message(reason)))}>닫기</button></div> : null}
     <div className="browser-content">
       <div ref={viewport} className="browser-viewport" aria-label="웹 페이지 표시 영역">
         {ready && blank ? <div className="browser-blank"><h2>새 웹 탭</h2><BrowseStart autoFocus={visible} disabled={busy || !!pending} onSearch={async input => {

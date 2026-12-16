@@ -1,9 +1,9 @@
 //! Visible web pages use separate, unprivileged native child webviews. The Office converter stays isolated.
-use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{Manager, Webview, WebviewUrl, LogicalPosition, LogicalSize};
-use tauri::webview::{WebviewBuilder, NewWindowResponse, PageLoadEvent, PermissionResponse};
+use tauri::{Manager, Webview, WebviewUrl, WebviewWindowBuilder, LogicalPosition, LogicalSize};
+use tauri::webview::{WebviewBuilder, NewWindowFeatures, NewWindowResponse, PageLoadEvent, PermissionResponse};
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use tauri::webview::DownloadEvent;
 
@@ -32,10 +32,128 @@ pub struct SharedBrowser {
     capturing: Mutex<HashSet<String>>,
     queues: Mutex<HashMap<String, Arc<tauri::async_runtime::Mutex<()>>>>,
     permission_store: Mutex<Option<Arc<platform::permissions::Store>>>,
+    /// B1: links a page opened in a new tab, handed to the app with the next listing (`openTabs`) and not kept.
+    tab_requests: Mutex<HashMap<String, Vec<String>>>,
 }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 fn identifier(value: &str) -> bool { !value.is_empty() && value.len() <= 160 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
 fn label(id: &str) -> String { format!("wb-page-{id}") }
+/// Pop-up windows a tab's pages opened: `wb-popup:<pageId>:<n>`. `:` never occurs in a page id (`identifier`), so the
+/// prefix names exactly one tab's windows. No capability lists this label (capabilities/*.json name `main` and
+/// `session-*`) and no remote URL pattern admits a web origin, so a pop-up is ordinary web content without app commands.
+const POPUP_PREFIX: &str = "wb-popup:";
+static POPUP_SERIAL: AtomicU64 = AtomicU64::new(1);
+fn popup_label(page_id: &str) -> String { format!("{POPUP_PREFIX}{page_id}:{}", POPUP_SERIAL.fetch_add(1, Ordering::Relaxed)) }
+fn popup_of(label: &str, page_id: &str) -> bool { label.strip_prefix(POPUP_PREFIX).and_then(|rest| rest.strip_prefix(page_id)).is_some_and(|rest| rest.starts_with(':')) }
+/// A new window the app refuses (allowed_url): listed in the tab's 「차단된 새 창」 strip until the person dismisses it.
+fn record_blocked_window(app: &tauri::AppHandle, page_id: &str, url: &str) {
+    if let Some(page) = app.state::<SharedBrowser>().pages.lock().unwrap().get_mut(page_id) {
+        if page.popups.len() >= 20 { page.popups.remove(0); }
+        let shown: String = url.chars().take(2048).collect();
+        page.popups.push(json!({"id":format!("{}-{}", now(), page.popups.len()), "url":shown}));
+    }
+}
+/// B1: a link with target=_blank (no opener needed) opens as a Workbench web tab in the same pane.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn request_tab(app: &tauri::AppHandle, page_id: &str, url: &str) {
+    if allowed_url(app, url).is_err() || url == "about:blank" { record_blocked_window(app, page_id, url); return; }
+    let state = app.state::<SharedBrowser>(); let mut requests = state.tab_requests.lock().unwrap();
+    let queue = requests.entry(page_id.to_string()).or_default();
+    if queue.len() < 20 { queue.push(url.to_string()); }
+}
+/// B1: a `window.open` pop-up (a sign-in window) opens as a related window: same web process and profile as its opener,
+/// so `window.opener` and `postMessage` work and it can finish and close itself. It keeps the tab's navigation rule, has
+/// no page-control script and no app commands, and is closed with its opener's tab (`close_popups`) or the app.
+fn open_popup(app: &tauri::AppHandle, root: &str, url: &url::Url, features: NewWindowFeatures) -> NewWindowResponse<tauri::Wry> {
+    if allowed_url(app, url.as_str()).is_err() { record_blocked_window(app, root, url.as_str()); return NewWindowResponse::Deny; }
+    let Some(main) = app.get_webview_window("main") else { record_blocked_window(app, root, url.as_str()); return NewWindowResponse::Deny; };
+    let nav_app = app.clone(); let nested_app = app.clone(); let nested_root = root.to_string();
+    let title = url.host_str().unwrap_or("새 창").to_string();
+    // Tauri leaves an initial about:blank unloaded; WebKit/WebView2/WK load the requested address into the returned view.
+    let builder = WebviewWindowBuilder::new(app, popup_label(root), WebviewUrl::External(url::Url::parse("about:blank").expect("about:blank")))
+        .title(title)
+        // Linux reports no size here (the page's size arrives with ready-to-show, see platform::popup_opened).
+        .inner_size(520.0, 680.0)
+        .disable_drag_drop_handler()
+        .on_navigation(move |target| allowed_url(&nav_app, target.as_str()).is_ok())
+        .on_document_title_changed(|window, title| { let _ = window.set_title(&title.chars().take(300).collect::<String>()); })
+        .on_new_window(move |target, features| open_popup(&nested_app, &nested_root, &target, features))
+        .window_features(features);
+    // Transient for (Linux) / owned by (Windows) / child of (macOS) the main window: it stays above it.
+    let built = builder.parent(&main).and_then(|builder| builder.build());
+    match built {
+        Ok(window) => {
+            platform::popup_opened(&window);
+            NewWindowResponse::Create { window }
+        }
+        Err(error) => {
+            if let Some(page) = app.state::<SharedBrowser>().pages.lock().unwrap().get_mut(root) { page.error = Some(format!("새 창을 열지 못했습니다: {error}")); }
+            NewWindowResponse::Deny
+        }
+    }
+}
+/// B4: the only domains whose cookie NAMES leave the shell (the sites of packages/contracts/src/sign-in-sites.ts).
+/// A cookie's value never leaves this module.
+const SIGN_IN_DOMAINS: [&str; 9] = ["google.com", "naver.com", "github.com", "dropbox.com", "notion.so", "notion.com", "slack.com", "microsoftonline.com", "live.com"];
+fn sign_in_domain(domain: &str) -> Option<String> {
+    let host = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    SIGN_IN_DOMAINS.iter().any(|site| host == *site || host.ends_with(&format!(".{site}"))).then_some(host)
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cookie_mark(seen: &mut HashSet<(String, String)>, marks: &mut Vec<Value>, domain: &str, name: &str) {
+    let Some(domain) = sign_in_domain(domain) else { return };
+    if name.is_empty() || name.len() > 128 || marks.len() >= 400 { return; }
+    if seen.insert((domain.clone(), name.to_string())) { marks.push(json!({"domain":domain,"name":name})); }
+}
+/// WebKitGTK keeps a profile's cookies in a Mozilla cookies.txt ("cookies", wry's Text storage): domain, subdomains,
+/// path, secure, expiry, name, value. Only the domain and name of the sign-in sites' unexpired cookies are taken.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cookie_marks(text: &str, now_secs: i64) -> Vec<Value> {
+    let (mut seen, mut marks) = (HashSet::new(), Vec::new());
+    for line in text.lines() {
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 7 { continue; }
+        if fields[4].trim().parse::<i64>().is_ok_and(|at| at != 0 && at < now_secs) { continue; }
+        cookie_mark(&mut seen, &mut marks, fields[0], fields[5]);
+    }
+    marks
+}
+/// B4: which sign-in cookies (domain and name only) a web-tab profile holds. Linux reads the profile's cookie file, so
+/// this works with no tab open; Windows/macOS ask a live tab of that profile (`null` when none is open).
+async fn sign_ins(app: &tauri::AppHandle, profile: &str) -> Result<Value, String> {
+    if !identifier(profile) || profile.len() > 80 { return Err("웹 탭 프로필이 올바르지 않습니다.".into()); }
+    #[cfg(target_os = "linux")]
+    {
+        let file = app.path().app_local_data_dir().map_err(|error| error.to_string())?.join("browser-profiles").join(profile).join("cookies");
+        let text = match std::fs::read_to_string(&file) { Ok(text) => text, Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(), Err(error) => return Err(error.to_string()) };
+        Ok(json!({"profileId":profile,"cookies":cookie_marks(&text, (now() / 1000) as i64),"checkedAt":now()}))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        const SITES: [&str; 10] = ["https://accounts.google.com/", "https://mail.google.com/", "https://nid.naver.com/", "https://github.com/", "https://www.dropbox.com/", "https://www.notion.so/", "https://www.notion.com/", "https://app.slack.com/", "https://login.microsoftonline.com/", "https://login.live.com/"];
+        let open = app.state::<SharedBrowser>().pages.lock().unwrap().values().find(|page| page.profile_id == profile).map(|page| label(&page.page_id));
+        let Some(view) = open.and_then(|label| app.get_webview(&label)) else { return Ok(json!({"profileId":profile,"cookies":null,"checkedAt":now()})); };
+        // WebView2 deadlocks if cookies are read on the UI thread; this runs on a blocking worker.
+        let marks = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<Value>, String> {
+            let (mut seen, mut marks) = (HashSet::new(), Vec::new());
+            for site in SITES {
+                let url = url::Url::parse(site).map_err(|error| error.to_string())?;
+                for cookie in view.cookies_for_url(url.clone()).map_err(|error| error.to_string())? {
+                    let domain = cookie.domain().map(str::to_string).unwrap_or_else(|| url.host_str().unwrap_or_default().to_string());
+                    cookie_mark(&mut seen, &mut marks, &domain, cookie.name());
+                }
+            }
+            Ok(marks)
+        }).await.map_err(|error| error.to_string())??;
+        Ok(json!({"profileId":profile,"cookies":marks,"checkedAt":now()}))
+    }
+}
+/// The pop-up windows a tab opened close with the tab.
+fn close_popups(app: &tauri::AppHandle, page_id: &str) {
+    for (label, window) in app.webview_windows() { if popup_of(&label, page_id) { let _ = window.destroy(); } }
+}
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> { value[key].as_str().ok_or_else(|| format!("잘못된 브라우저 입력: {key}")) }
 fn allowed_url(app: &tauri::AppHandle, raw: &str) -> Result<url::Url, String> {
     if raw == "about:blank" { return url::Url::parse(raw).map_err(|error| error.to_string()); }
@@ -115,7 +233,7 @@ async fn create(app: &tauri::AppHandle, caller: &Webview, command: &Value) -> Re
     let nav_app = app.clone();
     let load_pages = pages.clone(); let load_id = id.clone();
     let title_pages = pages.clone(); let title_id = id.clone();
-    let popup_pages = pages.clone(); let popup_id = id.clone(); let popup_app = app.clone();
+    let popup_id = id.clone(); let popup_app = app.clone();
     let permission_pages = pages.clone(); let permission_id = id.clone();
     let mut builder = WebviewBuilder::new(label(&id), WebviewUrl::External(url))
         .initialization_script(SCRIPT)
@@ -136,15 +254,9 @@ async fn create(app: &tauri::AppHandle, caller: &Webview, command: &Value) -> Re
             }
         })
         .on_document_title_changed(move |_, title| { if let Some(page) = title_pages.lock().unwrap().get_mut(&title_id) { page.title = if page.url == "about:blank" { "새 탭".into() } else { title.chars().take(300).collect() }; } })
-        .on_new_window(move |url, _| {
-            if allowed_url(&popup_app, url.as_str()).is_ok() {
-                if let Some(page) = popup_pages.lock().unwrap().get_mut(&popup_id) {
-                    if page.popups.len() >= 20 { page.popups.remove(0); }
-                    page.popups.push(json!({"id":format!("{}-{}", now(), page.popups.len()), "url":url.as_str()}));
-                }
-            }
-            NewWindowResponse::Deny
-        })
+        // B1: on Linux a target=_blank link is taken earlier (platform::route_link_tabs) and opens as a web tab; what
+        // reaches this is window.open (or, on Windows and macOS, which cannot tell the two apart, every new window).
+        .on_new_window(move |url, features| open_popup(&popup_app, &popup_id, &url, features))
         .on_permission_request(move |_, kind| {
             #[cfg(target_os = "linux")]
             { let _ = (&permission_pages, &permission_id, kind); PermissionResponse::Default }
@@ -185,6 +297,9 @@ async fn create(app: &tauri::AppHandle, caller: &Webview, command: &Value) -> Re
     match result {
         Ok(view) => {
             if let Err(error) = platform::attach(&view, pages.clone(), id.clone()) { let _ = view.close(); pages.lock().unwrap().remove(&id); return Err(error); }
+            #[cfg(target_os = "linux")]
+            { let tab_app = app.clone(); let tab_id = id.clone();
+              if let Err(error) = platform::route_link_tabs(&view, move |url| request_tab(&tab_app, &tab_id, url)) { let _ = view.close(); pages.lock().unwrap().remove(&id); return Err(error); } }
             if let Some(url) = explicit_blank {
                 if let Err(error) = view.navigate(url) { let _ = view.close(); pages.lock().unwrap().remove(&id); return Err(error.to_string()); }
             }
@@ -332,7 +447,7 @@ async fn execute_inner(app: &tauri::AppHandle, job: &Value) -> Result<Value, Str
             let checked = evaluate(view.clone(), script).await?;
             if let Some(error) = checked["error"].as_str() { return Err(error.into()); }
         }
-        "close" => { platform::detach(&view, page_id)?; view.close().map_err(|e| e.to_string())?; app.state::<SharedBrowser>().pages.lock().unwrap().remove(page_id); return Ok(json!({"id":id,"pageId":page_id})); }
+        "close" => { close_popups(app, page_id); platform::detach(&view, page_id)?; view.close().map_err(|e| e.to_string())?; app.state::<SharedBrowser>().pages.lock().unwrap().remove(page_id); app.state::<SharedBrowser>().tab_requests.lock().unwrap().remove(page_id); return Ok(json!({"id":id,"pageId":page_id})); }
         "snapshot" | "read" | "control" | "click" | "fill" | "select" | "press" | "press-page" | "scroll" => (),
         _ => return Err("지원하지 않는 웹 동작입니다.".into()),
     }
@@ -363,6 +478,8 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
             if !identifier(id) || !identifier(profile) { return Err("웹 탭 식별자가 올바르지 않습니다.".into()); }
             if let Ok(page) = current(&app, id) {
                 if page.profile_id != profile { return Err("다른 프로필의 웹 탭입니다.".into()); }
+                close_popups(&app, id);
+                app.state::<SharedBrowser>().tab_requests.lock().unwrap().remove(id);
                 if let Some(view) = app.get_webview(&label(id)) {
                     platform::detach(&view, id)?;
                     view.close().map_err(|error| error.to_string())?;
@@ -412,6 +529,14 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
             } }
             Ok(json!(current(&app, id)?))
         }
+        "sign-ins" => sign_ins(&app, field(&command, "profileId")?).await,
+        // B1: the person dismissed the 「차단된 새 창」 strip; it no longer keeps the tab awake.
+        "popups-clear" => {
+            let id = field(&command, "pageId")?;
+            if !identifier(id) { return Err("웹 탭 식별자가 올바르지 않습니다.".into()); }
+            if let Some(page) = app.state::<SharedBrowser>().pages.lock().unwrap().get_mut(id) { page.popups.clear(); }
+            Ok(Value::Null)
+        }
         "download-cancel" => {
             let id = field(&command, "pageId")?.to_string(); let download_id = field(&command, "downloadId")?.to_string();
             if current(&app, &id)?.control.owner != "human" { return Err("직접 조작으로 전환한 뒤 다운로드를 취소해 주세요.".into()); }
@@ -422,21 +547,30 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
         "list" => {
             let pages: Vec<Page> = app.state::<SharedBrowser>().pages.lock().unwrap().values().cloned().collect();
             let mut keys: HashMap<String, Vec<String>> = HashMap::new();
+            let mut pressed: HashSet<String> = HashSet::new();
             for page in pages {
                 if let Some(view) = app.get_webview(&label(&page.page_id)) {
                     // User input happens only on a visible page. Hidden pages keep the actual DOM/run.
                     if page.visible && !page.loading {
                         if let Ok(value) = evaluate(view, api_expression(&format!("api.state({})", json!(page.control)))).await {
                             update_control(&app, &page.page_id, &value);
-                            let pressed = forwarded_keys(&value);
-                            if !pressed.is_empty() { keys.insert(page.page_id.clone(), pressed); }
+                            let forwarded = forwarded_keys(&value);
+                            if !forwarded.is_empty() { keys.insert(page.page_id.clone(), forwarded); }
+                            // A press inside the page: only the flag, no position or target, goes to the app.
+                            if value["pressed"] == true { pressed.insert(page.page_id.clone()); }
                         }
                     }
                 } else { app.state::<SharedBrowser>().pages.lock().unwrap().remove(&page.page_id); }
             }
             // Keys go out with this one listing only (they are not kept on the page record).
             let mut listed: Vec<Value> = app.state::<SharedBrowser>().pages.lock().unwrap().values().map(|page| json!(page)).collect();
-            for entry in listed.iter_mut() { if let Some(pressed) = entry["pageId"].as_str().and_then(|id| keys.remove(id)) { entry["keys"] = json!(pressed); } }
+            let mut tabs = std::mem::take(&mut *app.state::<SharedBrowser>().tab_requests.lock().unwrap());
+            for entry in listed.iter_mut() {
+                let Some(id) = entry["pageId"].as_str().map(str::to_string) else { continue };
+                if let Some(forwarded) = keys.remove(&id) { entry["keys"] = json!(forwarded); }
+                if pressed.contains(&id) { entry["pressed"] = json!(true); }
+                if let Some(urls) = tabs.remove(&id) { entry["openTabs"] = json!(urls); }
+            }
             Ok(Value::Array(listed))
         }
         "present" => {
@@ -475,5 +609,41 @@ mod tests {
         assert_eq!(forwarded_keys(&json!({"keys":["bookmark","bookmark","bookmark","bookmark","bookmark","bookmark"]})).len(), 4);
         assert!(forwarded_keys(&json!({"keys":"bookmark"})).is_empty());
         assert!(forwarded_keys(&json!({"url":"https://a.example/"})).is_empty());
+    }
+
+    #[test]
+    fn only_sign_in_cookie_names_and_domains_are_taken_never_values() {
+        let file = "# Netscape HTTP Cookie File\n\
+#HttpOnly_.google.com\tTRUE\t/\tTRUE\t4102444800\tSID\tsecret-google-value\n\
+github.com\tFALSE\t/\tTRUE\t4102444800\tuser_session\tsecret-github-value\n\
+.evilgoogle.com\tTRUE\t/\tTRUE\t4102444800\tSID\tx\n\
+.example.com\tTRUE\t/\tFALSE\t4102444800\ttrack\ty\n\
+.dropbox.com\tTRUE\t/\tTRUE\t1000\tjar\texpired\n\
+.slack.com\tTRUE\t/\tTRUE\t0\td\tsession\n\
+broken line\n";
+        let marks = cookie_marks(file, 2_000_000_000);
+        assert_eq!(marks, vec![json!({"domain":"google.com","name":"SID"}), json!({"domain":"github.com","name":"user_session"}), json!({"domain":"slack.com","name":"d"})]);
+        assert!(!serde_json::to_string(&marks).unwrap().contains("secret"));
+        assert_eq!(sign_in_domain(".Accounts.Google.com").as_deref(), Some("accounts.google.com"));
+        assert_eq!(sign_in_domain("google.com.evil.example"), None);
+    }
+
+    #[test]
+    fn a_pop_up_label_belongs_to_exactly_one_tab_and_matches_no_capability() {
+        let label = popup_label("page-a");
+        assert!(label.starts_with("wb-popup:page-a:"));
+        assert!(popup_of(&label, "page-a"));
+        assert!(!popup_of(&label, "page"));
+        assert!(!popup_of(&popup_label("page-a-b"), "page-a"));
+        assert!(!popup_of("wb-page-page-a", "page-a"));
+        assert_ne!(popup_label("page-a"), popup_label("page-a"));
+        // The capabilities grant app commands to `main` and `session-*` only.
+        for file in [include_str!("../capabilities/default.json"), include_str!("../capabilities/office-executor.json")] {
+            let capability: Value = serde_json::from_str(file).unwrap();
+            for pattern in capability["webviews"].as_array().unwrap().iter().filter_map(Value::as_str) {
+                let matches = match pattern.strip_suffix('*') { Some(prefix) => label.starts_with(prefix), None => label == pattern };
+                assert!(!matches, "{pattern} would grant a pop-up the app's commands");
+            }
+        }
     }
 }

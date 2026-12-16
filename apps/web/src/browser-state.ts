@@ -1,4 +1,4 @@
-import type { BrowserAction, BrowserControl, BrowserJob, BrowserJobResult, BrowserList, BrowserPage, BrowserPageCreate, NativeBrowserPage } from "@workbench/contracts";
+import type { BrowserAction, BrowserControl, CookieMark, BrowserJob, BrowserJobResult, BrowserList, BrowserPage, BrowserPageCreate, NativeBrowserPage } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "./api.ts";
 
 export type BrowserPlacement = { pageId: string; x: number; y: number; width: number; height: number; visible: boolean; focus?: boolean };
@@ -11,6 +11,8 @@ export type BrowserNativeCommand =
   | { kind: "download-cancel"; pageId: string; downloadId: string }
   | { kind: "permission-decision"; pageId: string; requestId: string; allow: boolean; remember?: boolean }
   | { kind: "site-permission-forget"; pageId: string; ruleId: string }
+  | { kind: "popups-clear"; pageId: string }
+  | { kind: "sign-ins"; profileId: string }
   | { kind: "execute"; job: BrowserJob };
 export type BrowserNative = <T>(command: BrowserNativeCommand) => Promise<T>;
 type Pending = { id: string; status: "waiting" | "unknown" };
@@ -23,6 +25,18 @@ const PAGE_KEYS = new Set<string>(["bookmark", "bookmark-bar"]);
 const driverKey = "workbench.browser.driver";
 const pendingKey = "workbench.browser.pending";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+/** What can cover a native page (it paints above the DOM). */
+const OVERLAYS = 'dialog[open], [role="dialog"], [role="menu"], .popover, .context-menu, .palette-backdrop, [data-covers-web]';
+/** Of those, what blocks the whole window: a modal surface. Everything else hides only the pages it really overlaps. */
+const MODAL = 'dialog[open], [aria-modal="true"], .palette-backdrop';
+/** Polls that must fail in a row before the pages are hidden for a lost gateway (one slow answer is not a loss). */
+const LOST_AFTER = 3;
+/** The browser event a press inside a native page becomes (detail: `{ pageId }`). */
+export const PAGE_PRESSED = "browser:page-pressed";
+const pagePresses = new WeakSet<Event>();
+/** The pointer-down the app replays for a press inside a native page, so outside-press handlers close; not the person's own DOM press. */
+export const isPagePress = (event: Event) => pagePresses.has(event);
+const sameJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 export const sameBrowserControl = (a: BrowserControl, b: BrowserControl) => a.owner === b.owner && a.generation === b.generation;
 export function browserUrl(input: string): string {
   const value = input.trim();
@@ -73,6 +87,7 @@ export class SharedBrowser {
   private readonly creationErrors = new Map<string, string>();
   private nativePages: NativeBrowserPage[] = [];
   private readonly pageKeys = new Map<string, Set<(key: PageKey) => void>>();
+  private readonly tabOpeners = new Set<(pageId: string, url: string) => void>();
   private running = false;
   private epoch = 0;
   private version = 0;
@@ -85,6 +100,10 @@ export class SharedBrowser {
   private resize: ResizeObserver | null = null;
   private mutations: MutationObserver | null = null;
   private frame: number | null = null;
+  /** Polls failed in a row (B2: pages are hidden for a lost gateway only after `LOST_AFTER`). */
+  private failures = 0;
+  /** Whether the last presentation showed a page; with no viewport mounted and nothing shown, there is nothing to lay out (B3). */
+  private showing = true;
   constructor(api: Api["sharedBrowser"] | null, native: BrowserNative | null, driverId = driverIdentity()) {
     this.api = api; this.native = native; this.available = Boolean(api && native); this.driverId = driverId;
   }
@@ -95,18 +114,52 @@ export class SharedBrowser {
     return () => { set.delete(listener); if (!set.size) this.pageKeys.delete(pageId); };
   };
   /**
+   * B1: a link the page opens in a new tab (`target=_blank`, no opener needed) — where the platform can tell it from a
+   * pop-up — comes here to open as a Workbench web tab in the page's pane. The shell checked the address already.
+   */
+  onOpenTab = (listener: (pageId: string, url: string) => void) => {
+    this.tabOpeners.add(listener); return () => { this.tabOpeners.delete(listener); };
+  };
+  /**
    * The native page list. A page's `keys` (pressed in it since the last listing) are handed to its views here
    * and taken off the record: they are this window's, not the gateway's.
    */
   private async listNative(): Promise<NativeBrowserPage[]> {
-    const listed = await this.native!<(NativeBrowserPage & { keys?: unknown })[]>({ kind: "list" });
-    return listed.map(({ keys, ...page }) => {
+    const listed = await this.native!<(NativeBrowserPage & { keys?: unknown; pressed?: unknown; openTabs?: unknown })[]>({ kind: "list" });
+    return listed.map(({ keys, pressed, openTabs, ...page }) => {
+      if (Array.isArray(openTabs)) for (const url of openTabs.slice(0, 20)) if (typeof url === "string" && /^https?:\/\//i.test(url)) for (const listener of [...this.tabOpeners]) listener(page.pageId, url);
       if (Array.isArray(keys)) for (const key of keys) if (typeof key === "string" && PAGE_KEYS.has(key)) for (const listener of [...this.pageKeys.get(page.pageId) ?? []]) listener(key as PageKey);
+      if (pressed === true) this.pagePressed(page.pageId);
       return page;
     });
   }
   getState = () => this.value;
-  private change(patch: Partial<BrowserState>) { this.value = { ...this.value, ...patch }; for (const listener of this.listeners) listener(); }
+  /**
+   * B3: subscribers (the whole App) hear only of a real change. A key whose new value is structurally the same keeps
+   * its old object, so a poll that brings the same pages redraws nothing.
+   */
+  private change(patch: Partial<BrowserState>) {
+    let changed = false; const next = { ...this.value };
+    for (const [key, value] of Object.entries(patch) as [keyof BrowserState, unknown][]) {
+      if (sameJson(this.value[key], value)) continue;
+      (next as Record<string, unknown>)[key] = value; changed = true;
+    }
+    if (!changed) return;
+    this.value = next; for (const listener of this.listeners) listener();
+  }
+  /**
+   * B2: a press inside a native page never reaches the app's DOM, so popovers and menus that close on an outside press
+   * stayed open (and kept the page hidden). It is replayed here as the outside press it is: a pointer-down on that
+   * page's viewport, after a `browser:page-pressed` event.
+   */
+  private pagePressed(pageId: string) {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent(PAGE_PRESSED, { detail: { pageId } }));
+    const target = [...this.surfaces.values()].find(surface => surface.pageId === pageId && surface.element.isConnected)?.element ?? document.body;
+    const init = { bubbles: true, cancelable: true, composed: true };
+    const press = typeof PointerEvent === "function" ? new PointerEvent("pointerdown", init) : new MouseEvent("pointerdown", init);
+    pagePresses.add(press); target.dispatchEvent(press);
+  }
   private upsert(page: BrowserPage) {
     this.version++; this.change({ pages: [...this.value.pages.filter(entry => entry.pageId !== page.pageId), page] }); this.schedulePresentation();
   }
@@ -120,8 +173,10 @@ export class SharedBrowser {
     this.running = true; const epoch = ++this.epoch;
     this.resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(this.schedulePresentation);
     for (const surface of this.surfaces.values()) this.resize?.observe(surface.element);
-    this.mutations = new MutationObserver(this.schedulePresentation);
-    this.mutations.observe(document.body, { subtree: true, attributes: true, childList: true, attributeFilter: ["class", "style", "hidden", "open", "aria-hidden"] });
+    // B3: streaming text and animations change the DOM all the time; only a change that can cover, show or hide a
+    // viewport (an overlay coming or going, an ancestor of a viewport hidden or moved) asks for a new layout.
+    this.mutations = new MutationObserver(records => { if (records.some(this.mattersForPages)) this.schedulePresentation(); });
+    this.mutations.observe(document.body, { subtree: true, attributes: true, childList: true, attributeFilter: ["class", "style", "hidden", "open", "aria-hidden", "aria-modal", "role"] });
     window.addEventListener("resize", this.schedulePresentation);
     window.addEventListener("scroll", this.schedulePresentation, true);
     document.addEventListener("visibilitychange", this.schedulePresentation);
@@ -154,6 +209,7 @@ export class SharedBrowser {
   }
   private async readDriver() {
     if (!this.api || !this.native) return;
+    let polled = false;
     try {
       // A failed native listing must not be represented as an empty (all pages closed) list.
       const pages = await this.listNative(); this.nativePages = pages;
@@ -161,6 +217,7 @@ export class SharedBrowser {
       const image = waiting.find(result => result.screenshot);
       const results = image ? [image] : waiting.slice(0, 128), version = this.version;
       const reply = await this.api.poll({ driverId: this.driverId, pages, results });
+      polled = true; this.failures = 0;
       for (const result of results) {
         if (this.results.get(result.id) === result) this.results.delete(result.id);
         if (this.value.pending[result.pageId]?.id === result.id && !result.error) this.pending(result.pageId, null);
@@ -176,7 +233,12 @@ export class SharedBrowser {
         void waking.catch(error => { this.creationErrors.set(page.pageId, message(error)); });
       }
       this.schedulePresentation();
-    } catch (error) { this.change({ connected: false, error: message(error) }); this.schedulePresentation(); }
+    } catch (error) {
+      // A gateway that misses one or two beats keeps its pages on screen; three in a row is a lost gateway.
+      if (!polled) this.failures++;
+      this.change(this.failures >= LOST_AFTER ? { connected: false, error: message(error) } : { error: message(error) });
+      this.schedulePresentation();
+    }
   }
   private scheduleJob(job: BrowserJob) {
     if (!this.native || job.driverId !== this.driverId || this.accepted.has(job.id)) return;
@@ -382,6 +444,22 @@ export class SharedBrowser {
     if (page.control.owner !== "human" || !page.native || !sameBrowserControl(page.control, page.native.control)) await this.control(page.pageId, "human");
     await this.native<NativeBrowserPage>(command); await this.poll();
   }
+  /**
+   * B4: the sign-in cookies (domain and name only — the shell never hands over a value) of a web-tab profile, for
+   * 설정 › 연결 › 웹 탭 로그인. `null`: this window cannot tell (no desktop shell, or no tab of the profile open where
+   * the platform needs one).
+   */
+  async signIns(profileId = "default"): Promise<CookieMark[] | null> {
+    if (!this.native) return null;
+    const reply = await this.native<{ cookies: unknown }>({ kind: "sign-ins", profileId });
+    if (!Array.isArray(reply?.cookies)) return null;
+    return reply.cookies.flatMap(entry => entry && typeof entry.domain === "string" && typeof entry.name === "string" ? [{ domain: entry.domain, name: entry.name }] : []);
+  }
+  /** B1: the 「차단된 새 창」 strip is emptied when the person dismisses it (a listed window no longer keeps the page awake). */
+  async dismissPopups(pageId: string) {
+    if (!this.native) return;
+    await this.native({ kind: "popups-clear", pageId }); await this.poll();
+  }
   downloadDirectory(pageId: string, directory: string | null) { return this.nativeSetting({ kind: "download-directory", pageId, directory }); }
   cancelDownload(pageId: string, downloadId: string) { return this.nativeSetting({ kind: "download-cancel", pageId, downloadId }); }
   decidePermission(pageId: string, requestId: string, allow: boolean, remember = false) { return this.nativeSetting({ kind: "permission-decision", pageId, requestId, allow, remember }); }
@@ -447,19 +525,27 @@ export class SharedBrowser {
     this.surfaces.set(id, { pageId, element, visible }); this.resize?.observe(element); this.schedulePresentation();
     return () => { this.resize?.unobserve(element); this.surfaces.delete(id); this.schedulePresentation(); };
   }
+  private mattersForPages = (record: MutationRecord): boolean => {
+    const covers = (node: Node) => node instanceof Element && (node.matches(OVERLAYS) || node.querySelector(OVERLAYS) !== null);
+    const holdsViewport = (node: Node) => [...this.surfaces.values()].some(surface => node === surface.element || node.contains(surface.element));
+    if (record.type === "childList") return [...record.addedNodes, ...record.removedNodes].some(node => covers(node) || holdsViewport(node));
+    return covers(record.target) || holdsViewport(record.target);
+  };
   private schedulePresentation = () => {
     if (!this.native || this.frame !== null) return;
+    // B3: no viewport mounted and no page on screen: nothing to place or hide.
+    if (!this.surfaces.size && !this.showing) return;
     this.frame = requestAnimationFrame(() => { this.frame = null; void this.present(); });
   };
   /** Public for deterministic layout checks; native rectangles use logical CSS pixels. */
   async present(forceHide = false): Promise<void> {
     if (!this.native) return;
-    const overlays = Array.from(document.querySelectorAll<HTMLElement>('dialog[open], [role="dialog"], [role="menu"], .popover, .context-menu, .palette-backdrop, [data-covers-web]')).filter(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden" && !element.closest('[hidden], [aria-hidden="true"]'));
-    // Native child views paint above DOM content. Modal surfaces block the whole window;
-    // local menus/forms only hide pages they actually overlap, leaving side chat usable.
+    const overlays = Array.from(document.querySelectorAll<HTMLElement>(OVERLAYS)).filter(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden" && !element.closest('[hidden], [aria-hidden="true"]'));
+    // Native child views paint above DOM content. Modal surfaces block the whole window; everything else — menus,
+    // popovers, a non-modal [role="dialog"] in another pane — hides only the pages it really overlaps (B2).
     // `data-covers-web`: a sheet laid over the work (the narrow right sidebar and its scrim).
-    const blocked = forceHide || document.hidden || !this.value.connected || overlays.some(element => element.matches('dialog[open], [aria-modal="true"], .palette-backdrop, [role="dialog"]:not(.popover)'));
-    const obstructions = overlays.map(element => element.getBoundingClientRect());
+    const blocked = forceHide || document.hidden || this.failures >= LOST_AFTER || !this.value.connected || overlays.some(element => element.matches(MODAL));
+    const obstructions = overlays.flatMap(element => Array.from(element.getClientRects()));
     const placements = new Map<string, BrowserPlacement>(this.nativePages.map(page => [page.pageId, { pageId: page.pageId, x: 0, y: 0, width: 1, height: 1, visible: false }]));
     if (!blocked) for (const surface of this.surfaces.values()) {
       if (!surface.visible || !surface.element.isConnected || surface.element.closest('[hidden], [aria-hidden="true"]')) continue;
@@ -471,6 +557,7 @@ export class SharedBrowser {
       if (width > 1 && height > 1 && getComputedStyle(surface.element).visibility !== "hidden") placements.set(surface.pageId, { pageId: surface.pageId, x, y, width, height, visible: true });
     }
     const pages = [...placements.values()], serialized = JSON.stringify(pages);
+    this.showing = pages.some(placement => placement.visible);
     const intent = this.keyboardTarget;
     if (blocked || (intent && document.activeElement !== intent.source && document.activeElement !== document.body)) this.cancelPageFocus();
     const target = intent && placements.get(intent.pageId);
