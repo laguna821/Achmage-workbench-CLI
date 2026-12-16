@@ -27,3 +27,19 @@ export function queuedSendNotice(result: SendResult, mode: "steer" | "interrupt"
   if (result.refusal) return STEER_REFUSAL_LINE[result.refusal];
   return mode === "interrupt" ? INTERRUPT_LINE : null;
 }
+
+/** 0.6.4 K3: what Enter does while the AI works (설정 › 일반 「작업 중 Enter」, `prefs.enterWhileBusy`; absent = 끼어들기). */
+export type EnterWhileBusy = "steer" | "interrupt" | "queue";
+
+export const ENTER_WHILE_BUSY_LABEL: Record<EnterWhileBusy, string> = { steer: "끼어들기", interrupt: "멈추고 바로 보내기", queue: "끝나면 보내기" };
+
+export const ENTER_WHILE_BUSY_HINT: Record<EnterWhileBusy, string> = {
+  steer: "AI가 일하는 중에 Enter를 누르면 하던 일에 바로 끼워 넣습니다.",
+  interrupt: "AI가 일하는 중에 Enter를 누르면 하던 일을 멈추고 이 요청부터 합니다.",
+  queue: "AI가 일하는 중에 Enter를 누르면 하던 일이 끝난 뒤에 보냅니다.",
+};
+
+export const enterWhileBusyOf = (prefs: Record<string, unknown> | null | undefined): EnterWhileBusy => {
+  const value = prefs?.enterWhileBusy;
+  return value === "interrupt" || value === "queue" ? value : "steer";
+};

@@ -42,7 +42,7 @@ import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
 import { MemberCards } from "../team/StepCards.tsx";
 import { memberAccess } from "@workbench/contracts";
-import { canCutIn } from "../cut-in.ts";
+import { canCutIn, enterWhileBusyOf } from "../cut-in.ts";
 import { MemberAccessPicker, TeamAccessButton } from "../team/TeamControls.tsx";
 import { botsVersion, useWorkTeam } from "../team/use-team.ts";
 import { TalkHeader } from "../talk/TalkHeader.tsx";
@@ -726,6 +726,7 @@ export function WorkView({
           busy={busy}
           waiting={working}
           // 0.6.4 K2: one rule for every engine (cut-in.ts); the gateway says what became of the press.
+          enterWhileBusy={enterWhileBusyOf(prefs)}
           steerable={!handoffTo && canCutIn(active, { plan: planFirst, edits: Boolean(create) || attached.some((entry) => entry.mode === "edit") })}
           autoFocus={!modes?.paned}
           left={

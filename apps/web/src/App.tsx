@@ -31,7 +31,7 @@ import type { AttentionPayload, SequencedEvent } from "@workbench/contracts";
 import { useOfficeControl } from "./office-control.ts";
 import { configureDesign } from "./design.ts";
 import { initialState, isBusy, reducer, sessionsOf } from "./state.ts";
-import { queuedSendNotice, sendNotice } from "./cut-in.ts";
+import { enterWhileBusyOf, queuedSendNotice, sendNotice } from "./cut-in.ts";
 import { createEventPump } from "./live-events.ts";
 import { becomesActive, lookingChangesState, opensBeside, restoreRefusal, restoredAgentPlan, sessionEntries, sessionRoute } from "./session-route.ts";
 import { applyDrawnPreset, applyPanePreset, type PanePreset } from "./layout-presets.ts";
@@ -3426,6 +3426,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         notifications={prefs.notify !== false} onNotifications={(next) => savePrefs({ notify: next })}
         sound={single ? undefined : <DoneSoundSettings prefs={doneSoundPrefs(prefs)} onChange={savePrefs} preview={playSound.current} />}
         brandMotion={prefs.brandMotion !== false} onBrandMotion={(next) => savePrefs({ brandMotion: next })}
+        enterWhileBusy={enterWhileBusyOf(prefs)} onEnterWhileBusy={(next) => savePrefs({ enterWhileBusy: next })}
         worksDir={<WorksDirRow api={api} pickFolder={inDesktop ? (start) => pickFolderNative("새 프로젝트 폴더 위치", start) : null} />}
         background={<BackgroundHost api={api} />}
         bookmarks={api.isRemote ? undefined : <BookmarkSettings api={api} />}

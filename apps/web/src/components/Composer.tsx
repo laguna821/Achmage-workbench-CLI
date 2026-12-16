@@ -16,6 +16,7 @@ import { MenuItem, Popover } from "./Popover.tsx";
 import { VoiceInput } from "./VoiceInput.tsx";
 import { appendVoiceTranscript, type VoiceScope } from "../voice/capture.ts";
 import { useFileDrop } from "../file-drop.ts";
+import type { EnterWhileBusy } from "../cut-in.ts";
 
 export { writeDraft } from "../draft.ts";
 
@@ -66,7 +67,10 @@ export function Composer({
   folder,
   onPaths,
   dropZone = true,
+  enterWhileBusy = "steer",
 }: {
+  /** 0.6.4 K3 설정 › 일반 「작업 중 Enter」: what Enter (and the primary key) does while the engine works. */
+  enterWhileBusy?: EnterWhileBusy;
   /** The conversation's working folder, first in 첨부. */
   folder?: ComposerFolder;
   /** Files dropped by their paths on the PC (a file manager's file:// list with no files in it). */
@@ -267,6 +271,9 @@ export function Composer({
   }, [autoFocus, draftKey]);
 
   const canSend = !disabled && !sending && !composing && (text.trim().length > 0 || attachments > 0);
+  // While the engine works: what Enter and the primary key send (「작업 중 Enter」; 끼어들기 only where it can cut in).
+  const busyMode: "auto" | "queue" | "interrupt" = enterWhileBusy === "interrupt" ? "interrupt" : enterWhileBusy === "queue" ? "queue" : "auto";
+  const primaryMode = busyMode === "auto" && !steerable ? "queue" : busyMode;
 
   const submit = async (mode: "auto" | "queue" | "interrupt" = "auto") => {
     if (!canSend || composingRef.current) return;
@@ -456,7 +463,7 @@ export function Composer({
           });
           if (action === null) return;
           event.preventDefault();
-          void submit(busy && event.altKey ? "queue" : "auto");
+          void submit(!busy ? "auto" : event.altKey ? "queue" : event.ctrlKey || event.metaKey ? "auto" : busyMode);
         }}
       />
       {draftProblem ? <p className="composer-file-problem" role="status">이 브라우저에 초안을 저장하지 못했습니다. 창을 닫기 전에 복사해 주세요.</p> : null}
@@ -477,20 +484,24 @@ export function Composer({
           {quiet ? engine : !compactControls ? target : null}
           {busy && (text.trim() || attachments > 0) ? (
             <>
-              {steerable ? (
+              {primaryMode !== "queue" ? (
                 <button type="button" className="ghost-button small queue-button" onClick={() => void submit("queue")} disabled={!canSend} title="작업이 끝나면 이어서 보내기 (Alt+Enter)">
                   끝나면 보내기
+                </button>
+              ) : steerable ? (
+                <button type="button" className="ghost-button small queue-button" onClick={() => void submit("auto")} disabled={!canSend} title="끼어들기: 하던 작업에 지금 전하기 (Ctrl+Enter)">
+                  끼어들기
                 </button>
               ) : null}
               <button
                 type="button"
                 className="icon-button primary steer-button"
-                onClick={() => void submit(steerable ? "auto" : "queue")}
+                onClick={() => void submit(primaryMode)}
                 disabled={!canSend}
-                title={steerable ? "끼어들기: 하던 작업에 지금 전하기 (Enter)" : "끝나면 보내기 (Enter)"}
-                aria-label={steerable ? "끼어들기" : "끝나면 보내기"}
+                title={primaryMode === "auto" ? "끼어들기: 하던 작업에 지금 전하기 (Enter)" : primaryMode === "interrupt" ? "멈추고 바로 보내기: 하던 작업을 멈추고 이 요청부터 (Enter)" : "끝나면 보내기 (Enter)"}
+                aria-label={primaryMode === "auto" ? "끼어들기" : primaryMode === "interrupt" ? "멈추고 바로 보내기" : "끝나면 보내기"}
               >
-                <Icon name={steerable ? "send" : "bell"} size={18} />
+                <Icon name={primaryMode === "queue" ? "bell" : "send"} size={18} />
               </button>
               {onStop ? (
                 <button type="button" className="icon-button stop-secondary" onClick={onStop} title="중단" aria-label="중단">
@@ -509,7 +520,12 @@ export function Composer({
           )}
         </div>
       </div>
-      {busy ? <div className="composer-status" role="status"><span className="spinner small" aria-hidden />진행 중<span>{steerable ? <><kbd>Enter</kbd> 지금 전하기 <kbd>Alt+Enter</kbd> 끝나면 보내기</> : "새 요청은 차례대로 보냅니다"}</span></div> : null}
+      {busy ? <div className="composer-status" role="status"><span className="spinner small" aria-hidden />진행 중<span>{
+        // The keys as 「작업 중 Enter」 has them now (0.6.4 K3).
+        primaryMode === "interrupt" ? <><kbd>Enter</kbd> 멈추고 바로 보내기 {steerable ? <><kbd>Ctrl+Enter</kbd> 끼어들기 </> : null}<kbd>Alt+Enter</kbd> 끝나면 보내기</>
+        : primaryMode === "auto" ? <><kbd>Enter</kbd> 지금 전하기 <kbd>Alt+Enter</kbd> 끝나면 보내기</>
+        : enterWhileBusy === "queue" ? <><kbd>Enter</kbd> 끝나면 보내기{steerable ? <> <kbd>Ctrl+Enter</kbd> 끼어들기</> : null}</>
+        : "새 요청은 차례대로 보냅니다"}</span></div> : null}
     </div>
   );
 }

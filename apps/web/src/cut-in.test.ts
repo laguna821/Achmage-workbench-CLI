@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STEER_REFUSAL_LINE, type Session } from "@workbench/contracts";
-import { canCutIn, queuedSendNotice, sendNotice } from "./cut-in.ts";
+import { ENTER_WHILE_BUSY_HINT, canCutIn, enterWhileBusyOf, queuedSendNotice, sendNotice } from "./cut-in.ts";
 
 // 0.6.4 K2: a press of 끼어들기 never ends with nothing on screen, and every engine follows one rule.
 const at = (status: Session["status"], provider: Session["provider"] = "claude") => ({ status, provider }) as Session;
@@ -27,5 +27,16 @@ describe("cutting in", () => {
     expect(queuedSendNotice({ duplicate: false, delivery: "queued" }, "interrupt")).toBe("하던 작업을 멈추고 이 요청부터 보냅니다.");
     expect(queuedSendNotice({ duplicate: false, delivery: "queued", waitingFor: "slot" }, "steer")).toBeNull();
     expect(queuedSendNotice({ duplicate: false, delivery: "steered" }, "steer")).toBeNull();
+  });
+});
+
+// 0.6.4 K3: 설정 › 일반 「작업 중 Enter」.
+describe("작업 중 Enter", () => {
+  it("is 끼어들기 unless chosen otherwise; an unknown value is 끼어들기", () => {
+    expect(enterWhileBusyOf({})).toBe("steer");
+    expect(enterWhileBusyOf({ enterWhileBusy: "interrupt" })).toBe("interrupt");
+    expect(enterWhileBusyOf({ enterWhileBusy: "queue" })).toBe("queue");
+    expect(enterWhileBusyOf({ enterWhileBusy: "nonsense" })).toBe("steer");
+    expect(ENTER_WHILE_BUSY_HINT.steer).toBe("AI가 일하는 중에 Enter를 누르면 하던 일에 바로 끼워 넣습니다.");
   });
 });
