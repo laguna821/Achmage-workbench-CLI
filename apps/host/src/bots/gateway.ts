@@ -225,6 +225,11 @@ export function gatewayBots(options: { dataDir: string; store: Store; bus: Event
       return `${CARD_PLACE_LABEL[place]}에서 「질문을 바꾼다」: 크리에이터를 다시 불렀습니다. 대화는 ${where}입니다. 새 판은 승인해야 바뀌고, 이 카드는 그대로 기다립니다.${started.problem ? ` (${started.problem})` : ""}`;
     },
     documentAt: (workId, path) => { const found = manager.documents.list().find((artifact) => artifact.workId === workId && (artifact.path === path || artifact.path.endsWith(`/${path}`))); return found ? { name: found.name, revision: found.revision } : null; },
+    // 0.6.4 E3: the access of the team a plan made, from the messenger (as POST /api/bots/teams/:id/access does it).
+    teamAccess: async (proposalId, local) => {
+      const team = provisions.teams().find((entry) => entry.proposalId === proposalId && entry.state === "active");
+      return team ? provisions.setLocalAccess(team.id, local, team.revision) : null;
+    },
     proposals: {
       open: () => options.store.bots.list(null).filter((record) => OPEN.has(record.state)).map((record) => ({ id: record.id, workId: record.workId ?? null, snoozedUntil: record.snoozedUntil ?? null, state: record.state })),
       current: (id) => options.store.bots.current(id),

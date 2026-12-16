@@ -88,6 +88,8 @@ export type CardServiceOptions = {
    * does it); answers one line that says where the creator's conversation is.
    */
   reframe?: (runId: string, stepId: string, place: CardPlace) => Promise<string>;
+  /** 0.6.4 E3: the access of the team a plan made, changed from a place (provisions `setLocalAccess`); null while no active team. */
+  teamAccess?: (proposalId: string, local: boolean) => Promise<Team | null>;
   /** 0.5.8 53b: members' drafts of what goes outside (bots/outward-service.ts): their cards and the choices on them. */
   outward?: CardOutward | null;
   /** 0.5.8 55a: amended plans (bots/amend-service.ts): the approval, the in-flight choice, 「더 짧게」. */
@@ -110,6 +112,14 @@ export type CardOutward = {
 };
 
 const DAY = 86_400_000;
+
+/** 0.6.4 E3: the line under an approval made away from the PC — which access the team started with, and where it changes. */
+export const TEAM_ACCESS_LABEL = { local: "팀원 전체 접근", plan: "작전지도 범위" } as const;
+/** The access with its particle: 「팀원 전체 접근으로」, 「작전지도 범위로」. */
+export const teamAccessTo = (local: boolean) => (local ? `${TEAM_ACCESS_LABEL.local}으로` : `${TEAM_ACCESS_LABEL.plan}로`);
+export function teamAccessLine(local: boolean): string {
+  return `접근 방식: ${teamAccessTo(local)} 시작했습니다. PC나 여기서 바꿀 수 있습니다.`;
+}
 
 export class CardService {
   private readonly options: CardServiceOptions;
@@ -283,12 +293,22 @@ export class CardService {
     if (!choice) throw new HttpError(400, "card_choice", "이 카드에서 고를 수 없는 것입니다.");
     if (choice.text && choiceId === "answer" && !text) throw new HttpError(400, "card_text", "답을 적어 주세요.");
     if (item.kind === "outward" && choiceId === "rewrite" && !text) throw new HttpError(400, "card_text", "팀원에게 보낼 한 줄을 적어 주세요.");
-    const localAccess = raw.localAccess === true;
-    if (localAccess && !(place === "pc" && item.kind === "plan_approval" && choiceId === "approve" && item.subject.localAccessChoice)) throw new HttpError(403, "pc_only", "내 PC에서 꾸리는 팀의 접근 방식은 그 작전지도에서 정합니다.");
+    // 0.6.4 E3: the team's access is chosen from every place (the owner's rule of 2026-12-03: the phone commands as the PC).
+    // The PC's screen sends its choice; a messenger or the phone's card says nothing, and gets the plan's own choice when
+    // it has one, else the default of a team on the person's own PC (팀원 전체 접근, as the PC's start sheet).
+    const ownerTeam = item.kind === "plan_approval" && choiceId === "approve" && item.subject.localAccessChoice === true;
+    if (raw.localAccess === true && !ownerTeam) throw new HttpError(403, "team_access", "이 작전지도는 팀 접근 방식을 고르지 않습니다(건네받은 팀이나 전문가는 작전지도 범위로 시작합니다).");
+    const localAccess = ownerTeam ? (typeof raw.localAccess === "boolean" ? raw.localAccess : place === "pc" ? false : this.planAccess(item.subject.proposalId ?? null) ?? true) : false;
     const line = await this.perform(item, choiceId, text, place, localAccess);
     const decision = this.options.store.add({ cardId, revision, choiceId, place, at: this.now(), line: this.options.scrub(line) });
     this.options.publish({ type: "bots.changed", proposalId: item.subject.proposalId ?? null, workId: item.subject.workId, runId: item.subject.runId ?? null, caseId: item.subject.caseId ?? null, cards: true });
     return decision;
+  }
+
+  /** The access a plan revision chose itself (the PC's 팀 구성 검토 wrote it into the revision), or null when it chose none. */
+  private planAccess(proposalId: string | null): boolean | null {
+    const revision = proposalId ? this.options.proposals?.current(proposalId)?.revision : null;
+    return revision && revision.by.kind === "person" && revision.startReview ? revision.startReview.localAccess : null;
   }
 
   /** The choice done through the function the 0.5.7 route of that action uses; answers one line of what happened. */
@@ -338,7 +358,10 @@ export class CardService {
         if (!current) throw new HttpError(409, "card_changed", CARD_CHANGED);
         if (choiceId === "approve") {
           const open = current.revision.openQuestions.some((question) => !question.answer);
-          return `${where} 승인했습니다. ${await proposals.approve(proposalId, current.revision.hash, open, localAccess)}${localAccess ? " 팀원 전체 접근을 선택했습니다." : ""}`;
+          const made = await proposals.approve(proposalId, current.revision.hash, open, localAccess);
+          // 0.6.4 E3: away from the PC the reply says which access the team started with, and where it is changed.
+          if (place !== "pc" && "subject" in item && item.subject.localAccessChoice) return `${where} 승인했습니다. ${made}\n${teamAccessLine(this.planAccess(proposalId) ?? localAccess)}`;
+          return `${where} 승인했습니다. ${made}${localAccess ? " 팀원 전체 접근을 선택했습니다." : ""}`;
         }
         if (choiceId === "accept") {
           if (!proposals.accept) throw new HttpError(409, "card_changed", CARD_CHANGED);
@@ -409,6 +432,14 @@ export class CardService {
    */
   /** Whether 「질문을 바꾼다」 can be done through this service (the gateway handed `reframe`). */
   get reframes(): boolean { return Boolean(this.options.reframe); }
+
+  /** 0.6.4 E3: 「팀원 전체 접근으로 / 작전지도 범위로 바꾸기」 under an approval made away from the PC. */
+  async teamAccessFrom(place: CardPlace, proposalId: string, local: boolean): Promise<string> {
+    if (!this.options.teamAccess) throw new HttpError(501, "team_access_off", "이 게이트웨이에서는 팀 접근 방식을 바꿀 수 없습니다.");
+    const team = await this.options.teamAccess(proposalId, local);
+    if (!team) return "아직 팀을 만드는 중입니다. 잠시 뒤 다시 눌러 주세요.";
+    return `${CARD_PLACE_LABEL[place]}에서 접근 방식을 ${teamAccessTo(local)} 바꿨습니다.`;
+  }
 
   /** 0.5.8 55a: whether 「남은 계획 고치기: …」 can be started through this service (the gateway handed the amend unit). */
   get amends(): boolean { return Boolean(this.options.amend); }

@@ -45,6 +45,8 @@ export const BUTTON_ACTION: Record<string, MessengerAction> = {
   // channels/table-messenger.ts (0.5.8 54a 원탁): driving the room is a decision; 그만 is a stop word, 마치기 a stop.
   "table-call": "decide", "table-pass": "decide", "table-all": "decide", "table-say": "decide", "table-conclude": "decide", "table-keep": "decide", "table-open": "decide",
   "table-stop": "halt", "table-end": "stop",
+  // channels/cardmsg.ts (0.6.4 E3): the team's access under an approval made here — narrowing is a stop, widening a decision.
+  "team-access-plan": "stop", "team-access-local": "decide",
   // typed words (channels/cardmsg.ts)
   "tools-keep": "stop", pause: "halt", resume: "decide", answer: "decide",
 };

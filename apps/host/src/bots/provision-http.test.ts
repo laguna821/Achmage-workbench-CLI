@@ -108,7 +108,7 @@ describe("/api/bots provisioning and teams", () => {
     expect(bots.provisions.team(team.id).members).toEqual(team.members);
   });
 
-  it("keeps the selected access all the way from the plan card HTTP request to the active team", async () => {
+  it("keeps the selected access all the way from the plan card HTTP request to the active team (from the PC and from a paired phone)", async () => {
     const r = rig(newDir());
     const { work } = personProject(r);
     const { bots, call } = await serve(r);
@@ -117,10 +117,13 @@ describe("/api/bots provisioning and teams", () => {
     const card = list.cards.find((entry) => entry.subject.proposalId === p.id)!;
     const route = `/api/bots/cards/${encodeURIComponent(card.id)}/decide`;
     const choice = { choiceId: "approve", revision: card.revision, localAccess: true };
-    expect((await call("POST", route, choice, { "x-workbench-device": "paired-phone" })).status).toBe(403);
-    expect(bots.provisions.teams(work.id)).toHaveLength(0);
+    // 0.6.4 E3 (changed deliberately): a paired phone's card chooses the access too — the phone commands as the PC.
+    expect((await call("POST", route, { ...choice, localAccess: false }, { "x-workbench-device": "paired-phone" })).status).toBe(200);
+    expect(bots.provisions.teams(work.id)[0]).toMatchObject({ state: "active" });
+    expect(bots.provisions.teams(work.id)[0]!.localAccess).toBeFalsy();
+    // The same card again from the PC answers the first decision (nothing is made twice).
     expect((await call("POST", route, choice)).status).toBe(200);
-    expect(bots.provisions.teams(work.id)[0]).toMatchObject({ state: "active", localAccess: true });
+    expect(bots.provisions.teams(work.id)).toHaveLength(1);
   });
 
   it("approve starts it; pressed again and twice at once it is the same operation; the team is listed and disbanded", async () => {

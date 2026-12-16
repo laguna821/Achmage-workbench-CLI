@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
+import { MobileCards } from "../channels/cardmsg.ts";
+import { joinExtensions } from "../channels/extensions.ts";
 import type { FakeAdapter } from "../channels/fake-adapter.ts";
-import { pairOn } from "./offer-kit.ts";
+import { creatorProposes, pairOn } from "./offer-kit.ts";
 import { LAPSE_MS } from "./talk-rules.ts";
 import { talkCommands } from "./talk-tool.ts";
 import { KEEP_AI_HEADING, KEEP_MINE_HEADING, OPENING_ENGINE, TALK_LABEL, TALK_LINES } from "./talk-text.ts";
@@ -195,6 +197,88 @@ describe("long text", () => {
     const whole = file!.bytes.toString("utf8");
     for (let index = 1; index <= 180; index += 1) expect(whole).toContain(`${index}번째 문장은 길게 이어지는 생각의 한 조각이며 끝까지 전해져야 합니다.`);
     expect(kit.telegram.sent.every((entry) => entry.out.text.length <= 4096)).toBe(true);
+  });
+});
+
+// 0.6.4 E3: the owner's path, all by button on the phone — invitation → 이야기하기 → 남겨 → 해 보자 → the plan approved —
+// with the mobile cards module joined as main.ts joins it (the plan card comes through THE card service).
+async function withCards(kit: TalkKit, levels: Partial<Record<"telegram" | "slack", "all" | "read_stop" | "off">> = {}) {
+  const mobile = new MobileCards({
+    cards: kit.bots.cards, store: kit.store.channels.mobile, bindings: () => kit.store.channels.bindings(), level: (kind) => levels[kind as "telegram" | "slack"] ?? "all",
+    runs: () => kit.bots.runs.runs(null), works: () => kit.manager.view.works, subscribe: (listener) => kit.bus.subscribe(listener), dataDir: kit.dataDir, now: () => kit.clock.now,
+    boardGapMs: 0, tickMs: 0, retire: (bindingId, messageId, at) => kit.store.channels.retireMessage(bindingId, messageId, at),
+    offered: (proposalId) => Boolean(kit.offers.ownsPlan(proposalId)),
+  });
+  // As main.ts: the offers', the talk's and then the mobile module, joined (the core takes one module).
+  kit.core.use(joinExtensions(joinExtensions(kit.offers, kit.wire.messenger!), mobile));
+  kit.core.commandLevel = (kind) => levels[kind as "telegram" | "slack"] ?? "all";
+  mobile.start();
+  return mobile;
+}
+
+async function toPlan(kit: TalkKit, adapter: FakeAdapter, desk: { id: string }, mobile: MobileCards) {
+  await offerTopic(kit, desk.id);
+  await press(kit, adapter, TALK_LABEL.take);
+  const [talk] = kit.wire.talk.talks(null);
+  kit.claude.finish(talk!.sessionId);
+  await settleTalk(kit);
+  await say(kit, adapter, "그럼 3주차에 시험해 보자");
+  kit.claude.finish(talk!.sessionId);
+  await settleTalk(kit);
+  await press(kit, adapter, TALK_LABEL.keep);
+  await press(kit, adapter, "해 보자");
+  const proposalId = kit.wire.talk.talk(talk!.id).proposalId!;
+  const record = kit.store.bots.record(proposalId)!;
+  await creatorProposes(kit, record.creatorSessionId!);
+  await mobile.idle();
+  await settleTalk(kit);
+  await mobile.idle();
+  return { talk: talk!, proposalId };
+}
+
+describe("0.6.4 E3: a coffee chat is finished from the phone", () => {
+  for (const slack of [false, true]) {
+    it(`${slack ? "Slack" : "Telegram"}: invitation → 이야기하기 → 남겨 → 해 보자 → 승인, all by button; the team starts with the PC team's default access and the reply says so`, async () => {
+      const { kit, desk } = await started({ slack });
+      const mobile = await withCards(kit);
+      const adapter = slack ? kit.slack! : kit.telegram;
+      const { proposalId } = await toPlan(kit, adapter, desk, mobile);
+      await press(kit, adapter, "승인");
+      await mobile.idle();
+      await settleTalk(kit);
+      const texts = adapter.texts(userOf(adapter)).concat(adapter.edits.map((entry) => entry.out.text));
+      expect(texts.filter((text) => text.includes("PC에서") && !text.includes("[연결]")), texts.join("\n---\n")).toEqual([]);
+      expect(kit.store.bots.record(proposalId)!.approvedHash).toBeTruthy();
+      const team = kit.store.bots.provisions.teams().find((entry) => entry.proposalId === proposalId);
+      expect(team?.localAccess).toBe(true);
+      expect(texts.some((text) => text.includes("접근 방식: 팀원 전체 접근으로 시작했습니다. PC나 여기서 바꿀 수 있습니다."))).toBe(true);
+      // 「여기서 바꿀 수 있습니다」 is true: the one button under that line narrows it, and the team keeps its members.
+      await press(kit, adapter, "작전지도 범위로 바꾸기");
+      await mobile.idle();
+      await settleTalk(kit);
+      expect(kit.store.bots.provisions.team(team!.id)?.localAccess).toBeFalsy();
+      expect(adapter.texts(userOf(adapter)).some((text) => text.includes("에서 접근 방식을 작전지도 범위로 바꿨습니다."))).toBe(true);
+      mobile.close();
+    });
+  }
+
+  it("a messenger set to 읽기와 세우기만 still refuses the approval with the existing line", async () => {
+    const { kit, desk } = await started();
+    const mobile = await withCards(kit, { telegram: "read_stop" });
+    // At 읽기와 세우기만 이야기하기 is refused already: the talk is taken at the PC, the plan comes as a card.
+    await offerTopic(kit, desk.id);
+    const topic = kit.wire.talk.topics()[0]!;
+    const taken = await kit.wire.talk.take(topic.id, { kind: "pc" });
+    kit.claude.finish(taken.talk.sessionId);
+    await settleTalk(kit);
+    const started2 = await kit.wire.talk.project(taken.talk.id, {}, { kind: "person" });
+    await creatorProposes(kit, kit.store.bots.record(started2.proposalId)!.creatorSessionId!);
+    await mobile.idle();
+    await settleTalk(kit);
+    await press(kit, kit.telegram, "승인");
+    await mobile.idle();
+    expect(kit.store.bots.record(started2.proposalId)!.approvedHash).toBeFalsy();
+    expect(kit.telegram.texts().some((text) => text.includes("「읽기와 세우기만」로 두셨습니다"))).toBe(true);
   });
 });
 
