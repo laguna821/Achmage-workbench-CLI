@@ -35,3 +35,23 @@ describe("Markdown image token scanner", () => {
     );
   });
 });
+
+// HanMark 3.0.1 (R-038): ported from tests/markdownImageTokens.test.ts, plus the network-path case of the same change.
+describe("Markdown image token scanner (3.0.1)", () => {
+  it("reads a pasted local path with spaces as one destination, before a title or the closing parenthesis (R-038)", () => {
+    const markdown = [
+      "![사진](C:\\Users\\사용자 이름\\Desktop\\사진 1.png)",
+      "![제목 있음](C:\\My Pics\\a.png \"설명\")",
+      "![끝 공백](x y )",
+      "![평범](plain.png)"
+    ].join(" ");
+    assert.deepEqual(
+      markdownImageTokens(markdown).map(({ source }) => source),
+      ["C:\\Users\\사용자 이름\\Desktop\\사진 1.png", "C:\\My Pics\\a.png", "x y", "plain.png"]
+    );
+  });
+
+  it("keeps the two leading backslashes of a Windows network path (R-038)", () => {
+    assert.deepEqual(markdownImageTokens("![망](\\\\server\\share\\a.png)").map(({ source }) => source), ["\\\\server\\share\\a.png"]);
+  });
+});

@@ -1,4 +1,4 @@
-// Ported from HanMark 2.7.0 src/io/documentStylePresets.ts @ 3db078d (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: the profile type named locally; the core normalizes and applies it.
+// Ported from HanMark 3.0.1 src/io/documentStylePresets.ts @ fb34619 (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: the profile type named locally; the core normalizes and applies it.
 /**
  * A DocumentStyleProfile (schemaVersion 3) as HanMark's documentStyle.ts defines it; the kordoc core
  * (its vendored documentStyle.mjs) normalizes and applies it, so only the shape is named here.

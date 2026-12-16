@@ -1,6 +1,9 @@
-// Ported from HanMark 2.7.0 src/io/imageAssets.ts @ 3db078d (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: hydrateKordocImages and its BinData/size helpers are dropped — the core's generate embeds and sizes pictures.
+// Ported from HanMark 3.0.1 src/io/imageAssets.ts @ fb34619 (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: hydrateKordocImages and its BinData/size helpers are dropped — the core's generate embeds and sizes pictures; of the hydration only the metafile swap is kept (finishMetafileParts); HanMark's diagram mark and centring (pngMeta, R-033) are left out — Workbench draws no diagrams.
+import JSZip from "jszip";
 import { errorMessage, resolveOutputLocale, t, tOut, type Locale } from "./i18n.ts";
 import { transformMarkdownImageTokens } from "./markdownImageTokens.ts";
+import { FORMAT_MIME, metafileSize, sniffImageFormat } from "./imageFormat.ts";
+import { UnembeddableImageError } from "./imageNormalize.ts";
 
 export interface LoadedImage {
   data: Uint8Array | ArrayBuffer;
@@ -34,6 +37,11 @@ export interface ImageReference {
 
 export interface ResolvedImageAsset extends ImageReference {
   safeName: string;
+  /**
+   * The BinData name when it differs from `safeName`: a metafile (WMF, EMF) goes into
+   * HWPX as it is, under a PNG name Kordoc accepts until the package is finished (R-038).
+   */
+  binName?: string;
   itemId: string;
   mimeType: string;
   data: Uint8Array;
@@ -46,6 +54,8 @@ export interface ResolvedImageAsset extends ImageReference {
 export interface ImageFailure extends ImageReference {
   stage: "resolve" | "place";
   message: string;
+  /** Set when trying again cannot help: this export can never carry the picture's format (R-038). */
+  permanent?: true;
 }
 
 export interface ImageResolutionResult {
@@ -159,13 +169,24 @@ function jpegDimensions(data: Uint8Array): { width: number; height: number } | n
   return null;
 }
 
+type InspectedExtension = "png" | "jpg" | "gif" | "bmp" | "emf" | "wmf";
+
+/** Size given to a metafile that states none: a picture as wide as a narrow page column. */
+const METAFILE_DEFAULT_SIZE = { width: 600, height: 450 };
+
 export function inspectImage(data: Uint8Array): {
   mimeType: string;
-  extension: "png" | "jpg" | "gif" | "bmp";
+  extension: InspectedExtension;
   width: number;
   height: number;
 } {
-  let result: { mimeType: string; extension: "png" | "jpg" | "gif" | "bmp"; width: number; height: number } | null = null;
+  let result: { mimeType: string; extension: InspectedExtension; width: number; height: number } | null = null;
+  const format = sniffImageFormat(data);
+  if (format === "emf" || format === "wmf") {
+    // A metafile drawn with lines and shapes (one that wraps a bitmap was already
+    // turned into that bitmap by the loader): HWPX and DOCX take it as it is (R-038).
+    return { mimeType: FORMAT_MIME[format], extension: format, ...(metafileSize(data) ?? METAFILE_DEFAULT_SIZE) };
+  }
   if (
     data.length >= 24 &&
     data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47 &&
@@ -245,9 +266,13 @@ export async function resolveMarkdownImages(
         const ordinal = index + 1;
         const base = `hanmark_image_${String(ordinal).padStart(3, "0")}`;
         const display = imageDisplaySize(inspected.width, inspected.height, options.maxDisplayWidthHu);
+        // Kordoc places pictures by name and knows no metafile names; it gets a PNG
+        // name and the package is given the metafile itself (finishMetafileParts).
+        const metafile = inspected.extension === "emf" || inspected.extension === "wmf";
         assets.push({
           ...reference,
-          safeName: `${base}.${inspected.extension}`,
+          safeName: `${base}.${metafile ? "png" : inspected.extension}`,
+          ...(metafile ? { binName: `${base}.${inspected.extension}` } : {}),
           itemId: base,
           mimeType: inspected.mimeType,
           data,
@@ -262,7 +287,8 @@ export async function resolveMarkdownImages(
         failures.push({
           ...reference,
           stage: "resolve",
-          message: errorMessage(error)
+          message: errorMessage(error),
+          ...(error instanceof UnembeddableImageError ? { permanent: true as const } : {})
         });
         completed++;
         options.onProgress?.({ completed, total: references.length, source: reference.source, status: "failed" });
@@ -298,13 +324,50 @@ export function rewriteMarkdownForResolvedImages(
   return transformImageTokens(markdown, (token) => {
     const asset = bySource.get(token.source);
     if (asset) {
-      if (token.kind === "markdown") return token.raw.replace(token.source, asset.safeName);
+      // Always a plain token: Kordoc reads neither <angle-bracket> destinations (pictures
+      // whose names have spaces, wiki embeds such as ![[Pasted image 1.png]]) nor
+      // escaped ones, so keeping the original spelling left them unplaced (R-038).
       const alt = (token.alt || defaultAlt)
         .replace(/\[/g, " ").replace(/\]/g, " ").replace(/[\r\n]/g, " ").trim() || defaultAlt;
       return `![${alt}](${asset.safeName})`;
     }
     return failedSources.has(token.source) ? missingLabel(token, locale) : token.raw;
   }, defaultAlt);
+}
+
+/**
+ * The metafile part of HanMark's hydrateKordocImages (R-038), for the core's finished HWPX:
+ * the PNG-named part the core made for a WMF/EMF becomes the metafile, with the media type
+ * Hancom Office writes for it. A package without metafiles is returned byte for byte; the
+ * entries keep their order and dates, so the same input still gives the same bytes.
+ */
+export async function finishMetafileParts(hwpx: Uint8Array, assets: readonly ResolvedImageAsset[]): Promise<Uint8Array> {
+  const metafiles = assets.filter((asset) => asset.binName && asset.binName !== asset.safeName);
+  if (!metafiles.length) return hwpx;
+  const zip = await JSZip.loadAsync(hwpx);
+  const manifestFile = zip.file("Contents/content.hpf");
+  if (!manifestFile) return hwpx;
+  let manifest = await manifestFile.async("string");
+  let changed = false;
+  for (const asset of metafiles) {
+    const part = zip.file(`BinData/${asset.safeName}`);
+    if (!part) continue;
+    const binName = asset.binName as string;
+    zip.remove(`BinData/${asset.safeName}`);
+    zip.file(`BinData/${binName}`, asset.data, { date: part.date, compression: "DEFLATE" });
+    manifest = manifest.replace(
+      new RegExp(`<opf:item\\b[^>]*\\bid="${asset.itemId}"[^>]*/>`, "u"),
+      (item) => item
+        .replace(`href="BinData/${asset.safeName}"`, `href="BinData/${binName}"`)
+        .replace(/\bmedia-type="[^"]*"/u, `media-type="${asset.mimeType}"`)
+    );
+    changed = true;
+  }
+  if (!changed) return hwpx;
+  zip.file("Contents/content.hpf", manifest, { date: manifestFile.date, compression: "DEFLATE" });
+  const mimetype = zip.file("mimetype");
+  if (mimetype) zip.file("mimetype", await mimetype.async("string"), { date: mimetype.date, compression: "STORE" });
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 export class ImageResolutionError extends Error {

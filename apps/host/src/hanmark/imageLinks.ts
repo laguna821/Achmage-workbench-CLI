@@ -1,4 +1,4 @@
-// Ported from HanMark 2.7.0 src/io/imageLinks.ts @ 3db078d (MIT © 2026 laguna821, ./LICENSE-HANMARK).
+// Ported from HanMark 3.0.1 src/io/imageLinks.ts @ fb34619 (MIT © 2026 laguna821, ./LICENSE-HANMARK).
 import { transformMarkdownImageTokens } from "./markdownImageTokens.ts";
 
 const FENCE = /^\s*(`{3,}|~{3,})/;
