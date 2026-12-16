@@ -1,3 +1,4 @@
+import { VAULT_UNLOCK } from "@workbench/contracts";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -975,8 +976,8 @@ export function labelledHit(paths: string[], cwd: string, roots: GuardRoot[]): {
 }
 
 /** The refusal lines for a write into the vault (the first is what 0.6.3 said). */
-const READ_ONLY_FILE = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}`;
-const READ_ONLY_SHELL = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${target}`;
+const READ_ONLY_FILE = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}. ${VAULT_UNLOCK.none}`;
+const READ_ONLY_SHELL = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${target}. ${VAULT_UNLOCK.none}`;
 export const VAULT_ADD_ONLY = "볼트에 이미 있는 노트는 고치거나 지우지 않습니다. 새 파일로는 넣을 수 있습니다";
 
 /**
@@ -1060,7 +1061,7 @@ export function guardDecision(toolName: string, toolInput: unknown, cwd: string,
     if (!hit(target)) continue;
     // A new file made with the Write tool is the one thing 새 파일만 lets a file tool do there.
     if (policy === "add" && toolName === "Write" && !existsSync(at(target))) continue;
-    return policy === "add" ? `${VAULT_ADD_ONLY}: ${target}` : READ_ONLY_FILE(target);
+    return policy === "add" ? `${VAULT_ADD_ONLY}: ${target}. ${VAULT_UNLOCK.add}` : READ_ONLY_FILE(target);
   }
   let signed: boolean | undefined;
   const sign = () => (signed ??= Boolean(walk) && plain.some((root) => signOf(walk!, command!, cwd, root)));
@@ -1081,7 +1082,7 @@ export function guardDecision(toolName: string, toolInput: unknown, cwd: string,
     const reaches = writeUndecided(op) ? hit(op.target, op.dir) || sign() : hit(op.target, op.dir) || (GLOB.test(op.target) && patternHit(op));
     if (!reaches) continue;
     if (policy === "add" && addsOnly(op, at)) continue;
-    return policy === "add" ? `${VAULT_ADD_ONLY}: ${op.target}` : READ_ONLY_SHELL(op.target);
+    return policy === "add" ? `${VAULT_ADD_ONLY}: ${op.target}. ${VAULT_UNLOCK.add}` : READ_ONLY_SHELL(op.target);
   }
   return null;
 }

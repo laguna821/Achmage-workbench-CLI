@@ -1,3 +1,4 @@
+import { VAULT_UNLOCK } from "@workbench/contracts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AccessMode, ApprovalDecision, ItemStatus, ModelOption, PlanStep, PolicyDecision, TranscriptItem } from "@workbench/contracts";
@@ -168,9 +169,9 @@ export function effectiveAccess(access: AccessMode): AccessMode {
 }
 
 /** The lines said when the gateway answers a request itself (one line each, in the conversation). */
-export const VAULT_DECLINED = "볼트 안의 파일은 바꾸지 않도록 거절했습니다.";
+export const VAULT_DECLINED = `볼트 안의 파일은 바꾸지 않도록 거절했습니다. ${VAULT_UNLOCK.none}`;
 /** 새 파일만 (0.6.4): what is said when a note that is already in the vault would be changed. */
-export const VAULT_EXISTING_DECLINED = "볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다. 새 파일로는 넣을 수 있습니다.";
+export const VAULT_EXISTING_DECLINED = `볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다. 새 파일로는 넣을 수 있습니다. ${VAULT_UNLOCK.add}`;
 export const ALWAYS_DECLINED = "agy가 '항상 허용'만 제안해 거절했습니다. Gemini에서는 한 번씩만 허용합니다.";
 
 /** What the gateway does with one `session/request_permission`. */

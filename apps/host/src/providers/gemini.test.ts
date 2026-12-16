@@ -172,6 +172,10 @@ describe("Gemini ACP client — pure mapping", () => {
     expect(decline("none")).toEqual({ answer: "decline", line: VAULT_DECLINED });
     expect(decline("add")).toEqual({ answer: "decline", line: VAULT_EXISTING_DECLINED });
   });
+  it("a vault refusal says what was refused and where the person can lift it", () => {
+    expect(VAULT_DECLINED).toMatch(/^볼트 안의 파일은 바꾸지 않도록 거절했습니다\. .*「AI가 볼트에 쓰기」/);
+    expect(VAULT_EXISTING_DECLINED).toMatch(/^볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다\. 새 파일로는 넣을 수 있습니다\. .*「모두」/);
+  });
   it("the role (역할) as Gemini is told it", () => {
     expect(roleText(null)).toBe("");
     expect(roleText({ name: "검토", instructions: "  " })).toBe("");
@@ -740,7 +744,7 @@ describe("Gemini and the vault (security review 2)", () => {
     expect(modes.filter((mode) => mode === "auto" || mode === "accept-edits")).toEqual([]);
     expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
     expect(log().find((entry) => entry.event === "permission-answer")?.answer?.outcome).toEqual({ outcome: "selected", optionId: "reject-once" });
-    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트 안의 파일은 바꾸지 않도록 거절했습니다."]);
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual([VAULT_DECLINED]);
     await adapter.send(session({ access: "full", nativeSessionId: sessions.get("s1")!.nativeSessionId! }), work(), "파일: notes.md 고쳐", "k2");
     expect(await until(() => ended().length === 2)).toBe(true);
     expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
@@ -772,7 +776,7 @@ describe("Gemini and the vault (security review 2)", () => {
     expect(await until(() => ended().length === 1)).toBe(true);
     expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
     expect(answers()).toEqual(["allow-once", "reject-once", "allow-once"]);
-    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트 안의 파일은 바꾸지 않도록 거절했습니다."]);
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual([VAULT_DECLINED]);
     expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
   }, 60_000);
 
@@ -787,7 +791,7 @@ describe("Gemini and the vault (security review 2)", () => {
     await adapter.send(next(), work(), "파일: vault-link/note.md 고쳐", "k2");
     expect(await until(() => ended().length === 2)).toBe(true);
     expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
-    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다. 새 파일로는 넣을 수 있습니다."]);
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual([VAULT_EXISTING_DECLINED]);
     await adapter.send(next(), work(), `[[agy-cmd cp notes.md ${vault}/copied.md]] [[agy-cmd cp notes.md ${vault}/note.md]]`, "k3");
     expect(await until(() => ended().length === 3)).toBe(true);
     expect(answers().slice(-2)).toEqual(["allow-once", "reject-once"]);

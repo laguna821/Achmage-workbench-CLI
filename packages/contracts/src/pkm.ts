@@ -48,6 +48,14 @@ export const VAULT_WRITE_HINT: Record<VaultWrite, string> = {
   all: "AI가 볼트의 노트를 고치고 지울 수도 있습니다. Workbench는 볼트를 지키지 않습니다.",
 };
 export const DEFAULT_VAULT_WRITE: VaultWrite = "add";
+/**
+ * Said with a refusal, so that being stopped is never a dead end (owner, 2026-12-16: "급할때 쓰기가 안되니까 … 보호
+ * 해제도 할수있게"): where the person lifts the protection. The engine passes it on; only the person can change it.
+ */
+export const VAULT_UNLOCK: Record<Exclude<VaultWrite, "all">, string> = {
+  none: "넣게 하려면 사람이 볼트 창의 「AI가 볼트에 쓰기」를 「새 파일만」이나 「모두」로 바꾸면 됩니다.",
+  add: "있는 노트까지 고치게 하려면 사람이 볼트 창의 「AI가 볼트에 쓰기」를 「모두」로 바꾸면 됩니다.",
+};
 export const isVaultWrite = (value: unknown): value is VaultWrite => value === "none" || value === "add" || value === "all";
 
 export type VaultStatus = {

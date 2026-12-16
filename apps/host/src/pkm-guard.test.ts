@@ -185,6 +185,21 @@ describe("write guard", () => {
     expect(guardDecision("Bash", { command: `cp --target-directory=${q(inbox)} result.md` }, work, [vault], "none")).toContain("읽기 전용");
   });
 
+  // Owner (2026-12-16): being stopped must not be a dead end — "보강을 할거면 보호 해제도 할수있게".
+  it("a refusal says where the person can lift the protection", () => {
+    const { vault, work } = place();
+    const note = join(vault, "01. Inbox", "old.md");
+    writeFileSync(note, "사람이 쓴 노트");
+    for (const [tool, input] of [["Write", { file_path: note }], ["Bash", { command: `rm "${note}"` }]] as const) {
+      const readOnly = guardDecision(tool, input, work, [vault], "none")!, addOnly = guardDecision(tool, input, work, [vault], "add")!;
+      expect(readOnly, tool).toContain("「AI가 볼트에 쓰기」");
+      expect(readOnly, tool).toContain("「새 파일만」이나 「모두」");
+      expect(addOnly, tool).toContain("「AI가 볼트에 쓰기」를 「모두」로");
+    }
+    // With the protection lifted nothing is refused.
+    expect(guardDecision("Bash", { command: `rm "${note}"` }, work, [vault], "all")).toBeNull();
+  });
+
   it("the card says what the vault setting lets an engine do", () => {
     expect(vaultLines("/v", "none").join("\n")).toContain("읽기 전용");
     expect(vaultLines("/v", "none")[1]).toContain("만들거나 고치거나 지우지 마세요");
