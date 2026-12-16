@@ -1,6 +1,8 @@
 import { TEXT_PRESETS } from "@/editor/engine/objects/factories";
 import { t } from "@/editor/strings";
+import { getLocale, setLocale } from "@/i18n/locale";
 import { SAMETONE } from "./fonts";
+import { keepKorean } from "./language";
 
 // Workbench is used in Korean: the editor's most visible words are replaced at start-up (doory keeps
 // every visible string in one object for translation). Anything not listed stays in English.
@@ -23,7 +25,10 @@ const ko: Overlay = {
     title: "디자인 제목",
     moreDownloadOptions: "다른 형식…",
     videoDownload: "영상 또는 GIF…",
-    formatHint: { jpg: "작은 파일", png: "투명 배경", pdf: "인쇄용", svg: "벡터" },
+    formatHint: { jpg: "작은 파일", png: "투명 배경", webp: "가장 작은 웹용", pdf: "인쇄용", svg: "벡터" },
+    suggestedFor: (preset: string) => `${preset}에 맞춤`,
+    lastUsed: "지난번 형식",
+    copyImage: "이미지로 복사",
   },
   menu: {
     newPage: "페이지 추가",
@@ -161,6 +166,7 @@ function merge(target: Record<string, unknown>, overlay: Overlay) {
 
 /** Korean labels and SameTone as the type new text starts with. Call before the editor mounts. */
 export function localizeEditor() {
+  keepKorean({ getLocale, setLocale }, document.documentElement);
   merge(t as unknown as Record<string, unknown>, ko);
   const stack = `"${SAMETONE}", sans-serif`;
   TEXT_PRESETS.heading.font = TEXT_PRESETS.subheading.font = TEXT_PRESETS.body.font = stack;
