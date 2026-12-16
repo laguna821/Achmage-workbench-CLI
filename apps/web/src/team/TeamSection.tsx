@@ -48,7 +48,7 @@ export function TeamSection({ api, state, work, folded, onFold, visibleSessionId
   if (status === "pc") return <div className="nav-inside-empty team-pc">{PHONE_TEAM_OLD}</div>;
   const open = (sessionId: string | null | undefined) => { const session = sessionId ? state.sessions[sessionId] : undefined; if (session) onOpenSession(session); };
   const row = (key: string, label: string, mark: Parameters<typeof StateMark>[0]["state"], trail: string | null, act: () => void, extra?: { line?: string | null; current?: boolean; title?: string; member?: boolean; expertId?: string | null }) => (
-    <div key={key} className={`side-row team-row${extra?.current ? " current" : ""}`} role="button" tabIndex={-1} data-list-row="" data-team-row={key}
+    <div key={key} className={`side-row team-row${extra?.current ? " current" : ""}`} role="button" tabIndex={-1} data-list-row="" data-team-row={key} data-kind={extra?.member ? "team-member" : "team"}
       aria-current={extra?.current ? "page" : undefined} title={extra?.title ?? label}
       onClick={act} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); act(); } else onKey(event); }}>
       {mark || extra?.member ? <StateMark state={mark} size={15} className="side-row-icon" /> : <Icon name="layers" size={15} className="side-row-icon" />}

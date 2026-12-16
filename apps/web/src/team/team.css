@@ -16,6 +16,8 @@
 /* 1. list column */
 .team-quiet { margin-top: var(--space-2xs); }
 .team-row { flex-wrap: wrap; }
+/* 0.6.4 W2: only the waiting line wraps; the name gives way so the state word stays beside it. */
+.team-row > .side-row-label { flex: 1 1 0; min-width: 0; }
 .team-row .side-row-icon { flex: none; }
 .team-row-line { flex: 0 0 100%; padding: 0 0 var(--space-3xs) 23px; overflow: hidden; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
 .team-run-line { padding: var(--space-3xs) var(--space-xs) var(--space-xs) 30px; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); font-variant-numeric: tabular-nums; }

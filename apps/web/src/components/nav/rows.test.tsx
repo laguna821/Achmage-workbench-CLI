@@ -112,3 +112,35 @@ describe("a row's accessible name", () => {
     expect(container.querySelector("[data-row-id=s]")!.getAttribute("aria-label")).toBe("자료 조사, 대화, Codex, 확인 필요");
   });
 });
+
+// 0.6.4 W2: rows say what kind they are (data-kind, data-engine, data-status), so the design can tell them apart.
+describe("W2: a row's kind", () => {
+  const sessionRow = (session: Session): Row => ({ type: "session", id: session.id, depth: 2, session, work }) as Row;
+  const kindOf = (row: Row) => {
+    const { container } = render(<LinkContext.Provider value={{ state: initialState } as unknown as LinkApi}><TreeRow row={row} ctx={ctx({ words: true, listRow: true })} /></LinkContext.Provider>);
+    const element = container.querySelector<HTMLElement>(`[data-row-id="${row.id}"]`)!;
+    const out = { kind: element.dataset.kind, engine: element.dataset.engine, status: element.dataset.status };
+    cleanup();
+    return out;
+  };
+  it("a conversation, a team member's, a team plan's, a document AI, a page AI and a document each say theirs", () => {
+    expect(kindOf(sessionRow(agent("c", { documentAgent: undefined, purpose: "자료 조사", provider: "claude", status: "running" } as Partial<Session>)))).toEqual({ kind: "chat", engine: "claude", status: "running" });
+    expect(kindOf(sessionRow(agent("m", { documentAgent: undefined, teamMember: { teamId: "t", memberId: "m" } } as Partial<Session>))).kind).toBe("team-member");
+    expect(kindOf(sessionRow(agent("p", { documentAgent: undefined, creator: { proposalId: "x" } } as Partial<Session>))).kind).toBe("team-plan");
+    expect(kindOf(sessionRow(agent("d", { provider: "gemini" } as Partial<Session>)))).toEqual({ kind: "doc-agent", engine: "gemini", status: "idle" });
+    expect(kindOf(sessionRow(agent("w", { documentAgent: undefined, pageAgent: { pageId: "x", parentSessionId: null } } as Partial<Session>))).kind).toBe("page-agent");
+    expect(kindOf({ type: "doc", id: "doc", depth: 2, artifact, work, agents: [] }).kind).toBe("doc");
+  });
+
+  it("a long document name is cut in the middle (its end stays), the whole name and folder in the title", () => {
+    const long = { ...artifact, name: "12-19 CMDS 하네스 엔지니어링.html", path: "/w/발표/12-19 CMDS 하네스 엔지니어링.html", format: "html" } as Artifact;
+    const { container } = render(<TreeRow row={{ type: "doc", id: "doc", depth: 2, artifact: long, work, agents: [] }} ctx={ctx({ words: true })} />);
+    const label = container.querySelector(".side-row-label")!;
+    expect(label.classList.contains("name-cut")).toBe(true);
+    expect(label.querySelector(".name-head")?.textContent).toBe("12-19 CMDS 하네스 엔지");
+    expect(label.querySelector(".name-tail")?.textContent).toBe("니어링.html");
+    expect(label.textContent).toBe(long.name);
+    const title = container.querySelector<HTMLElement>('[data-row-id="doc"]')!.title;
+    expect(title.split("\n").slice(0, 2)).toEqual([long.name, "발표"]);
+  });
+});

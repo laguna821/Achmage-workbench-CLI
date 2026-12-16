@@ -708,6 +708,38 @@ export function insideSections(state: Parameters<typeof workTreeRows>[0], work: 
   return out;
 }
 
+/**
+ * 0.6.4 W2: a long name drawn cut in the middle, so two files that begin alike differ on screen: the
+ * head shrinks with an ellipsis (CSS), the tail (the stem's last three letters and the extension) stays.
+ * A short name is not split (tail empty).
+ */
+export function nameCut(name: string): { head: string; tail: string } {
+  const chars = [...name];
+  if (chars.length <= 14) return { head: name, tail: "" };
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 && name.length - dot <= 6 ? name.slice(dot) : "";
+  const stem = [...name.slice(0, name.length - ext.length)];
+  const keep = Math.min(3, Math.max(0, stem.length - 4));
+  return { head: stem.slice(0, stem.length - keep).join(""), tail: stem.slice(stem.length - keep).join("") + ext };
+}
+
+/** 0.6.4 W2: the folder a document sits in, as a person reads it: inside the project relative to it ("발표"), else the whole folder. */
+export function docFolder(path: string, cwd: string | null | undefined): string {
+  const dir = path.replace(/[\\/][^\\/]*$/, "");
+  if (cwd && (dir === cwd || dir.startsWith(`${cwd}/`) || dir.startsWith(`${cwd}\\`))) return dir.slice(cwd.length + 1) || "프로젝트 폴더";
+  return dir;
+}
+
+/** 0.6.4 W2: what kind a conversation's row is (`data-kind`). */
+export type RowKind = "chat" | "team-member" | "team-plan" | "doc-agent" | "page-agent" | "doc" | "web" | "note" | "team";
+export function sessionKind(session: Pick<Session, "documentAgent" | "pageAgent" | "teamMember" | "creator">): RowKind {
+  if (session.documentAgent) return "doc-agent";
+  if (session.pageAgent) return "page-agent";
+  if (session.teamMember) return "team-member";
+  if (session.creator) return "team-plan";
+  return "chat";
+}
+
 /** A document's kind as its file says it: "MD", "PPTX", "HWPX" (the extension), else the format. */
 export function docKind(name: string, format: string): string {
   const ext = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1];

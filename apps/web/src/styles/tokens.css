@@ -308,6 +308,17 @@
   --e-radius: var(--radius-card);
 }
 
+/* 0.6.4 W2: one colour per kind of list row (대화, 팀, 문서·웹 AI, 문서, 웹). Drawn from the theme's own callout
+   colours, so classic and HIG, light and dark each get theirs; W9 tunes them. */
+:root,
+.look-scope {
+  --kind-chat: var(--color-callout-blue);
+  --kind-team: var(--color-callout-violet);
+  --kind-agent: var(--color-callout-green);
+  --kind-doc: var(--color-callout-amber);
+  --kind-web: var(--color-teal-ink);
+}
+
 /* ── Old names → new (aliases, removed in U12). Re-derived on every look scope. ── */
 :root,
 .look-scope {

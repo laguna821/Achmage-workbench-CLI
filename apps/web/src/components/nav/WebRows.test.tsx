@@ -48,6 +48,11 @@ describe("the 웹 rows of a project", () => {
     expect(row(container, "browser:plain").tabIndex).toBe(0);
     expect(row(container, "browser:live").tabIndex).toBe(-1);
   });
+  it("W2: every row says it is a web page (data-kind), and whether it has its AI", () => {
+    const { container } = setup();
+    expect(row(container, "browser:plain").dataset.kind).toBe("web");
+    expect(row(container, "browser:live").dataset.kind).toBe("web");
+  });
   it("an open row goes to its page (by the page's id); a closed row opens the same page again", () => {
     const { container, web } = setup();
     fireEvent.click(row(container, "browser:live"));

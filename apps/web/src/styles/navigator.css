@@ -806,6 +806,18 @@ html.nav-dragging * {
 .nav-column .side-row .side-row-icon { flex: 0 0 auto; color: var(--muted); }
 .nav-column .side-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-column .side-row-trail { display: flex; align-items: center; gap: var(--space-xs); margin-left: auto; font-size: var(--text-xs); }
+/* 0.6.4 W2: the state word stays on the row's own line (the trail never shrinks or wraps under the name);
+   a long document name is cut in the middle (head shrinks with an ellipsis, the tail stays). */
+.side-row .side-row-trail { flex: none; white-space: nowrap; }
+.side-row-label.name-cut { display: flex; min-width: 0; }
+.side-row-label.name-cut .name-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-row-label.name-cut .name-tail { flex: none; white-space: nowrap; }
+/* Each kind's colour (W9 decides where it shows): one token per kind, defined in tokens.css for both skins. */
+.side-row[data-kind] { --row-kind: var(--kind-chat); }
+.side-row:is([data-kind="team"], [data-kind="team-member"], [data-kind="team-plan"]) { --row-kind: var(--kind-team); }
+.side-row:is([data-kind="doc-agent"], [data-kind="page-agent"]) { --row-kind: var(--kind-agent); }
+.side-row:is([data-kind="doc"], [data-kind="note"]) { --row-kind: var(--kind-doc); }
+.side-row[data-kind="web"] { --row-kind: var(--kind-web); }
 .nav-column :is(.nav-count, .nav-meta, .row-kind, .side-row-rev) { color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .nav-column .row-kind { min-width: 36px; text-align: end; letter-spacing: 0; }
 .nav-column .nav-owner { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
