@@ -10,6 +10,8 @@ export const ENGINE_BEHIND = {
   /** the IeumOffice pin that is ahead of it: v0.14.2 */
   commit: 'bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91',
   engine: '0.9.1-ieum.50',
+  /** the engine methods those patches add, which the combined engine therefore lacks (apps/host/src/hop-engine.test.ts pins exactly these) */
+  methods: ['getColumnDefAt', 'getParagraphLineSegs', 'setColumnDefAt', 'setTabWidthsFilledAfterSave'],
   patches: [
     '0069-save-first-level-numbering-restarts.patch', '0070-preserve-reopened-header-footer-page-fields.patch',
     '0071-column-setting-break.patch', '0072-head-band-line-spacing.patch', '0073-column-zone-rewrap.patch',

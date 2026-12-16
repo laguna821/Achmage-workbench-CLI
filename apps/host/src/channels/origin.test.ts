@@ -88,11 +88,12 @@ describe("who sent a request", () => {
     expect(f.store.findRequest("r1")).toMatchObject({ sessionId: f.session.id });
   });
 
+  // 0.6.4 K1: a request that waits says why (here: this engine cannot take one in the middle of a turn).
   it("stays with a request that waits for the running turn, and is on its user item when the turn's end sends it", async () => {
     const f = setup();
     f.engine.canSteer = false;
     await f.manager.send(f.session.id, "r1", "PC에서 먼저 시킨 일");
-    expect(await f.manager.send(f.session.id, "ch:telegram:1:101", "끝나면 이것도", [], null, null, "auto", { origin: PHONE })).toEqual({ duplicate: false, delivery: "queued" });
+    expect(await f.manager.send(f.session.id, "ch:telegram:1:101", "끝나면 이것도", [], null, null, "auto", { origin: PHONE })).toEqual({ duplicate: false, delivery: "queued", refusal: "engine" });
     expect(sessionOf(f.manager, f.session.id).queued).toMatchObject([{ id: "ch:telegram:1:101", text: "끝나면 이것도", origin: PHONE }]);
     // Not in the conversation yet, and not recorded as sent.
     expect(userItem(f.manager, f.session.id, "ch:telegram:1:101")).toBeUndefined();

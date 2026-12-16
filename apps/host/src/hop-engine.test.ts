@@ -5,6 +5,7 @@ import { beforeAll, expect, it } from "vitest";
 import init, { HwpDocument } from "../../../third_party/hop/engine.ts";
 import { hwpWasmPath } from "./hwp-resource.ts";
 import { IEUM_HWP_DIR } from "../../../scripts/ieum-earlier-source.mjs";
+import { ENGINE_BEHIND } from "../../../scripts/hwp-engine-behind.mjs";
 
 // Ieum's own engine build in the Hangul page's checkout (scripts/ieum-earlier-source.mjs).
 const { default: initOld, HwpDocument: OldDocument } = await import("@ieum-hwp/vendor/rhwp-core/rhwp.js" as string) as typeof import("../../../vendor/ieumoffice/vendor/rhwp-core/rhwp.js");
@@ -35,6 +36,8 @@ it("uses HOP physical margins for generated HWPX without version.xml and preserv
 
 it("retains every original Ieum engine method when HOP exports are added", () => {
   const before = Object.getOwnPropertyNames(OldDocument.prototype).filter(name => name !== "constructor");
-  expect(before.filter(name => !(name in HwpDocument.prototype))).toEqual([]);
+  // IeumOffice 0.14.2's engine is ahead of the combined one by the patches named in scripts/hwp-engine-behind.mjs; its
+  // Hangul page calls their four methods only behind `typeof` checks. Exactly those may be missing, and no other.
+  expect(before.filter(name => !(name in HwpDocument.prototype)).sort()).toEqual([...ENGINE_BEHIND.methods].sort());
   expect(typeof HwpDocument.prototype.setHopPaginationRules).toBe("function");
 });
