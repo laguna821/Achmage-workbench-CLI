@@ -59,6 +59,17 @@ describe("one source of tokens", () => {
     });
   }
 
+  it("0.6.4 W3: 촘촘하게 is the root's density; 여유 있게 brings back the 0.6.3 measures", () => {
+    const compact = rootTokens("light");
+    expect([compact("--chat-size"), compact("--chat-line"), compact("--list-row")]).toEqual(["0.875rem", "1.6", "28px"]);
+    document.head.innerHTML = "";
+    document.documentElement.setAttribute("data-density", "comfortable");
+    const comfortable = rootTokens("light");
+    document.documentElement.removeAttribute("data-density");
+    expect([comfortable("--chat-size"), comfortable("--chat-line"), comfortable("--list-row")]).toEqual(["1.0625rem", "1.75", "32px"]);
+    for (const name of ["--block-gap", "--list-size", "--chat-pad", "--picture-h", "--kind-chat", "--kind-team", "--kind-agent", "--kind-doc", "--kind-web"]) expect([name, compact(name)]).not.toEqual([name, ""]);
+  });
+
   it("keeps Achmage blue exact in light: #005bac", () => {
     expect(hexOf(rootTokens("light")("--color-accent"))).toBe("#005bac");
   });

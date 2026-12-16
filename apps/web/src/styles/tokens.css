@@ -277,6 +277,30 @@
   }
 }
 
+/* ── 화면 밀도 (0.6.4 W3, theme.ts setRootDensity): :root is 촘촘하게 (the default), [data-density="comfortable"]
+   여유 있게 = the 0.6.3 measures. The chat text a person did not set (appearance.ts DENSITY_TEXT mirrors these two),
+   the gap between blocks, the list's rows, the reading column's side padding and a picture's height in a chat. ── */
+:root {
+  --chat-size: var(--text-sm);
+  --chat-line: 1.6;
+  --block-gap: var(--space-sm);
+  --list-row: 28px;
+  --list-size: var(--text-label);
+  --list-line: 18px;
+  --chat-pad: var(--space-md);
+  --picture-h: 168px;
+}
+:root[data-density="comfortable"] {
+  --chat-size: var(--text-read);
+  --chat-line: var(--leading-read);
+  --block-gap: var(--space-md);
+  --list-row: 32px;
+  --list-size: var(--text-sm);
+  --list-line: 20px;
+  --chat-pad: var(--space-lg);
+  --picture-h: 240px;
+}
+
 /* ── The look scope: what a pane's look (appearance.ts, set inline) does not set, derived here ── */
 :root {
   /* A look's base tokens before the app applies one: the default look, from the tokens above. */
@@ -301,8 +325,8 @@
   --code-text: var(--color-ink);
   --glow: var(--theme-glow);
   --e-font: var(--font-body);
-  --e-size: var(--text-read);
-  --e-line: var(--leading-read);
+  --e-size: var(--chat-size);
+  --e-line: var(--chat-line);
   --e-weight: 400;
   --e-border: 1px;
   --e-radius: var(--radius-card);

@@ -14,7 +14,7 @@ import {
   type Look,
   ENGINE_COLOR_HINT,
 } from "../appearance.ts";
-import { CHAT_WIDTHS, PALETTE_SETS, type ChatWidth, type PaletteChoice, type PaletteSet, type Theme, type ThemePref, type UsagePlace } from "../theme.ts";
+import { CHAT_WIDTHS, DENSITIES, PALETTE_SETS, type ChatWidth, type Density, type PaletteChoice, type PaletteSet, type Theme, type ThemePref, type UsagePlace } from "../theme.ts";
 import { DEFAULT_SET, WORKBENCH_SET } from "../styles/atlas-sets.ts";
 import { DEFAULT_HIG, HIG_PALETTES, higPalette } from "../styles/hig-palettes.ts";
 import { Icon } from "./Icon.tsx";
@@ -152,7 +152,7 @@ function UiFontRow({ value, onChange }: { value: string; onChange: (font: string
     </> : null} />;
 }
 
-export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, higPaletteChoice, onPalette, uiFont = "pretendard", onUiFont, finish = "classic", onFinish, reduceTransparency = false, onReduceTransparency, finishPaint = "auto", onFinishPaint, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "normal", onChatWidth, foldingSidebar }: {
+export function AppearancePanel({ target, onTarget, themePref, onThemePref, palette = DEFAULT_SET, higPaletteChoice, onPalette, uiFont = "pretendard", onUiFont, finish = "classic", onFinish, reduceTransparency = false, onReduceTransparency, finishPaint = "auto", onFinishPaint, usagePlace = "list", onUsagePlace, memoryShown = true, onMemoryShown, windowKeys, chatWidth = "fit", onChatWidth, density = "compact", onDensity, foldingSidebar }: {
   target: SheetTarget;
   onTarget: (target: SheetTarget) => void;
   themePref: ThemePref;
@@ -180,6 +180,9 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
   /** 대화 폭 (0.5.7): the conversation's reading column on a wide window. */
   chatWidth?: ChatWidth;
   onChatWidth?: (width: ChatWidth) => void;
+  /** 0.6.4 W3: 화면 밀도 (촘촘하게 / 여유 있게). */
+  density?: Density;
+  onDensity?: (density: Density) => void;
   onMemoryShown?: (shown: boolean) => void;
   /** 창 단추 (desktop app only): 자동 / 항상 / 숨김, and what this computer is. */
   windowKeys?: { value: WindowKeysPref; note: string; onChange: (next: WindowKeysPref) => void };
@@ -241,7 +244,9 @@ export function AppearancePanel({ target, onTarget, themePref, onThemePref, pale
           options={[...FONT_PRESETS.map((preset) => ({ value: preset.id as string, label: preset.label.replace(" · ", ", "), hint: available[preset.id] ? undefined : "설치 안 됨" })), { value: "custom", label: "직접 입력…" }]} />}
         detail={custom ? <input className="sheet-input" aria-label="글꼴 이름" value={customFamily} placeholder="글꼴 이름 (예: Pretendard)"
           onChange={(event) => { setCustomFamily(event.target.value); update({ font: `custom:${event.target.value}` }); }} /> : null} />
-      {onChatWidth ? <SettingsRow label="대화 폭" hint="넓은 창에서 대화의 글과 입력창이 차지하는 폭입니다. 모든 엔진에 같게 적용되고, 좁은 칸에서는 칸의 폭을 따릅니다."
+      {onDensity ? <SettingsRow label="화면 밀도" hint="촘촘하게는 대화의 글, 그림, 실행 기록과 왼쪽 목록을 작게 모아 한 화면에 더 많이 보입니다. 여유 있게는 이전의 크기입니다. 대화 글자를 직접 고친 엔진은 고친 크기를 그대로 씁니다."
+        control={<Segmented label="화면 밀도" value={density} onChange={onDensity} options={DENSITIES.map(({ id, label }) => ({ value: id, label }))} />} /> : null}
+      {onChatWidth ? <SettingsRow label="대화 폭" hint="넓은 창에서 대화의 글과 입력창이 차지하는 폭입니다. 화면에 맞춤은 칸의 폭을 따라 넓어집니다. 모든 엔진에 같게 적용되고, 좁은 칸에서는 칸의 폭을 따릅니다."
         control={<Segmented label="대화 폭" value={chatWidth} onChange={onChatWidth} options={CHAT_WIDTHS.map(({ id, label }) => ({ value: id, label }))} />} /> : null}
       <SettingsRow label="글자 크기" control={<label className="slider-row"><input type="range" aria-label="글자 크기" min={12} max={24} step={1} value={look.fontSize} onChange={(event) => update({ fontSize: Number(event.target.value) })} /><span className="slider-value">{look.fontSize}px</span></label>} />
       <SettingsRow label="줄 간격" hint="작게 하면 촘촘하게, 크게 하면 넉넉하게 읽힙니다." control={<label className="slider-row"><input type="range" aria-label="줄 간격" min={1.3} max={2.1} step={0.05} value={look.lineHeight} onChange={(event) => update({ lineHeight: Number(event.target.value) })} /><span className="slider-value">{look.lineHeight.toFixed(2)}</span></label>} />

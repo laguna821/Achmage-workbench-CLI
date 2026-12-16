@@ -800,7 +800,9 @@ html.nav-dragging * {
 .nav-column .nav-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 var(--space-xs) var(--space-sm); }
 
 /* One row height, one rhythm: 32px rows; meta at the end in 12px muted figures; one mark. */
-.nav-column .side-row { min-height: var(--nav-row); padding: 0 var(--space-xs); gap: var(--space-xs); font: 400 var(--text-sm)/20px var(--font-ui); }
+/* 0.6.4 W3: the list's rows follow 화면 밀도 (tokens.css --list-row / --list-size / --list-line). */
+.sidebar { --nav-row: var(--list-row); --nav-size: var(--list-size); --nav-line: var(--list-line); }
+.nav-column .side-row { min-height: var(--nav-row); padding: 0 var(--space-xs); gap: var(--space-xs); font: 400 var(--nav-size)/var(--nav-line) var(--font-ui); }
 .nav-column .side-row.current,
 .nav-column .side-row.nav-project.selected { font-weight: 500; }
 .nav-column .side-row .side-row-icon { flex: 0 0 auto; color: var(--muted); }
@@ -1042,7 +1044,7 @@ html.nav-dragging * {
    3. ⋯ under the hand: every row shows its ⋯ at the end on hover and on keyboard focus, in the
       trailing fact's place (the fact steps aside; the row does not move), 28 px, always on touch.
    ════════════════════════════════════════════════════════════════════════════════════════════ */
-.nav-column .side-row.nav-folder { margin-top: 0; margin-bottom: 0; min-height: var(--nav-row); --c-ink: var(--text); font: 500 var(--text-sm)/20px var(--font-ui); }
+.nav-column .side-row.nav-folder { margin-top: 0; margin-bottom: 0; min-height: var(--nav-row); --c-ink: var(--text); font: 500 var(--nav-size)/var(--nav-line) var(--font-ui); }
 .nav-column .side-row.nav-folder + * { margin-top: 0; }
 .nav-column .nav-folder .nav-folder-name { flex: 1 1 auto; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-column .nav-folder .nav-folder-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; color: var(--folder-color, var(--color-ink-2)); }

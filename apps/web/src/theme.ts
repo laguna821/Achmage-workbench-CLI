@@ -25,6 +25,7 @@ const FIRST_PAINT_PALETTE_KEY = "workbench.firstPaintPalette";
 const FIRST_PAINT_FONT_KEY = "workbench.firstPaintFont";
 const FIRST_PAINT_FINISH_KEY = "workbench.firstPaintFinish";
 const FIRST_PAINT_HIG_KEY = "workbench.firstPaintHigPalette";
+const FIRST_PAINT_DENSITY_KEY = "workbench.firstPaintDensity";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 export const isThemePref = (value: unknown): value is ThemePref => value === "system" || value === "light" || value === "dark";
@@ -74,6 +75,7 @@ export function applyFirstPaintTheme() {
   const [light, dark] = (localStorage.getItem(FIRST_PAINT_HIG_KEY) ?? "").split(" ");
   setRootPalette(classic, readHigPalettes({ higPaletteLight: light, higPaletteDark: dark }, classic), readFinish(finish));
   setRootFinish(readFinish(finish), glass === "reduce", readFinishPaint(paint));
+  setRootDensity(readDensity(localStorage.getItem(FIRST_PAINT_DENSITY_KEY)));
 }
 
 export function setRootTheme(theme: Theme) {
@@ -116,16 +118,29 @@ export const readUsagePlace = (value: unknown): UsagePlace => (value === "bottom
 export const readMemoryShown = (value: unknown): boolean => value !== false;
 
 /** 대화 폭 (설정 › 화면 › 대화 글자, `chatWidth`, 0.5.7): how wide a conversation's reading column and its input are on a
- * wide window: 보통 720px (the default; old records), 넓게 880px, 아주 넓게 1040px. A narrow pane keeps its own width. */
-export const CHAT_WIDTHS = [{ id: "normal", label: "보통", px: 720 }, { id: "wide", label: "넓게", px: 880 }, { id: "wider", label: "아주 넓게", px: 1040 }] as const;
+ * wide window. 0.6.4 W3: 화면에 맞춤 (`fit`, the default when nothing was chosen) follows the pane (about 72 % of it, between
+ * 720 and 1320 px); 보통 720px, 넓게 880px, 아주 넓게 1040px stay as fixed choices and a stored one is kept. A narrow pane
+ * keeps its own width. */
+export const CHAT_WIDTHS = [{ id: "fit", label: "화면에 맞춤", px: null }, { id: "normal", label: "보통", px: 720 }, { id: "wide", label: "넓게", px: 880 }, { id: "wider", label: "아주 넓게", px: 1040 }] as const;
 export type ChatWidth = (typeof CHAT_WIDTHS)[number]["id"];
-export const readChatWidth = (value: unknown): ChatWidth => (value === "wide" || value === "wider" ? value : "normal");
-/** On the document root, read by the conversation's stylesheet (`[data-chat-width] .work-view`). */
+export const readChatWidth = (value: unknown): ChatWidth => (value === "normal" || value === "wide" || value === "wider" ? value : "fit");
+/** On the document root, read by the conversation's stylesheet (`[data-chat-width] .work-view`; 보통 has no mark). */
 export const setRootChatWidth = (width: ChatWidth) => {
   if (typeof document === "undefined") return;
   if (width === "normal") delete document.documentElement.dataset.chatWidth;
   else document.documentElement.dataset.chatWidth = width;
 };
+
+/** 화면 밀도 (설정 › 화면, `density`, 0.6.4 W3): 촘촘하게 (the default, for everyone) or 여유 있게 (the 0.6.3 measures). */
+export const DENSITIES = [{ id: "compact", label: "촘촘하게" }, { id: "comfortable", label: "여유 있게" }] as const;
+export type Density = (typeof DENSITIES)[number]["id"];
+export const readDensity = (value: unknown): Density => (value === "comfortable" ? "comfortable" : "compact");
+/** On the document root (`:root[data-density]`): tokens.css holds 촘촘하게 on :root and 여유 있게 under the mark. */
+export function setRootDensity(density: Density) {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.density = density;
+  try { localStorage.setItem(FIRST_PAINT_DENSITY_KEY, density); } catch { /* a window without storage paints compact first */ }
+}
 
 /** 글꼴 (설정 › 화면): "pretendard" (the default; old records), "system", or "custom:<family>". */
 export type UiFont = string;
