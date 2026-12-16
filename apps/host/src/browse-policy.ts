@@ -198,13 +198,15 @@ export function targetUrl(args: string[]): URL | null {
  * uses run, while acting on a page and going to a new site ask · 전체 접근 — nothing asks (the
  * engine is told to confirm sending, buying, deleting and sharing in the conversation first).
  */
-export function browserDecision(access: AccessMode, kind: BrowserCommandKind, newSite: boolean): "run" | "ask" {
+export function browserDecision(access: AccessMode, kind: BrowserCommandKind, newSite: boolean, member = false): "run" | "ask" {
   if (kind === "blocked" || kind === "window") return "run";
   if (access === "full") return "run";
   if (access === "ask") return "ask";
-  if (kind === "read") return "run";
-  if (kind === "navigate") return newSite ? "ask" : "run";
-  return "ask";
+  // A team member's actions on a page stay the approval broker's to allow (its grant), as before 0.6.4.
+  if (member) return kind === "read" || (kind === "navigate" && !newSite) ? "run" : "ask";
+  // 자동 (0.6.4): only a site the person has not allowed yet is asked about. Clicking, typing and choosing on a page
+  // the AI may be on go — asking for each of them stopped unattended work at every step (the owner, 2026-12-16).
+  return kind === "navigate" && newSite ? "ask" : "run";
 }
 
 /**

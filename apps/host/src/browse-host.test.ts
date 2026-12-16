@@ -159,8 +159,9 @@ describe("what an engine reads from the agent browser", () => {
     writeFileSync(file, `- textbox "비밀번호" [ref=e6]: ${SHORT}\n`);
     expect((await cli([`-s=${name}`, "goto", "https://example.com/next"])).code).toBe(0);
     expect(readFileSync(file, "utf8")).not.toContain(SHORT);
-    // An approval card describes the field from the last snapshot: never with its value.
-    state.access = "auto";
+    // An approval card describes the field from the last snapshot: never with its value. (묻기: under 자동 an entry
+    // on a page no longer raises a card — 0.6.4.)
+    state.access = "ask";
     const clicking = cli([`-s=${name}`, "click", "e6"]);
     for (let round = 0; round < 100 && !items.some((item) => item.kind === "approval"); round += 1) await new Promise((done) => setTimeout(done, 50));
     const card = items.find((item) => item.kind === "approval")!;

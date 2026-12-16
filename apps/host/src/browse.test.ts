@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { browserSessionName, type AccessMode, type AgentBrowserStatus, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
 import { AgentBrowser, readSignedIn, signedInSites, type BrowseHost } from "./browse.ts";
+import { BrowserSites } from "./browser-sites.ts";
 import { Store } from "./store.ts";
 import { GrantBroker } from "./bots/grant-broker.ts";
 import { browserCommandKind } from "./browse-policy.ts";
@@ -90,6 +91,8 @@ describe("agent browser through the wrapper", () => {
     const f = setup("auto", provider, undefined, FAKE_CLI, {
       previewReader: id => broker.previewReader(id),
       takeApproval: (id, args, cwd) => broker.browserApproval(id, args, cwd),
+      // 0.6.4: the conversation is under a grant (bound below), which is what keeps its page actions the broker's.
+      governed: () => true,
       openPage: async (_id, url) => { opened.push(url); return { needsNavigation: false }; },
       hasPage: () => opened.length > 0,
       pageUrl: () => opened.at(-1),
@@ -234,28 +237,60 @@ describe("agent browser through the wrapper", () => {
     ]);
   }, 120_000);
 
-  it("자동 reads and stays on known sites, and asks to act (naming the element) or to open a new site", async () => {
-    const { browser, name, cli, approvals, until, state } = setup("auto");
+  it("자동 (0.6.4) asks only before a site it has not been allowed: acting on the page goes, and the site is remembered", async () => {
+    const { browser, name, cli, approvals, until, state, ran } = setup("auto");
     // A new site asks; once allowed, the session may come back to it.
     const open = cli([`-s=${name}`, "open", "https://example.com"]);
     expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
     const visit = approvals().find((item) => item.decision === null)!;
     expect(visit.title).toBe("브라우저로 새 사이트를 열까요?");
+    expect(visit.reason).toContain("처음 가는 사이트만 확인합니다");
     expect(browser.answer(state.session.id, visit.id, "accept")).toBe(true);
     expect((await open).code).toBe(0);
     expect((await cli([`-s=${name}`, "goto", "https://example.com/again"])).code).toBe(0);
     expect((await cli([`-s=${name}`, "snapshot"])).code).toBe(0);
+    // Clicking no longer stops for a card (before 0.6.4 every click, key and entry did).
+    expect((await cli([`-s=${name}`, "click", "e5"])).code).toBe(0);
+    expect(ran()).toContain("click e5");
     expect(approvals()).toHaveLength(1);
-    const click = cli([`-s=${name}`, "click", "e5"]);
+    // Another site is asked about; declined, it does not open and is not remembered.
+    const other = cli([`-s=${name}`, "goto", "https://example.org"]);
     expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
     const card = approvals().find((item) => item.decision === null)!;
-    expect(card.title).toBe("브라우저에서 누를까요?");
-    expect(card.detail).toContain('button "보내기"');
+    expect(card.detail).toContain("https://example.org/");
     expect(state.session.status).toBe("awaitingApproval");
     expect(browser.answer(state.session.id, card.id, "decline")).toBe(true);
-    const declined = await click;
+    const declined = await other;
     expect(declined.code).toBe(1);
     expect(declined.out).toContain("허용하지 않았습니다");
+    // The allowed site is kept for other conversations and the next start; the declined one is not.
+    const kept = new BrowserSites(join(browser.paths.root, "allowed-sites.json"));
+    expect(kept.has("example.com")).toBe(true);
+    expect(kept.has("example.org")).toBe(false);
+  });
+
+  it("자동: a site allowed in one conversation is not asked about in the next; 묻기 keeps asking", async () => {
+    const first = setup("auto");
+    new BrowserSites(join(first.browser.paths.root, "allowed-sites.json")).allow("example.com");
+    // The list is read when the gateway starts: a browser made on the same data folder knows the site.
+    const again = new AgentBrowser({ dataDir: first.dataDir, cli: FAKE_CLI, idleCloseMs: 60_000 });
+    browsers.push(again);
+    const items: TranscriptItem[] = [];
+    const session = { ...first.state.session, id: "6b2f1d4e-aaaa-bbbb-cccc-ddddeeeeffff" } as Session;
+    const state = { session, access: "auto" as AccessMode };
+    again.bind({ lookup: (id) => (id === session.id ? { session: state.session, work: first.work, access: state.access } : null), sessions: () => [state.session], upsertItem: (_id, item) => { items.push(item); }, updateSession: () => undefined, publish: () => undefined });
+    again.engineHooks().sessionEnv(session);
+    const name = browserSessionName(session.id);
+    const run = (args: string[]) => new Promise<number | null>((done) => {
+      const child = spawn("playwright-cli", args, { cwd: first.work.cwd, env: { ...process.env, PATH: `${again.paths.bin}${delimiter}${process.env.PATH}` } });
+      child.on("exit", (code) => done(code));
+    });
+    expect(await run([`-s=${name}`, "open", "https://example.com"])).toBe(0);
+    expect(items.filter((item) => item.kind === "approval")).toHaveLength(0);
+    // 묻기 does not read the kept list: it asks about every action.
+    state.access = "ask";
+    void run([`-s=${name}`, "goto", "https://example.com/next"]);
+    expect(await first.until(() => items.some((item) => item.kind === "approval"))).toBe(true);
   });
 
   it("묻기 asks even to read; allowing runs the command", async () => {

@@ -86,11 +86,19 @@ describe("when a browser command waits for the user", () => {
     }
   });
 
-  it("자동 reads and moves within known sites, and asks to act or open a new site", () => {
+  it("자동 (0.6.4) asks only before a site that has not been allowed; reading, clicking and typing go", () => {
     expect(browserDecision("auto", "read", false)).toBe("run");
     expect(browserDecision("auto", "navigate", false)).toBe("run");
     expect(browserDecision("auto", "navigate", true)).toBe("ask");
-    expect(browserDecision("auto", "act", false)).toBe("ask");
+    expect(browserDecision("auto", "act", false)).toBe("run");
+    expect(browserDecision("auto", "act", true)).toBe("run");
+    expect(browserDecision("auto", "read", true)).toBe("run");
+    // A team member: as before — acting on a page and a new site are the approval broker's to allow.
+    expect(browserDecision("auto", "act", false, true)).toBe("ask");
+    expect(browserDecision("auto", "navigate", true, true)).toBe("ask");
+    expect(browserDecision("auto", "navigate", false, true)).toBe("run");
+    expect(browserDecision("auto", "read", false, true)).toBe("run");
+    expect(browserDecision("full", "act", true, true)).toBe("run");
   });
 
   it("closing its own window never waits", () => {

@@ -19,7 +19,7 @@ export type BrowserActions = {
 /** What each access means for browser commands, in the words of what the user will see. */
 export function browserAccessHelp(access: AccessMode) {
   if (access === "ask") return "묻기: 페이지 읽기를 포함해 브라우저 동작마다 확인합니다.";
-  if (access === "auto") return "자동: 읽기와 이미 연 사이트 안 이동은 바로 하고, 누르기·입력·새 사이트는 확인합니다.";
+  if (access === "auto") return "자동: 처음 가는 사이트만 확인합니다. 허용한 사이트는 기억하고, 읽기·누르기·입력은 바로 합니다.";
   return "전체 접근: 묻지 않습니다. 보내기·결제·삭제·공유 전에는 엔진이 대화에서 먼저 확인을 구합니다.";
 }
 

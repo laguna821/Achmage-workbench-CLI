@@ -40,6 +40,7 @@ import {
   webTabRules,
 } from "./browse-policy.ts";
 import { projectPreviewControl, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
+import { BrowserSites, SEARCH_SITE } from "./browser-sites.ts";
 import { cmdLauncherSource, launcherSource, wrapperSource } from "./browse-wrapper.ts";
 import { daemonRun, daemonSocket, hideDecoded, hideTyped, hostPageOf, SHOWN, type HostPage } from "./browse-host.ts";
 import { ProjectHtmlPreviews } from "./project-html-preview.ts";
@@ -352,6 +353,8 @@ export class AgentBrowser {
   private readonly approvals = new Map<string, Pending>();
   /** Sites each session's browser went to with the user's leave (자동 asks for a new one). */
   private readonly sites = new Map<string, Set<string>>();
+  /** 0.6.4: the sites the person allowed under 자동, kept for every conversation and the next start (browser-sites.ts). */
+  private allowedSites!: BrowserSites;
   private told: Record<string, boolean> = {};
   private poll: NodeJS.Timeout | null = null;
   private idle: NodeJS.Timeout | null = null;
@@ -376,6 +379,7 @@ export class AgentBrowser {
     this.pandaInstaller = new BrowserInstaller({ ready: () => Boolean(options.lightpanda) || pandaInstall.ready(), steps: () => pandaInstall.steps(), onChange: () => this.publish(), versions: { cli: "MCP", browser: pandaInstall.version } });
     for (const dir of [this.paths.root, this.paths.bin, this.paths.spool, this.paths.output]) mkdirSync(dir, { recursive: true });
     mkdirSync(this.paths.profile, { recursive: true, mode: 0o700 });
+    this.allowedSites = new BrowserSites(join(this.paths.root, "allowed-sites.json"));
     // Sign-ins, page snapshots and screenshots (mail, for one) are this user's alone.
     chmodSync(this.paths.root, 0o700);
     chmodSync(this.paths.profile, 0o700);
@@ -650,14 +654,19 @@ export class AgentBrowser {
     const preview = document && projectPreviewControl([parsed.command, ...parsed.args]) && this.projectPreviews.owns(sessionId, document.url) ? document : undefined;
     let url = kind === "navigate" && parsed.command !== "search" ? targetUrl(parsed.args) : null;
     const sites = this.sites.get(sessionId) ?? new Set<string>();
-    const newSite = parsed.command === "search" || Boolean(url && !sites.has(url.host));
+    // A site is new until this conversation opened it or, under 자동, the person allowed it once (kept: `allowedSites`).
+    const site = parsed.command === "search" ? SEARCH_SITE : (url?.host ?? null);
+    // A team member, or a conversation under a grant: its actions on a page stay the approval broker's to allow.
+    const member = Boolean(entry.session.teamMember) || Boolean(this.host?.governed?.(sessionId));
+    const allowedBefore = (host: string) => sites.has(host) || (entry.access === "auto" && !member && this.allowedSites.has(host));
+    const newSite = Boolean(site && !allowedBefore(site));
     const approved = this.host?.takeApproval?.(sessionId, request.args, request.cwd);
-    if (!approved && browserDecision(entry.access, kind, newSite) === "ask") {
+    if (!approved && browserDecision(entry.access, kind, newSite, member) === "ask") {
       const ref = parsed.args.find((arg) => /^e\d+$/.test(arg));
       const element = ref ? describeRef(this.lastSnapshot(name), ref) : null;
       const view = describeBrowserCommand(parsed.command, parsed.args, element);
       const reason = entry.session.teamMember ? "현재 팀 권한으로 자동 처리할 수 없는 브라우저 동작입니다. 한 번 허용하거나 PC에서 팀 권한을 변경할 수 있습니다."
-        : entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 누르기·입력·새 사이트 이동을 확인합니다.";
+        : entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 처음 가는 사이트만 확인합니다. 허용한 사이트는 기억합니다.";
       const turn = this.host?.requestId?.(sessionId);
       const recheck = () => {
         if (!turn || turn !== this.host?.requestId?.(sessionId) || this.paused.has(sessionId) || !this.waiting(name, request.id)) return false;
@@ -672,6 +681,11 @@ export class AgentBrowser {
       const accepted = await this.ask(sessionId, view.title, `${view.detail}\nplaywright-cli -s=${name} ${[parsed.command, ...parsed.args].join(" ")}`, reason, recheck);
       if (!accepted) throw new Refusal("사용자가 이 브라우저 동작을 허용하지 않았습니다. 다른 방법을 찾거나 사용자에게 물어보세요.");
       observation?.approved();
+      // 자동: a site allowed once is not asked about again, in this conversation or another (묻기 keeps asking).
+      if (entry.access === "auto" && !member && site && kind === "navigate") {
+        this.allowedSites.allow(site);
+        this.sites.set(sessionId, sites.add(site));
+      }
       // The window may have changed hands while the card waited, or the engine stopped waiting.
       if (!shared && !tabOpen && !listProjectTabs) this.blocker(sessionId);
       if (!this.waiting(name, request.id)) throw new Refusal("명령이 이미 끝나 실행하지 않았습니다.");
