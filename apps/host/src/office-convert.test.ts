@@ -22,6 +22,25 @@ const VENDOR = join(import.meta.dirname, "../../../vendor/ieumoffice");
 const DOCX = (name: string) => readFileSync(join(VENDOR, "packages/docx2hwp/tests/fixtures", name));
 const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 export const inProcess = runConvertJob;
+/**
+ * What a converted package is made of, without the moment it was made. Since IeumOffice 0.14 a converted file's zip
+ * entries carry the time they were written and a .docx says when it was created (docProps/core.xml), so two conversions
+ * of one source are the same document in different bytes. (Until then they were byte-identical, and the comparison
+ * of bytes that stood here failed whenever the two conversions fell on either side of a clock second.)
+ */
+async function madeOf(bytes: Uint8Array) {
+  const zip = await JSZip.loadAsync(bytes);
+  const parts: Record<string, string> = {};
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue;
+    parts[name] = name === "docProps/core.xml"
+      ? sha(Buffer.from((await entry.async("string")).replace(/(<dcterms:(?:created|modified)[^>]*>)[^<]*/g, "$1")))
+      : sha(await entry.async("uint8array"));
+  }
+  return parts;
+}
+/** Long enough for a zip entry's time (two-second steps) to move on. */
+const laterMoment = () => new Promise((done) => setTimeout(done, 2100));
 
 /** A minimal ODS package the way the xlsx engine's own tests write one (convert.rs write_ods_fixture). */
 export async function sampleOds() {
@@ -95,8 +114,12 @@ describe("변환해서 열기 (.doc, .ppt, .ods; old .xls)", () => {
     expect(zip.file("word/document.xml")).not.toBeNull();
     expect(await zip.file("word/document.xml")!.async("string")).toContain("<w:tbl>");
     expect(legacyLine("doc", "회의록.doc", reply as never)).toMatch(/^DOCX 사본으로 열었습니다\. .+ 원본 「회의록\.doc」은 그대로 둡니다\.$/);
+    // The copy says when it was made, and that is all that differs when it is made again later.
+    expect(await zip.file("docProps/core.xml")!.async("string")).toMatch(/<dcterms:created[^>]*>\d{4}-\d\d-\d\dT[\d:]+Z</);
+    await laterMoment();
     const again = await convertLegacy("doc", source, inProcess);
-    expect(sha(again.bytes)).toBe(sha(bytes));
+    expect(sha(again.bytes)).not.toBe(sha(bytes));
+    expect(await madeOf(again.bytes)).toEqual(await madeOf(bytes));
   }, 60_000);
 
   it("names what a .doc loses as a person recognizes it", () => {
@@ -111,9 +134,12 @@ describe("변환해서 열기 (.doc, .ppt, .ods; old .xls)", () => {
     const zip = await JSZip.loadAsync(bytes);
     expect(Object.keys(zip.files).some((name) => /^ppt\/slides\/slide1\.xml$/.test(name))).toBe(true);
     expect(legacyLine("ppt", "강의.ppt", reply as never)).toContain("슬라이드 노트·애니메이션은 옮기지 않았습니다.");
+    // ppt2pptx stamps its zip entries with the time of writing (fixed dates until IeumOffice 0.14): every part is
+    // the same when it is made again later.
+    await laterMoment();
     const again = await convertLegacy("ppt", source, inProcess);
-    // ppt2pptx writes its zip with fixed dates: say so if it does not
-    expect(sha(again.bytes)).toBe(sha(bytes));
+    expect(await madeOf(again.bytes)).toEqual(await madeOf(bytes));
+    expect(Object.keys(await madeOf(bytes)).length).toBeGreaterThan(10);
   }, 60_000);
 
   it.skipIf(!xlsxWasmPath())(".ods → .xlsx on the xlsx engine's WebAssembly (WASI): values and formulas", async () => {
