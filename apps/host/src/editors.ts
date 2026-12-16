@@ -154,9 +154,22 @@ export function createEditorsServer(documents: Documents, grants: EditorGrants, 
         let source: string;
         try { source = decodeURIComponent(preview[2] === "__image" ? url.searchParams.get("src") ?? "" : preview[2]!); }
         catch { if (preview[2] === "__image") source = url.searchParams.get("src") ?? ""; else throw new HttpError(400, "asset_path", "문서 자산 경로를 읽지 못했습니다."); }
-        const asset = await readOfficeAsset(artifact.path, source, artifact.format === "markdown" || preview[2] === "__image", req.headers.accept ?? null, method === "HEAD");
+        const imageOnly = artifact.format === "markdown" || preview[2] === "__image";
+        // 0.6.4 H4: a neighbouring picture, style sheet or font is revalidated, not read and sent again on every reload
+        // of the preview (an edit reloads it): the tag is made from the file's identity and first bytes without reading
+        // the file, and a request that brings the same tag is answered "not changed". The document itself stays no-store.
+        const assetHeaders = { ...headers, "cache-control": "no-cache" };
+        const wanted = req.headers["if-none-match"];
+        if (method === "GET" && typeof wanted === "string" && wanted) {
+          const known = await readOfficeAsset(artifact.path, source, imageOnly, req.headers.accept ?? null, true);
+          if (wanted.split(",").map((tag) => tag.trim()).includes(known.etag)) {
+            res.writeHead(304, { ...assetHeaders, etag: known.etag, ...(known.type.startsWith("font/") ? { "access-control-allow-origin": "*" } : {}) });
+            res.end(); return;
+          }
+        }
+        const asset = await readOfficeAsset(artifact.path, source, imageOnly, req.headers.accept ?? null, method === "HEAD");
         // Fonts need CORS in the opaque preview. Text assets stay unreadable to page fetch().
-        res.writeHead(200, { ...headers, "content-type": asset.type, "content-length": asset.size, etag: asset.etag, ...(asset.type.startsWith("font/") ? { "access-control-allow-origin": "*" } : {}) });
+        res.writeHead(200, { ...assetHeaders, "content-type": asset.type, "content-length": asset.size, etag: asset.etag, ...(asset.type.startsWith("font/") ? { "access-control-allow-origin": "*" } : {}) });
         res.end(asset.data); return;
       }
       const textEditor = /^\/api\/artifacts\/([^/]+)\/(text|html-preview|html-export|assets|image)$/.exec(path);

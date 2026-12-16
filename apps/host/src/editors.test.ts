@@ -308,8 +308,21 @@ describe("office editor pages", () => {
     expect(tag).toBe((await fetch(origin + baseUrl + "slide.png")).headers.get("etag"));
     expect(first.headers.get("content-length")).toBe(String(png.length));
     expect((await first.arrayBuffer()).byteLength).toBe(0);
+    // 0.6.4 H4: a preview that reloads asks again with the tag and gets "not changed" instead of the picture again.
+    const full = await fetch(origin + baseUrl + "slide.png");
+    expect(full.headers.get("cache-control")).toBe("no-cache");
+    expect((await full.arrayBuffer()).byteLength).toBe(png.length);
+    const again = await fetch(origin + baseUrl + "slide.png", { headers: { "if-none-match": tag! } });
+    expect(again.status).toBe(304);
+    expect(again.headers.get("etag")).toBe(tag);
+    expect((await again.arrayBuffer()).byteLength).toBe(0);
+    expect((await fetch(origin + baseUrl + "slide.png", { headers: { "if-none-match": 'W/"something-else"' } })).status).toBe(200);
     writeFileSync(join(folder, "slide.png"), Buffer.concat([png, Buffer.from([0])]));
     expect((await head("slide.png")).headers.get("etag")).not.toBe(tag);
+    // The file changed: the old tag gets the new picture, not "not changed".
+    const changed = await fetch(origin + baseUrl + "slide.png", { headers: { "if-none-match": tag! } });
+    expect(changed.status).toBe(200);
+    expect((await changed.arrayBuffer()).byteLength).toBe(png.length + 1);
     expect((await head("%2E%2E%2Foutside.png")).status).toBe(403);
     expect(manager.documents.get(page.id).revision).toBe(page.revision);
     grants.issue("other1"); grants.issue("other2");

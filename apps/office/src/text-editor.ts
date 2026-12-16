@@ -12,7 +12,6 @@ import type { OfficeOutputFormat } from "../../../packages/contracts/src/office-
 import { cancelOutput, commitGeneratedOutput, htmlOutput, prepareOutput, presentHtml, prepareImageOutput, writeImageOutput, finishImageOutput } from "./output.ts";
 import { preparePrintHtml } from "./print-html.ts";
 import { createOfficeWiki } from "./wiki.ts";
-import { exportTextWord, markdownWordBytes } from "./text-word-output.ts";
 import { installMcp } from "./mcp.ts";
 import { createMarkdownSettings } from "./markdown-settings.ts";
 import { noteRequests } from "./pdf-notes.ts";
@@ -253,11 +252,16 @@ export async function createTextEditor(kind: "markdown" | "html") {
       : async (request: { base64: string; mode?: string }) => {
         // Opening the conversion retains this tab; protect its live draft without saving it.
         if (request.mode === "openInDocs") await keep();
-        return exportTextWord(revision, "docx", async () => markdownWordBytes(request.base64), request.mode === "openInDocs");
+        // 0.6.4 H1: the Word engine (about 1 MB of script) is loaded when an export is asked for, not with the editor.
+        const word = await import("./text-word-output.ts");
+        return word.exportTextWord(revision, "docx", async () => word.markdownWordBytes(request.base64), request.mode === "openInDocs");
       },
     exportOdt: kind === "html"
       ? async (request: { html: string }) => (await import("./html-docx.ts")).exportHtmlDocx(revision, request.html, assetBase, "odt")
-      : (request: { base64: string }) => exportTextWord(revision, "odt", async () => markdownWordBytes(request.base64)),
+      : async (request: { base64: string }) => {
+        const word = await import("./text-word-output.ts");
+        return word.exportTextWord(revision, "odt", async () => word.markdownWordBytes(request.base64));
+      },
     exportHtml: async (request: { html: string }) => {
       let generated: { id: string; revision: number; skipped: string[]; defaultName: string } | null = null, plan: { id: string } | null = null;
       try {
