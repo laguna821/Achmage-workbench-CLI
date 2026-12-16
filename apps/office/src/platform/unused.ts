@@ -56,6 +56,10 @@ export const attachableMaxBytes = () => 0;
 export const diagramPictureExtOf = () => null;
 export const diagramPictureExtOfName = () => null;
 export const aiChatGptSignInPages = () => ({});
+// v0.14: the AI proxy route and per-call tool cancellation (slides ai-ipc; no AI runs in the worker).
+export const setAiProxyRouteResolver = noop;
+export const abortToolCall = noop;
+export const withToolCallSignal = <T>(_sender: unknown, _id: unknown, run: (signal: AbortSignal) => T) => run(new AbortController().signal);
 
 // Worker-local hooks replaced by scoped persistence, browser font assets or pending seed integration.
 export const cleanupExpiredGeneratedPages = nothing;

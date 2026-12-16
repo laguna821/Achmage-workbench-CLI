@@ -1,4 +1,4 @@
-// Adapted from IeumOffice apps/html/src/main/asset-lifecycle.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice apps/html/src/main/asset-lifecycle.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in text-assets.manifest.json.
 export interface CssUrlMatch {
   start: number

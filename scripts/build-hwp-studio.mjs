@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IEUM_HWP_DIR, IEUM_HWP_PIN_FILE } from './ieum-earlier-source.mjs';
+import { ENGINE_BEHIND } from './hwp-engine-behind.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ieum = join(root, IEUM_HWP_DIR);
@@ -17,7 +18,8 @@ const core = join(root, ENGINE_DIR);
 const engine = JSON.parse(readFileSync(join(core, 'package.json'), 'utf8'));
 const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 if (hash(join(core, 'rhwp_bg.wasm')) !== engine.rhwp.wasmSha256) throw new Error('The HWP engine WASM differs from the pinned manifest');
-if (engine.rhwp.ieumCommit !== commit) throw new Error('Combined HWP engine differs from the Ieum pin');
+// The engine may be one pin behind by the engine patches hwp-engine-behind.mjs names (check-hop-sources.mjs verifies the list).
+if (engine.rhwp.ieumCommit !== commit && !(ENGINE_BEHIND.commit === commit && ENGINE_BEHIND.from === engine.rhwp.ieumCommit)) throw new Error('Combined HWP engine differs from the Ieum pin');
 // Run the original builder with only its engine paths redirected. Its renderer/plugin patches
 // and pinned studio remain unchanged; never edit the upstream checkout's source files.
 const upstreamScripts = join(ieum, 'apps/hwp/scripts');

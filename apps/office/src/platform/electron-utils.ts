@@ -4,7 +4,7 @@
 import path from "path-browserify";
 
 const { posix } = path;
-import { renameSync, writeFileSync } from "./fs.ts";
+import { closeSync, openSync, readSync, renameSync, writeFileSync } from "./fs.ts";
 
 const noop = () => {};
 
@@ -57,6 +57,20 @@ export function writeJsonAtomic(path: string, value: unknown) {
 }
 /** Workbench saves what the editor holds; there is no other unsaved copy of a file to wait for. */
 export const assertFileSaved = async () => undefined;
+/** v0.13.7: the worker runs one write at a time per document already; the lock only orders writes. */
+const writeTurns = new Map<string, Promise<unknown>>();
+export async function withDocumentWriteLock<T>(path: string, write: () => Promise<T>): Promise<T> {
+  const previous = writeTurns.get(path) ?? Promise.resolve();
+  const turn = previous.catch(() => undefined).then(write);
+  writeTurns.set(path, turn);
+  try {
+    return await turn;
+  } finally {
+    if (writeTurns.get(path) === turn) writeTurns.delete(path);
+  }
+}
+/** v0.14: recent-file lists are the app's (Workbench keeps none from the editors). */
+export const recentFileRecordingEnabled = () => false;
 export async function atomicWriteVia(path: string, write: (temp: string) => Promise<void>) {
   const temp = `${path}.saving`;
   await write(temp);
@@ -125,6 +139,16 @@ export const isEncryptedOfficeFile = () => false;
 /** An OLE compound file (a legacy .xls/.doc, or a password-protected package). */
 export const isCfbHeader = (bytes: Uint8Array) =>
   bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0 && bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1;
+/** v0.13.7: whether a file on disk starts as a compound file (a protected deck is one); false when unreadable. */
+export async function fileHasCfbHeader(path: string) {
+  const fd = openSync(path, "r");
+  try {
+    const head = new Uint8Array(8);
+    return isCfbHeader(head.subarray(0, readSync(fd, head, 0, 8, 0)));
+  } finally {
+    closeSync(fd);
+  }
+}
 export const decryptOfficeFile = async () => {
   throw new OfficeDecryptError("unsupported", "암호가 걸린 문서는 Workbench에서 아직 열지 못합니다.");
 };

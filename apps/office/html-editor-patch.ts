@@ -8,33 +8,6 @@ function replace(code: string, before: string, after: string) {
   return code.replace(before, () => after);
 }
 
-function sourceEditor(code: string) {
-  code = replace(code, "  initialText: string", "  visible: boolean\n  initialText: string");
-  code = replace(code, "  { initialText, onChange,", "  { visible, initialText, onChange,");
-  code = replace(code, "  useEffect(() => {\n    const host = hostRef.current\n    if (!host) return",
-    "  const ensureView = () => {\n    if (viewRef.current) return viewRef.current\n    const host = hostRef.current\n    if (!host) return null");
-  code = replace(code, `    return () => {
-      view.destroy()
-      viewRef.current = null
-      findTargetRef.current = null
-    }
-    // the document is seeded once; later external replacements go through setDoc
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])`, `    return view
-  }
-  useLayoutEffect(() => { if (visible) ensureView() }, [visible])
-  useLayoutEffect(() => () => {
-    viewRef.current?.destroy()
-    viewRef.current = null
-    findTargetRef.current = null
-  }, [])`);
-  for (const method of ["replaceDoc(text, highlight)", "applyPatches(patches, highlight)", "revealRange(from, to, focus = true)"]) {
-    code = replace(code, `    ${method} {\n      const view = viewRef.current`, `    ${method} {\n      const view = ensureView()`);
-  }
-  code = replace(code, "focus: () => viewRef.current?.focus()", "focus: () => ensureView()?.focus()");
-  return replace(code, "findTarget: () => findTargetRef.current", "findTarget: () => { ensureView(); return findTargetRef.current }");
-}
-
 export function htmlEditor(ieum: string): Plugin {
   const renderer = `${ieum}/apps/html/src/renderer`;
   return {
@@ -47,11 +20,13 @@ export function htmlEditor(ieum: string): Plugin {
       return `export default ${JSON.stringify(result)}`;
     },
     transform(code, id) {
-      if (id === `${renderer}/source/SourceEditor.tsx`) return sourceEditor(code);
+      // v0.14.0 (6a47cb7) builds the source view hidden without its heavy extensions and adds them when it
+      // is shown (a Compartment), so Workbench no longer defers the view itself. Its wrapping is still
+      // unconditional: a compact one-line deck took 26.7 s to the first typed letter wrapped, 6 s unwrapped.
+      // Inside the shown set only, wrap unless a line (base64 payloads excluded: upstream folds them) is long.
       if (id === `${renderer}/source/cm-setup.ts`) {
-        return `import { wrapHtmlSource } from ${JSON.stringify(local("./src/html-source.ts"))};\n`
-          + replace(code, "    EditorView.lineWrapping,",
-            "    EditorView.contentAttributes.compute(['doc'], state => wrapHtmlSource(state.doc) ? { class: 'cm-lineWrapping' } : {}),");
+        return `import { htmlSourceWrapping } from ${JSON.stringify(local("./src/html-source.ts"))};\nimport { StateField as WorkbenchStateField } from '@codemirror/state';\n`
+          + replace(code, "\n  EditorView.lineWrapping,\n", "\n  htmlSourceWrapping({ StateField: WorkbenchStateField, EditorView }),\n");
       }
       if (id === `${renderer}/preview/SlideRail.tsx`) {
         return `import { useI18n } from '../i18n/locale'
@@ -62,7 +37,6 @@ export function SlideRail(props) {
 }`;
       }
       if (id !== `${renderer}/App.tsx`) return null;
-      code = replace(code, "                ref={editorRef}", "                ref={editorRef}\n                visible={view !== 'preview' && canvasMode !== 'present'}");
       code = replace(code, "                  version={servedVersion}", "                  version={servedVersion}\n                  assetVersion={assetVersion}");
       const pushed = "  const pushedTextRef = useRef<string | null>(null)";
       code = replace(code, pushed, pushed + "\n  const queuedPreviewRef = useRef<{ text: string } | null>(null)");
@@ -79,7 +53,8 @@ export function SlideRail(props) {
       code = replace(code, "      pushedTextRef.current = nextText", `      pushedTextRef.current = nextText
       if (queuedPreviewRef.current !== request) return
       queuedPreviewRef.current = null`);
-      code = replace(code, "status !== 'ready' || pushedTextRef.current === text", "status !== 'ready' || (queuedPreviewRef.current?.text ?? pushedTextRef.current) === text");
+      code = replace(code, "(view === 'source' && canvasMode !== 'present') ||\n      pushedTextRef.current === text\n",
+        "(view === 'source' && canvasMode !== 'present') ||\n      (queuedPreviewRef.current?.text ?? pushedTextRef.current) === text\n");
       const nonce = "  const [previewNonce, setPreviewNonce] = useState(0)";
       code = replace(code, nonce, nonce + `
   const [assetVersion, setAssetVersion] = useState(0)

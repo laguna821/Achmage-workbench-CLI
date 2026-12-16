@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/electron-utils/src/atomic-write.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/electron-utils/src/atomic-write.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes recorded in text-assets.manifest.json.
 import { randomBytes } from 'node:crypto'
 import {
@@ -11,8 +11,28 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { open, rename, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { copyFileExclusive, copyFileFresh, copyFileInPlace } from './copy-file.ts'
+
+const targetWrites = new Map<string, Promise<void>>()
+
+export async function withDocumentWriteLock<T>(path: string, write: () => Promise<T>): Promise<T> {
+  const absolute = resolve(path)
+  const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute
+  const previous = targetWrites.get(key)
+  let release!: () => void
+  const turn = new Promise<void>((done) => {
+    release = done
+  })
+  targetWrites.set(key, turn)
+  try {
+    await previous
+    return await write()
+  } finally {
+    release()
+    if (targetWrites.get(key) === turn) targetWrites.delete(key)
+  }
+}
 
 /** Transient Windows codes: antivirus/indexer briefly locks the rename target. */
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -272,11 +292,13 @@ export async function atomicMoveFile(tempPath: string, filePath: string): Promis
 export async function atomicWriteVia(
   filePath: string,
   write: (tempPath: string) => Promise<void>,
+  options?: { beforeReplace?: () => Promise<void>; requireRename?: boolean },
 ): Promise<void> {
   const tmp = tempPathBeside(filePath)
   try {
     await write(tmp)
     await syncFileBestEffort(tmp)
+    await options?.beforeReplace?.()
   } catch (error) {
     await unlink(tmp).catch(() => {})
     throw error
@@ -285,7 +307,11 @@ export async function atomicWriteVia(
     await renameWithRetry(tmp, filePath)
     await clearRescueCopy(filePath)
     return
-  } catch {
+  } catch (error) {
+    if (options?.requireRename) {
+      await unlink(tmp).catch(() => {})
+      throw error
+    }
     // fall through to the in-place copy
   }
   // Keep the completed temp until the fallback lands, as atomicWriteFile does.

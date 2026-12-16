@@ -47,11 +47,12 @@ describe("rhwp-studio 0.9.1 patches", () => {
     expect((COMBINED_STUDIO_PATCHES as string[]).filter((name) => !applied.has(name))).toEqual([]);
   });
 
-  it("offer neither PDF 가져오기 (the engine imports no PDF) nor 열기 (tabs open documents) in the File menu", () => {
+  it("offer neither PDF 가져오기 (the engine imports no PDF), 열기 (tabs open documents) nor 암호 (no password channel) in the File menu", () => {
     const plugin = readFileSync(resolve(IEUM_HWP_DIR, "apps/hwp/studio-plugin/agent-plugin.mjs"), "utf8");
     expect(plugin).toContain("{ command: 'importPdf', id: 'ext:ieum-import-pdf' }");
     const patched = applyStudioPatch("workbench-file-menu", plugin);
     expect(patched).not.toContain("importPdf");
+    expect(patched).not.toContain("command: 'password'");
     // the six other items stay, in their order
     const menu = patched.slice(patched.indexOf("const FILE_MENU = ["), patched.indexOf("]", patched.indexOf("const FILE_MENU = [")));
     expect([...menu.matchAll(/command: '(\w+)'/g)].map((match) => match[1])).toEqual(["save", "saveAs", "pdf", "preview", "print"]);

@@ -103,13 +103,14 @@ it("Save As carries an intentional memo deletion into HWP while refusing an unli
     expect(memos).toHaveLength(1); doc.removeMemo(memos[0]!.id);
     const plan = outputs.prepare(artifact.id, 1, "without-memo.hwp");
     await expect(outputs.commit(artifact.id, plan.id, Buffer.from(encodeHwpSave({}, doc.exportHwp())), false)).rejects.toMatchObject({ code: "hwp_content_loss" });
-    let locked = false;
+    // v0.13.7: the memo list and the HWP export are trusted when the document revision is the same around them
+    let revisions = 0, exported = false;
     const editor: SaveEditorPort = {
       isPasswordProtected: async () => false,
       exportHwpVerify: async () => ({ recovered: true, pageCountBefore: 1, pageCountAfter: 1 }),
-      setMemoLock: async (value) => { locked = value; },
-      listMemos: async () => { expect(locked).toBe(true); return []; },
-      exportHwp: async () => { expect(locked).toBe(true); return doc.exportHwp(); },
+      documentRevision: async () => { revisions++; return 7; },
+      listMemos: async () => { expect(revisions).toBeGreaterThan(0); return []; },
+      exportHwp: async () => { exported = true; return doc.exportHwp(); },
       exportHwpx: async () => doc.exportHwpx(),
       measureTabs: async () => [], notifySaved: async () => {},
       savePreview: async () => ({ text: "", image: null }),
@@ -118,7 +119,7 @@ it("Save As carries an intentional memo deletion into HWP while refusing an unli
       beginSave: async () => ({ ok: true, path: plan.path, format: "hwp" }),
       newTabs: async () => [], abortSave: () => {},
       commitSave: async (data, tabs, options) => {
-        expect(locked).toBe(false); expect(options?.memos).toEqual([]);
+        expect(exported).toBe(true); expect(options?.memos).toEqual([]);
         const saved = await outputs.commit(artifact.id, plan.id, Buffer.from(encodeHwpSave({ tabs, memos: options?.memos }, data)), false);
         return { ok: true, path: saved.path };
       },

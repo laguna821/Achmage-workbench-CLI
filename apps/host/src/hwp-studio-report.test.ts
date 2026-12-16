@@ -31,7 +31,7 @@ function studio(live: HwpDocument, exported: () => Uint8Array) {
     isPasswordProtected: async () => false,
     exportHwp: async () => exported(), exportHwpx: async () => exported(),
     exportHwpVerify: async () => ({ pageCountBefore: 1, pageCountAfter: 1, recovered: true }),
-    listMemos: async () => [], setMemoLock: async (locked) => { locks.push(locked); }, measureTabs: async () => [], notifySaved: async () => undefined,
+    listMemos: async () => [], documentRevision: async () => { locks.push(true); return 1; }, measureTabs: async () => [], notifySaved: async () => undefined,
     savePreview: async () => ({ text: "", image: null }),
   };
   return { editor, locks, runSave: runSaveWith(() => studioReport(frame(live))) };
@@ -74,7 +74,8 @@ describe("the studio's saves carry its live structure", () => {
       const refused = await broken.runSave(broken.editor, api, "save");
       expect(refused).toMatchObject({ kind: "failed", reason: "write", detail: expect.stringMatching(/표 1→0.*원본 파일은 그대로입니다.*다른 이름으로 저장/) });
       expect(sent[0]!.structure!.objects.tbl).toBe(1);
-      expect(broken.locks).toEqual([true, false]);
+      // the count and the export were read at one document revision (v0.13.7: the revision replaced the memo lock)
+      expect(broken.locks.length).toBeGreaterThanOrEqual(2);
       expect(readFileSync(artifact.path)).toEqual(original); expect(manager.documents.get(artifact.id).revision).toBe(1);
       // The person deletes the table on purpose: the report is the state after the operation.
       const table = tableOf(live); live.deleteTableControl(0, table.para, table.controlIndex);
@@ -109,15 +110,17 @@ describe("the studio's saves carry its live structure", () => {
     } finally { live.free(); lossy.free(); }
   });
 
-  it("sends no report when the memo lock cannot be taken (input may move between count and export)", async () => {
+  it("sends no report when the document revision is unknown or moves between count and export", async () => {
     const { live, lossy } = setup();
     try {
-      const unlocked = studio(live, () => lossy.exportHwpx());
-      unlocked.editor.setMemoLock = async () => { throw new Error("no lock"); };
-      let options: { structure?: unknown } | undefined;
-      const api = { beginSave: async () => ({ ok: true as const, path: "/x.hwpx", format: "hwpx" as const }), newTabs: async () => [], abortSave: () => {}, commitSave: async (_: Uint8Array, __?: unknown, given?: { structure?: unknown }) => { options = given; return { ok: true as const, path: "/x.hwpx" }; } };
-      await unlocked.runSave(unlocked.editor, api, "save");
-      expect(options?.structure).toBeUndefined();
+      for (const documentRevision of [async () => { throw new Error("no revision"); }, (() => { let n = 0; return async () => ++n; })()]) {
+        const unlocked = studio(live, () => lossy.exportHwpx());
+        unlocked.editor.documentRevision = documentRevision;
+        let options: { structure?: unknown } | undefined;
+        const api = { beginSave: async () => ({ ok: true as const, path: "/x.hwpx", format: "hwpx" as const }), newTabs: async () => [], abortSave: () => {}, commitSave: async (_: Uint8Array, __?: unknown, given?: { structure?: unknown }) => { options = given; return { ok: true as const, path: "/x.hwpx" }; } };
+        await unlocked.runSave(unlocked.editor, api, "save");
+        expect(options?.structure).toBeUndefined();
+      }
     } finally { live.free(); lossy.free(); }
   });
 

@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/archive.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/archive.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * Opening a skill archive (a zip file the person chose, or a GitHub commit

@@ -1,73 +1,103 @@
 {
   "source": "https://github.com/pblsketch/ieumoffice",
-  "commit": "053efd211824dc5c9b90f2dbe81608964411a701",
+  "commit": "bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91",
   "changes": "Attribution headers; explicit .ts imports; local HWP contract/ZIP gate/file parser; pinned shared layout engine and HWP5 stream codec resource resolvers",
   "files": [
     {
       "source": "apps/hwp/src/main/hwp5-file.ts",
       "output": "hwp/hwp5-file.ts",
-      "sourceSha256": "1a0249902741814aa2551f404775d87bd41a5f63a9419bf74ffda309f8838d0a",
-      "outputSha256": "5266ceab5d4996ae24fc6b08eed676b248872e91d6803f2290826017ab167f3c"
+      "sourceSha256": "0aeffbecc452b64d3046214716eb069e0dfea7ccf8c87a2faf6a0c9d796dacf3",
+      "outputSha256": "989b79389517c9d64b80391969dda3bb6a046e5348e7bfdb6e5caef4616cdd45"
     },
     {
       "source": "apps/hwp/src/main/tracked-changes.ts",
       "output": "hwp/tracked-changes.ts",
       "sourceSha256": "9fb4632276f6569ef8473edc78908154f5560f9e91c34c0d15b9e15f8c3ced05",
-      "outputSha256": "428ac593c5bfd40a81b72125455629b32173d810fcb80af5aa3f59828751ce65"
+      "outputSha256": "a0808596de3c2dc5cb9b58463ea6a39da45d09289234e58c228b5702247e33c8"
     },
     {
       "source": "apps/hwp/src/main/field-kinds.ts",
       "output": "hwp/field-kinds.ts",
       "sourceSha256": "794a2bd06b26ee63ba9b00100d5a6c9d6b9442d6c7c7a464f2c6b8976eaa3c65",
-      "outputSha256": "f5eb76015ebbab21f9f8b5569edec12144bd150db1ad73ec064feeafd7b6b10e"
+      "outputSha256": "09e68e6c2cc5c703a1b3acd69946a3362c3bc91084d0bfdf78f6b2d8d6ae4fe3"
     },
     {
       "source": "apps/hwp/src/main/section-tails.ts",
       "output": "hwp/section-tails.ts",
       "sourceSha256": "ac5808d0997af4f4bac2bb04528dd6e0afa1274c6f19e771232860816be176d6",
-      "outputSha256": "f70e4f288d736fbb24030af2d81695ffcbb88c69a74f09b5b3e97d79dae61f4b"
+      "outputSha256": "b9537fa3d2f6821506e0056a44135feadc4cccb97a374540519e43a5085ddd7d"
     },
     {
       "source": "apps/hwp/src/main/tab-widths.ts",
       "output": "hwp/tab-widths.ts",
       "sourceSha256": "16ae2bff609a116e081c48068fc969885cf8fe009d03ca4ed057cddb80de0590",
-      "outputSha256": "d84d0a40445f159576beebb37cc8f840b5938e3444ceea692a485130ec713c79"
+      "outputSha256": "204c0b44ddcaf4a0c97740e51b2dd8d9632b01395eee7d344a67d960d967b56b"
     },
     {
       "source": "apps/hwp/src/main/save-plan.ts",
       "output": "hwp/save-plan.ts",
-      "sourceSha256": "6d0e993410081f79cffe78d036ed1868f35c834614cd14532b2caa4784195195",
-      "outputSha256": "fc9efbc29d5b008c6715dfa81e95c3cb059da0f6e744dc10be801cf6f0a1a07a"
+      "sourceSha256": "59ba4b04651fb21e40f37e0da933989b7186bbfcada159193c0588fce129ffb1",
+      "outputSha256": "814482c326d455b39c86d153db945dac003dfd329934bc88baee98cbaf8e44bf"
     },
     {
       "source": "apps/hwp/src/main/save-fixes.ts",
       "output": "hwp/save-fixes.ts",
       "sourceSha256": "4891e6a94b3dfc5f740460a18a823e5394b7572513a28b662f842b3e9755f5f6",
-      "outputSha256": "bfb56f23ec2cb9f8e97689ec51a8d75736f636e62021a5fbef248a5581970059"
+      "outputSha256": "07cebf69aa9e5695eb23a39da7f465d149a4c4f01a9905298e7fdcfc4bd26f9f"
     },
     {
       "source": "apps/hwp/src/main/memos.ts",
       "output": "hwp/memos.ts",
       "sourceSha256": "7a02defead0b0c88eb008e492e6b912e670f6b96f146c59e0d0bd3c1d20ddbb1",
-      "outputSha256": "d11a3a34dd12283dde26659533e9c9fe0e57eae00c7ef1eca2a3d53759b8aac8"
+      "outputSha256": "cac97c5b8f76fac9602c0bc7c298695de062aba3e14adce1f26c87392fb3a895"
     },
     {
       "source": "apps/hwp/src/main/preview-parts.ts",
       "output": "hwp/preview-parts.ts",
       "sourceSha256": "38c5a6e9a9457294d17ce64b05ae979071aea3437d384251333310466090beb9",
-      "outputSha256": "60999fc751619ddacb2fb8c0ca81651ad64213b3c7d015f3bb252d596ce1bd78"
+      "outputSha256": "5733e80135bb8b762ff89b8e34727ac63fe7b06c5df4e43eea07bccd285e794c"
     },
     {
       "source": "packages/file-parse/src/hwp.ts",
       "output": "file-parse/hwp.ts",
-      "sourceSha256": "ad6b4f17837c7908692c8e2207363bb1d55824bdac5f22499d10d23e2bd2bb58",
-      "outputSha256": "29d48e4ce91ca3612196d96366fe8d6e7bfe136db9446cb62e096510ad52e3e5"
+      "sourceSha256": "a0219ea62384b367e14882116d360a4eca0a15720e5a42989c69ac4b670b8e7b",
+      "outputSha256": "b88a9241e2802fa8c49b9f1cca947746d74e760015cb2fe1f0cde53bf62ca45c"
     },
     {
       "source": "apps/hwp/src/renderer/save-flow.ts",
       "output": "hwp/save-flow.ts",
-      "sourceSha256": "fbab2a2ec650da3b74446fc5aa9b2f88432bf6f965c99b5bbce57e9332efbec4",
-      "outputSha256": "e7e52c2a46108c0e17111043c75428a27319e2c86501cffce6b00f9c4027d819"
+      "sourceSha256": "20bad8c453504bcd5c75cc4f8b23f8cb150858313c63d83cb9074c6a926e4a62",
+      "outputSha256": "b012ebd3e87042d04cc2e91cbaf23de9248f2eea78832d206402e241a7e07e89"
+    },
+    {
+      "source": "packages/file-parse/src/hwp-redaction.ts",
+      "output": "file-parse/hwp-redaction.ts",
+      "sourceSha256": "d9e1a5195bcc2d5029b92d95b7a8c6b3505232256dc92cdac7ced10569889710",
+      "outputSha256": "481118257e4c2d49beca6fc974b64821bef73e10fbf9ad7a75a2f380e27706c6"
+    },
+    {
+      "source": "packages/file-parse/src/redaction-error.ts",
+      "output": "file-parse/redaction-error.ts",
+      "sourceSha256": "70725394cb339d00704a91a6fca826320e07a37590deaf241f89136a21e240b7",
+      "outputSha256": "59c832c3b674ea31133d61298b0afc2547ba2a6284afa8d8a64d05d78b922935"
+    },
+    {
+      "source": "packages/agent-core/src/hiding-memo.ts",
+      "output": "agent-core/hiding-memo.ts",
+      "sourceSha256": "8933ff1f020e9189ea77f9b79db80de568c30b130bc84975ca0332dfd0dff1ae",
+      "outputSha256": "fcdaa366b6509210801d9d787164a8596a9860b24c02662dddc0ac429c9bc15e"
+    },
+    {
+      "source": "packages/agent-core/src/hiding-langs.ts",
+      "output": "agent-core/hiding-langs.ts",
+      "sourceSha256": "179fe7d02781e4ecaa9897433572e7b2f38d0b1eefcd7401bf7e7fc96c3764c9",
+      "outputSha256": "e7e1b7a810008ec507ec87b10a743a5a5fe35adc9859e3ff4f688038396cded5"
+    },
+    {
+      "source": "packages/agent-core/src/redact-core.ts",
+      "output": "agent-core/redact-core.ts",
+      "sourceSha256": "ce518fdb9df5fea8fecaabee4b0ef339674a8a8981b90dd638a2242fb3a43864",
+      "outputSha256": "9439d53925cac9a8b37068eaa64dd6136584880edca03d2776c7275dcb67a415"
     }
   ]
 }

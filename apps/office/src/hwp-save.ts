@@ -2,14 +2,16 @@ import type { HwpStructure } from "../../../packages/contracts/src/hwp.ts";
 import { runSave as save, type SaveEditorPort } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 import { studioReport, type StudioReport } from "./hwp-structure-report.ts";
 
-export { checkStalenessBeforeAction, runSubmissionSave } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
+export { checkStalenessBeforeAction, isBackupBesideDocument, runSubmissionSave } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 export type { SaveEditorPort } from "../../../third_party/ieumoffice/hwp/save-flow.ts";
 
 /** Ieum lists live memos for HWPX. Workbench also needs them when Save As targets HWP,
  * so an intentional deletion is distinguishable from an export that lost a memo.
- * Keep upstream verification, locking failure behavior, tab repair and notifications.
+ * Keep upstream verification, tab repair and notifications.
  * With the memos goes the live document's structure (the save fingerprint compares the saved
- * bytes with it), counted under the same lock right before the export, never without it.
+ * bytes with it), counted right before the export. v0.13.7 replaced the editor's memo lock with its
+ * document revision: a list, count or export is trusted only when the revision is the same before
+ * and after it (upstream's exportHwpxWithMemos does the same for its memo list).
  */
 const told = new Set<string>();
 /** Once per page and reason: a save went without the live report (the gateway then compares with the export only). */
@@ -29,32 +31,39 @@ function textUnchecked(why: string) {
 export function runSaveWith(report: () => StudioReport) {
   return async function runSave(...[editor, api, mode, automatic, options]: Parameters<typeof save>) {
     let snapshot: Awaited<ReturnType<SaveEditorPort["listMemos"]>> | undefined;
-    let structure: HwpStructure | null = null, locked = false;
-    const counted = () => {
-      structure = null;
-      if (!locked) return noReport("the memo lock was not taken");
+    let structure: HwpStructure | null = null;
+    const revision = () => editor.documentRevision().catch(() => null);
+    const count = () => {
       const taken = report();
-      if ("why" in taken) return noReport(taken.why);
-      structure = taken.structure;
-      if (structure.textUnchecked) textUnchecked(structure.textUnchecked);
+      if ("why" in taken) { noReport(taken.why); return null; }
+      if (taken.structure.textUnchecked) textUnchecked(taken.structure.textUnchecked);
+      return taken.structure;
     };
+    /** `export` with the structure (and for HWP the memo list) counted at the same revision, or none of them. */
+    async function steady(exported: () => Promise<Uint8Array>, memos: boolean) {
+      structure = null;
+      const before = await revision();
+      if (before === null) {
+        if (memos) snapshot = null;
+        noReport("the editor did not report its document revision");
+        return exported();
+      }
+      const listed = memos ? await editor.listMemos().catch(() => null) : undefined;
+      const counted = count();
+      const bytes = await exported();
+      if (before !== await revision()) {
+        if (memos) snapshot = null;
+        noReport("the document changed while it was exported");
+        return bytes;
+      }
+      if (memos) snapshot = listed;
+      structure = counted;
+      return bytes;
+    }
     return save({
       ...editor,
-      async setMemoLock(lock) {
-        const result = await editor.setMemoLock(lock);
-        locked = lock;
-        return result;
-      },
-      async exportHwpx() { counted(); return editor.exportHwpx(); },
-      async exportHwp() {
-        try { await editor.setMemoLock(true); locked = true; } catch { /* no trusted snapshot */ }
-        if (!locked) { snapshot = null; structure = null; noReport("the memo lock was not taken"); return editor.exportHwp(); }
-        try {
-          snapshot = await editor.listMemos().catch(() => null);
-          counted();
-          return await editor.exportHwp();
-        } finally { locked = false; await editor.setMemoLock(false).catch(() => {}); }
-      },
+      exportHwpx: () => steady(() => editor.exportHwpx(), false),
+      exportHwp: () => steady(() => editor.exportHwp(), true),
     }, {
       ...api,
       commitSave: (bytes, tabs, options) => api.commitSave(bytes, tabs, {

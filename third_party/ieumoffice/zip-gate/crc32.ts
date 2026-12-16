@@ -1,4 +1,4 @@
-// Adapted from IeumOffice packages/zip-gate/src/crc32.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/zip-gate/src/crc32.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * CRC-32 (IEEE 802.3, the zip / gzip polynomial), fed one chunk at a time.

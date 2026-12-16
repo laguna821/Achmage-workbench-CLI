@@ -1,11 +1,16 @@
-// Adapted from IeumOffice packages/ai-provider/src/user-skills/states.ts @ 053efd211824dc5c9b90f2dbe81608964411a701.
+// Adapted from IeumOffice packages/ai-provider/src/user-skills/states.ts @ bf5ebf92a6cfe792afffcadab7fd41c8ffb44c91.
 // Apache-2.0; see ../LICENSE and ../NOTICE. Changes: explicit Node .ts and local package imports.
 /**
  * On/off states. The settings file keeps only what the person changed; the
  * rest is the initial state of the skill's source. Every AI window follows the
  * same result. Project skills of the agent window are always on.
  */
-import { skillEditorScope, skillEditorsChoiceOf } from '../agent-core/skill-editors.ts'
+import {
+  SKILL_EDITORS,
+  skillEditorScope,
+  skillEditorsChoiceOf,
+  type SkillEditorId,
+} from '../agent-core/skill-editors.ts'
 import { USER_SKILL_PRIORITY } from './constants.ts'
 import { parseUserSkillId } from './names.ts'
 import type {
@@ -65,6 +70,20 @@ export function normalizeUserSkillSettings(raw: unknown): UserSkillSettings {
 }
 
 /**
+ * A scope without the editors a builtin steps aside in for now. Stepping
+ * aside in every editor it is set for leaves none, which no scope can say;
+ * that never happens with the shipped list, and the skill keeps its scope.
+ */
+function withoutEditors(
+  scope: SkillEditorId[] | undefined,
+  aside: readonly SkillEditorId[] | undefined,
+): SkillEditorId[] | undefined {
+  if (!aside || aside.length === 0) return scope
+  const left = (scope ?? [...SKILL_EDITORS]).filter((id) => !aside.includes(id))
+  return left.length > 0 ? left : scope
+}
+
+/**
  * Each skill with its state: the saved value over the initial one. A hidden
  * builtin and a skill that cannot be read are off. Project skills are always
  * on and used whenever the AI sees fit.
@@ -93,7 +112,10 @@ export function resolveUserSkillStates(
       enabled: !isHidden && skill.unreadable === undefined && (saved.enabled ?? initial.enabled),
       invoke: saved.invoke ?? initial.invoke,
       hidden: isHidden,
-      editors: skillEditorScope(saved.editors, skill.fileEditors),
+      editors: withoutEditors(
+        skillEditorScope(saved.editors, skill.fileEditors),
+        skill.stepsAsideIn,
+      ),
     }
   })
 }
