@@ -1,4 +1,5 @@
-import { basename, extname } from "node:path";
+import { mkdirSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 import type { OfficeOutputPlan } from "../../../../packages/contracts/src/office-output.ts";
 import type { OfficeBinding, OfficeSessions } from "../office-sessions.ts";
 import type { Documents } from "../artifacts.ts";
@@ -9,6 +10,8 @@ import { pdfImageOutputs } from "../pdf-image-output.mjs";
 
 type Pending = { format: string; revision: number; name: string; longJob: boolean; plan?: OfficeOutputPlan; question: string; cancelled: boolean };
 const invalid = () => new HttpError(400, "office_executor_output", "문서 결과의 저장 요청을 확인해 주세요.");
+/** `결과.md`, 2 → `결과 (2).md` (0.6.4 D4: a new name beside the document instead of overwriting). */
+const numbered = (name: string, n: number) => { const ext = extname(name); return `${name.slice(0, name.length - ext.length)} (${n})${ext}`; };
 /** A renderer cannot select a filesystem destination itself. The same durable
  * transcript question supplies the human-selected path and overwrite decision. */
 export class OfficeExecutorOutputs {
@@ -27,7 +30,8 @@ export class OfficeExecutorOutputs {
   confirmNative(binding: OfficeBinding, turnId: string, request: Record<string, unknown>) {
     const run = this.sessions.requireRun(binding, turnId);
     if (typeof request.requestId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(request.requestId) || request.kind !== "print") throw invalid();
-    const answer = this.sessions.question(run, { turnId, id: "print_" + request.requestId, prompt: "이 문서의 시스템 인쇄 창을 열까요? 인쇄 창을 닫을 때까지 작업을 유지합니다." });
+    // 0.6.4 D4: 전체 접근 prints at once (one line says so); 자동 / 묻기 ask as before.
+    const answer = this.sessions.question(run, { turnId, id: "print_" + request.requestId, prompt: "이 문서의 시스템 인쇄 창을 열까요? 인쇄 창을 닫을 때까지 작업을 유지합니다." }, { line: "인쇄를 보냈습니다." });
     return answer.decision === null ? { pending: true } : { accepted: answer.decision === "accept" };
   }
   async imageAction(binding: OfficeBinding, turnId: string, request: Record<string, unknown>) {
@@ -38,9 +42,11 @@ export class OfficeExecutorOutputs {
       const key = turnId + ":" + request.requestId, identity = JSON.stringify([pdf, request.revision, request.name]);
       const prior = this.folderRequests.get(key);
       if (prior) { if (prior.identity !== identity) throw invalid(); return prior.result; }
+      // 0.6.4 D4: 전체 접근 saves into an images folder beside the document (made when missing), said in one line.
+      if (this.sessions.fullAccess(run.sessionId)) mkdirSync(join(dirname(this.documents.get(binding.artifactId).path), "images"), { recursive: true });
       const answer = this.sessions.question(run, { turnId, id: "images_" + request.requestId,
         prompt: "문서 그림을 저장할 상위 폴더를 선택해 주세요. 기존 파일을 바꾸지 않고 새 결과 폴더를 만듭니다.",
-        fields: [{ id: "path", prompt: "상위 폴더 경로 (빈칸이면 원본 문서의 폴더)", required: false }] });
+        fields: [{ id: "path", prompt: "상위 폴더 경로 (빈칸이면 원본 문서의 폴더)", required: false }] }, { response: { path: "images" }, line: "그림은 문서 옆 images 폴더에 저장했습니다." });
       if (answer.decision === null) return { pending: true };
       if (answer.decision !== "accept") return null;
       const path = answer.response?.path;
@@ -91,6 +97,24 @@ export class OfficeExecutorOutputs {
       }, { once: true });
     }
     if (entry.cancelled) return null;
+    // 0.6.4 D4: 전체 접근 — beside the document under its default name, or a new name when that file exists (never
+    // overwritten); one line says where. 자동 / 묻기 ask for the place and the overwrite as before.
+    if (this.sessions.fullAccess(run.sessionId)) {
+      if (!entry.plan) {
+        const name = basename(entry.name);
+        let plan = this.outputs.prepare(binding.artifactId, entry.revision, name, run.lease.access, entry.longJob);
+        const renamed = plan.exists;
+        for (let n = 2; plan.exists && n <= 99; n++) {
+          this.outputs.cancel(binding.artifactId, plan.id, run.lease.access);
+          plan = this.outputs.prepare(binding.artifactId, entry.revision, numbered(name, n), run.lease.access, entry.longJob);
+        }
+        if (plan.exists) { this.outputs.cancel(binding.artifactId, plan.id, run.lease.access); throw new HttpError(409, "output_exists", "같은 이름의 결과 파일이 너무 많습니다. 저장할 이름을 정해 다시 요청해 주세요."); }
+        entry.plan = { id: plan.id, path: plan.path, format: plan.format, replace: false, longJob: entry.longJob };
+        this.plans.set(plan.id, { turnId, plan: entry.plan });
+        this.sessions.executionNote(binding, turnId, "output-place:" + entry.question, (renamed ? "같은 이름이 있어 새 이름으로 저장했습니다: " : "결과 파일은 문서 옆에 저장했습니다: ") + plan.path);
+      }
+      return entry.plan;
+    }
     const answer = this.sessions.question(run, { turnId, id: entry.question,
       prompt: "결과 파일의 저장 위치를 선택해 주세요. 원본 옆의 기본 이름: " + entry.name,
       fields: [{ id: "path", prompt: "파일 이름 또는 전체 경로 (빈칸이면 위 기본 이름)", required: false }] });

@@ -675,6 +675,7 @@ export class SessionManager {
       update: (id, patch) => this.sink.updateSession(id, patch),
       lock: (id, key, identity, action) => this.sendGate.run(id, key, identity, action),
       admit: (id, signal, request) => this.resources.waitDocument(id, signal, request),
+      access: (id) => this.accessOf(this.requireSession(id)),
       related: (id) => {
         const parent = this.requireSession(id);
         return [...this.sessions.values()].filter((entry) => entry.documentAgent && !entry.archivedAt && entry.workId === parent.workId && entry.workspaceId === parent.workspaceId);

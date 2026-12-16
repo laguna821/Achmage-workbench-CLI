@@ -97,7 +97,9 @@ it("keeps structured original questions pending until valid answers arrive from 
 });
 
 it("saves original output under the independent owner only after the observed path and replacement questions", async () => {
-  const f = fixture(), capability = await f.start(), boot = f.executors.boot(capability);
+  // 0.6.4 D4 (changed set-up): these questions are asked under 자동 / 묻기; 전체 접근 (now the default) answers them itself (below).
+  const f = fixture(); f.manager.sink.updateSession(f.session.id, { access: "auto" });
+  const capability = await f.start(), boot = f.executors.boot(capability);
   const bound = { ...f.binding, access: f.grants.access(boot.init.token) };
   const outputs = new OfficeExecutorOutputs(f.manager.documents, f.manager.office, new OfficeOutputs(f.manager.documents, (...args) => f.manager.registerOfficeCopy(...args)));
   const destination = join(f.path, "..", "result.md"); writeFileSync(destination, "# previous");
@@ -114,6 +116,30 @@ it("saves original output under the independent owner only after the observed pa
   expect(saved.path).toBe(destination); expect(saved.artifactId).toBeTruthy();
   expect(readFileSync(destination, "utf8")).toBe("# original serializer result");
   expect(readFileSync(f.path, "utf8")).toBe("before\n");
+  f.manager.office.finish(bound, { turnId: "run", status: "completed" });
+});
+
+// 0.6.4 D4: under 전체 접근 the save location, an existing file and print are answered by their defaults, each in one line.
+it("전체 접근: the result goes beside the document under a new name when one exists (never overwritten), print goes at once", async () => {
+  const f = fixture(), capability = await f.start(), boot = f.executors.boot(capability);
+  const bound = { ...f.binding, access: f.grants.access(boot.init.token) };
+  const outputs = new OfficeExecutorOutputs(f.manager.documents, f.manager.office, new OfficeOutputs(f.manager.documents, (...args) => f.manager.registerOfficeCopy(...args)));
+  const existing = join(f.path, "..", "result.md"); writeFileSync(existing, "# previous");
+  f.manager.documents.registry.close("ui", "window");
+  const plan = outputs.prepare(bound, "run", { requestId: "save", revision: 1, format: "md", defaultName: "result.md" });
+  if (!plan || !("id" in plan)) throw new Error("no output plan");
+  expect(plan.replace).toBe(false);
+  expect(plan.path).toBe(join(f.path, "..", "result (2).md"));
+  const saved = await outputs.commit(bound, "run", plan.id, Buffer.from("# result"));
+  expect(readFileSync(existing, "utf8")).toBe("# previous");
+  expect(readFileSync(saved.path, "utf8")).toBe("# result");
+  expect(notices(f)).toContain(`같은 이름이 있어 새 이름으로 저장했습니다: ${plan.path}`);
+  const fresh = outputs.prepare(bound, "run", { requestId: "save2", revision: 1, format: "md", defaultName: "other.md" });
+  if (!fresh || !("id" in fresh)) throw new Error("no output plan");
+  expect(notices(f)).toContain(`결과 파일은 문서 옆에 저장했습니다: ${fresh.path}`);
+  expect(outputs.confirmNative(bound, "run", { requestId: "p1", kind: "print" })).toEqual({ accepted: true });
+  expect(notices(f)).toContain("인쇄를 보냈습니다.");
+  expect(f.manager.items(f.session.id).items.some(item => item.kind === "approval" && item.decision === null)).toBe(false);
   f.manager.office.finish(bound, { turnId: "run", status: "completed" });
 });
 
