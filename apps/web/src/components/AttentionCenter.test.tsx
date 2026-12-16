@@ -195,3 +195,28 @@ it("W7: when, in words: 오늘 오후 2:00 today, 12월 10일 earlier this year,
   expect(attentionWhen(new Date(2026, 11, 10, 9, 5).getTime(), now)).toBe("12월 10일");
   expect(attentionWhen(new Date(2025, 0, 3, 9, 5).getTime(), now)).toBe("2025년 1월 3일");
 });
+
+// 0.6.4 (owner: "알림이 위에 별도 칸을 차지하고 있으면 … 그런거야말로 알림으로 띄워야지"): what the app itself has to say until
+// it is settled — a layout that could not be saved, the changed access default, a secret store that would not open —
+// was a row of its own under the top bar, which pushed the whole window down. It is listed here, first.
+it("the app's own standing notices are listed first, with all their words and their ways out, and are not hidden by 읽지 않은 알림만", async () => {
+  const f = fixture([event("attention-1", { readAt: 1000 })]);
+  const retry = vi.fn(), confirm = vi.fn();
+  render(<AttentionCenter inbox={f.inbox} state={state} onOpen={async () => {}} onClose={() => {}} appNotices={[
+    { id: "vault", kind: "error", title: "비밀 보관함을 열지 못했습니다", text: "이 Workbench가 앱을 거치지 않고 시작되어 비밀 보관함을 열어 주지 않습니다. 앱을 다시 여세요.", actions: [{ label: "다시 시도", run: retry }] },
+    { id: "access", kind: "info", title: "권한 기본값이 바뀌었습니다", text: "0.6.4부터 새 대화는 「전체 접근」으로 시작합니다.", actions: [{ label: "확인", run: confirm }, { label: "설정 열기", run: () => {} }] },
+  ]} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const rows = [...document.querySelectorAll<HTMLElement>(".attention-entry")];
+  expect(rows.slice(0, 2).map((row) => row.getAttribute("data-kind"))).toEqual(["app", "app"]);
+  expect(rows[0]!.getAttribute("data-level")).toBe("error");
+  expect(rows[0]!.textContent).toContain("앱을 다시 여세요.");
+  expect(within(rows[1]!).getAllByRole("button").map((button) => button.textContent)).toEqual(["확인", "설정 열기"]);
+  fireEvent.click(within(rows[0]!).getByRole("button", { name: "다시 시도" }));
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".attention-center > header p")?.textContent).toContain("앱 안내 2건");
+  // The filter is about what was read; a standing notice is not read away.
+  fireEvent.click(screen.getByRole("checkbox", { name: "읽지 않은 알림만" }));
+  expect(document.querySelectorAll('.attention-entry[data-kind="app"]')).toHaveLength(2);
+  expect(document.querySelector(".attention-center-empty")).toBeNull();
+});

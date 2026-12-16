@@ -24,3 +24,12 @@
 .attention-center-error { padding: var(--space-3) var(--space-5); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-meta); }.attention-center-error .text-button { margin-left: var(--space-3); }
 .attention-center > footer { padding: var(--space-4) var(--space-5); border-top: 1px solid var(--chrome-line); color: var(--muted); font-size: var(--fs-micro); line-height: 1.6; }
 .shell-attention-count { min-width: 1.5em; padding: 1px var(--space-2xs); border-radius: var(--r-xs); color: var(--accent); background: var(--accent-soft); text-align: center; font-size: var(--fs-micro); }
+/* 0.6.4: what the app itself has to say until it is settled (a layout not saved, the changed access default, a secret
+   store that would not open) is listed first. Its words are never cut and its ways out are always shown. */
+.attention-entry.app-notice { flex-wrap: wrap; align-items: flex-start; }
+.attention-entry.app-notice .attention-entry-main { cursor: default; }
+.attention-entry.app-notice .attention-entry-title { white-space: normal; }
+.attention-entry.app-notice .attention-entry-line { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.attention-entry.app-notice .attention-entry-actions { flex-basis: 100%; justify-content: flex-end; opacity: 1; }
+.attention-entry.app-notice[data-level="error"] .attention-mark { color: var(--danger); }
+.attention-entry.app-notice[data-level="error"] { box-shadow: inset 3px 0 0 var(--danger); }

@@ -225,10 +225,6 @@
     padding: 0; background: none; box-shadow: none; align-items: center;
   }
   :root[data-finish="hig"][data-finish="hig"] .topbar > * { align-self: center; }
-  /* 0.6.4: a standing notice has its rows under the bar's line here too. The bar was held to one line, so the
-     notice ran down behind the rail's sheet and the list's head. It stands clear of the rail, which is beside it. */
-  :root[data-finish="hig"][data-finish="hig"] .topbar.has-standing-notice { height: auto; grid-template-rows: var(--fin-H) auto; }
-  :root[data-finish="hig"][data-finish="hig"] .topbar > .top-notice.layout-problem { justify-self: stretch; margin-left: calc(var(--rail-width) + var(--fin-G)); }
   :root[data-finish="hig"][data-finish="hig"] :is(.topbar .top-search, .topbar .topbar-right, .topbar-left > :is(.icon-button, .hig-icon-button)) { height: 32px; min-height: 32px; }
   :root[data-finish="hig"][data-finish="hig"] .topbar .topbar-right { padding: 0 2px; display: flex; align-items: center; }
   :root[data-finish="hig"][data-finish="hig"] .topbar .topbar-right > * { margin-block: 0; }

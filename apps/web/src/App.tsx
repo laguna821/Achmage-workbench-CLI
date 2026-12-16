@@ -52,6 +52,7 @@ import { attentionPlace } from "./attention-place.ts";
 import { WindowKeys, readWindowKeysPref, useWindowShell, windowKeysNote, windowKeysShown } from "./components/WindowKeys.tsx";
 import { TopNotice } from "./components/TopNotice.tsx";
 import { EMPTY_NOTICES, asSlot, failure, noticeReducer, type Notify } from "./top-notice.ts";
+import { APP_NOTICE_TITLE, freshNotices, noticeSaid, type AppNotice } from "./app-notices.ts";
 import { ACCESS_DEFAULT_NOTICE, showsAccessNotice } from "./access-default.ts";
 import { Wordmark, BrandSymbol, useBrandGreeting } from "./components/BrandMark.tsx";
 import { Popover } from "./components/Popover.tsx";
@@ -843,8 +844,19 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const [brandGreet, brandGreeted] = useBrandGreeting(prefs.brandMotion !== false);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  // 0.6.4: the access default changed with the upgrade; said on a standing row of this PC's own window until acknowledged.
+  // 0.6.4: the access default changed with the upgrade; said in this PC's own window until acknowledged.
   const accessNotice = state.ready && !single && !editingTitle && Boolean(api) && !api!.isRemote && showsAccessNotice(prefs);
+  // The app's standing notices (app-notices.ts) are listed in 알림, not on rows of their own under the bar: those rows
+  // pushed the whole window down for as long as they lasted. The bar says once that a new one is there.
+  const appNoticeIds = [standingNotice ? "layout" : "", accessNotice ? "access" : "", standingVault !== null ? "vault" : ""].filter(Boolean).join(",");
+  // The bell counts what waits: unread notifications and the app's own standing notices.
+  const bellCount = attentionState.list.unread + (appNoticeIds ? appNoticeIds.split(",").length : 0);
+  const noticesSaid = useRef("");
+  useEffect(() => {
+    const fresh = freshNotices(noticesSaid.current, appNoticeIds);
+    noticesSaid.current = appNoticeIds;
+    if (fresh.length) showNotice({ type: "show", slot: { ...noticeSaid(fresh), action: { label: "알림 열기", run: () => setAttentionOpen(true) } } });
+  }, [appNoticeIds]);
   // Project tabs: the window shows ONE project — the focused tab's, or none (home): its tabs on every strip, its
   // panes on screen (tabs.ts). Off for "모든 프로젝트의 탭 보기", a window of one session, and until the preferences are read.
   const everyProject = Boolean(single) || !state.ready || readNavigator(prefs.navigator).tabsAll;
@@ -3435,7 +3447,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
               <div className="compact-toolbar-menu">
                 {phoneBar ? <>
                   <button type="button" className="ghost-button shell-create" aria-haspopup="menu" onClick={(event) => { const anchor = event.currentTarget; closeMenu(); openCreate.current(anchor); }}><Icon name="plus" size={16} />새로 만들기</button>
-                  <button type="button" className="ghost-button shell-bell" aria-haspopup="dialog" onClick={() => { closeMenu(); setAttentionOpen(true); }}><Icon name="bell" size={16} />알림{attentionState.list.unread ? <span className="shell-attention-count">{attentionState.list.unread}</span> : null}</button>
+                  <button type="button" className="ghost-button shell-bell" aria-haspopup="dialog" onClick={() => { closeMenu(); setAttentionOpen(true); }}><Icon name="bell" size={16} />알림{bellCount ? <span className="shell-attention-count">{bellCount}</span> : null}</button>
                   <button type="button" className="ghost-button shell-right-sidebar" onClick={() => { closeMenu(); right.toggle(false); }}><Icon name="sidebarRight" size={16} />{right.open ? "개요와 연결 닫기" : "개요와 연결"}</button>
                 </> : null}
                 <button type="button" className="ghost-button shell-tasks" aria-haspopup="dialog" onClick={() => { closeMenu(); setTaskPanelOpen(true); }}><Icon name="clock" size={16} />작업 현황</button>
@@ -3562,6 +3574,14 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     ? <button type="button" className="icon-button small nav-pin" aria-label="사이드바 고정" aria-pressed={fold.mode === "pinned"} title={fold.mode === "pinned" ? "고정 풀기" : "열어 두기"} onClick={fold.pin}><Icon name="pin" size={16} /></button>
     : null;
 
+  const appNotices: AppNotice[] = [
+    ...(standingNotice ? [{ id: "layout" as const, kind: "error" as const, title: APP_NOTICE_TITLE.layout, text: standingNotice.message,
+      actions: [{ label: layoutReady ? "저장된 배치 불러오기" : "다시 불러오기", run: () => void resolveLayoutProblem(false) }, ...(layoutReady ? [{ label: "현재 배치로 저장", run: () => void resolveLayoutProblem(true) }] : [])] }] : []),
+    ...(standingVault !== null ? [{ id: "vault" as const, kind: "error" as const, title: APP_NOTICE_TITLE.vault, text: standingVault, actions: [{ label: "다시 시도", run: () => void retryVault() }] }] : []),
+    ...(accessNotice ? [{ id: "access" as const, kind: "info" as const, title: APP_NOTICE_TITLE.access, text: ACCESS_DEFAULT_NOTICE,
+      actions: [{ label: "확인", run: () => savePrefs({ accessNotice: null }) }, { label: "설정 열기", run: () => { savePrefs({ accessNotice: null }); setAttentionOpen(false); openSettings("engines"); } }] }] : []),
+  ];
+
   return (
     <ConnectionsContext.Provider value={connections}>
     <VoiceEnvironment.Provider value={api}>
@@ -3600,7 +3620,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       data-glow={focusedLook.glow}
       style={lookStyle(focusedLook)}
     >
-      <header className={`topbar${shownNotice ? " has-notice" : ""}${standingNotice || standingVault !== null || accessNotice ? " has-standing-notice" : ""}`}>
+      <header className={`topbar${shownNotice ? " has-notice" : ""}`}>
         <div className="topbar-left">
           {single ? (
             <span className="brand" aria-label="Achmage">
@@ -3656,16 +3676,6 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         )}
         {!single ? <TopSearch shortcut={shortcuts.palette ?? "Ctrl+K"} onOpen={(typed) => { setPaletteSeed(typed); setPaletteOpen("palette"); }} /> : null}
         {shownNotice ? <TopNotice slot={shownNotice} serial={notices.serial} onClose={closeNotice} onOpen={entries.byId} /> : null}
-        {/* A layout that could not be read or saved stands on its own row under the bar until one of its ways out is taken. */}
-        {standingNotice ? <TopNotice className="layout-problem" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
-              slot={{ kind: "error", text: standingNotice.message, action: { label: layoutReady ? "저장된 배치 불러오기" : "다시 불러오기", run: () => void resolveLayoutProblem(false) } }}
-              more={layoutReady ? { label: "현재 배치로 저장", run: () => void resolveLayoutProblem(true) } : undefined} /> : null}
-        {/* 0.6.4: the access default changed with the upgrade (access-default.ts); said once, until it is acknowledged. */}
-        {accessNotice ? <TopNotice className="layout-problem access-notice" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
-              slot={{ kind: "info", text: ACCESS_DEFAULT_NOTICE, action: { label: "확인", run: () => savePrefs({ accessNotice: null }) } }}
-              more={{ label: "설정 열기", run: () => { savePrefs({ accessNotice: null }); openSettings("engines"); } }} /> : null}
-        {standingVault !== null ? <TopNotice className="layout-problem vault-problem" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
-              slot={{ kind: "error", text: `비밀 보관함을 열지 못했습니다. ${standingVault}`, action: { label: "다시 시도", run: () => void retryVault() } }} /> : null}
         {/* At most three actions (알림, 화면 배치, and 확인 N while something waits); the rest is one ⋯ away. */}
         <div className="topbar-right">
           {/* Working on another computer is a state the bar keeps saying; reaching one is in ⋯. */}
@@ -3688,7 +3698,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           {!state.connected && state.ready ? <span className="offline">연결 끊김</span> : null}
           {/* 0.6.2 D: the key — connections that need the person first, 새로 연결, the secret vault, 전체 보기 (설정 › 연결). */}
           {connections && !single && !phoneBar ? <KeyButton connections={connections} onAll={() => openSettings("connections")} onNew={() => { setConnectionsNew(true); openSettings("connections"); }} onVault={() => openSettings("vault")} /> : null}
-{!phoneBar ?           <button type="button" className="ghost-button small shell-bell" aria-haspopup="dialog" aria-expanded={attentionOpen} aria-label={attentionState.list.unread ? `알림, 읽지 않음 ${attentionState.list.unread}개` : "알림"} title="알림" onClick={() => setAttentionOpen(true)}><Icon name="bell" size={18} />{attentionState.list.unread ? <span className="shell-attention-count">{attentionState.list.unread}</span> : null}</button> : null}
+{!phoneBar ?           <button type="button" className="ghost-button small shell-bell" aria-haspopup="dialog" aria-expanded={attentionOpen} aria-label={bellCount ? `알림, 확인할 것 ${bellCount}개` : "알림"} title="알림" data-app-notice={appNotices.some((notice) => notice.kind === "error") ? "error" : appNotices.length ? "info" : undefined} onClick={() => setAttentionOpen(true)}><Icon name="bell" size={18} />{bellCount ? <span className="shell-attention-count">{bellCount}</span> : null}</button> : null}
           {!compactShell ? workspaceLayoutTools : null}
           <div className="anchor">
             <button type="button" className={`icon-button${menuOpen ? " pressed" : ""}`} onClick={() => setMenuOpen(!menuOpen)} aria-label="더 보기" title="작업 현황, 화면, 설정" aria-expanded={menuOpen}>
@@ -3810,7 +3820,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         </Suspense>
       ) : null}
 
-      {attentionOpen ? <AttentionCenter inbox={attentionInbox} state={state} onOpen={openAttention} onClose={() => setAttentionOpen(false)} /> : null}
+      {attentionOpen ? <AttentionCenter inbox={attentionInbox} state={state} onOpen={openAttention} onClose={() => setAttentionOpen(false)} appNotices={appNotices} /> : null}
       {newBrowser ? <NewBrowserDialog browser={sharedBrowser} workspaces={Object.values(state.workspaces)} target={newBrowser} onClose={() => setNewBrowser(null)} onOpen={page => {
         const content: PaneContent<View> = { view: { kind: "browser", pageId: page.pageId }, workId: page.workId, sessionId: page.sessionId };
         const targetId = findTab(layoutRef.current, contentKey(content))?.pane.id ?? newBrowser.paneId;

@@ -1792,13 +1792,15 @@ const FIX2A_SCREENS: Screen[] = papers ? [
     { js: "[...document.querySelectorAll('.group-tab')].find((tab) => tab.textContent.includes('style.md'))?.querySelector('[role=tab]')?.click()", wait: "__wb.has('.document-view')", pause: 2500 },
     { js: "__wb.blur()" },
     { probe: "({ active: __wb.q('.group-tab.active')?.textContent.trim(), notice: __wb.q('.top-notice')?.textContent, composer: __wb.has('.doc-composer .hig-composer'), readOnlyBanner: __wb.has('.work-view .composer-area .note-banner') })" }], settle: 500 },
-  // A4: a layout that could not be saved stands in the top bar's notice slot (not a strip under the bar).
+  // A4: a layout that could not be saved is listed in 알림 with its two ways out (0.6.4: it stood on a row of its own under
+  // the bar, which pushed the window down); the bell carries a mark for it.
   { name: "nav-fx2a-layout-notice", steps: [
     { js: "window.__realFetch = window.__realFetch || window.fetch; window.fetch = (input, init) => (init && init.method === 'PUT' && String(input).includes('/api/layouts/')) ? Promise.resolve(new Response(JSON.stringify({ code: 'layout_conflict', message: '다른 창에서 이 작업공간의 배치를 바꿨습니다. 현재 배치는 유지했습니다.' }), { status: 409, headers: { 'content-type': 'application/json' } })) : window.__realFetch(input, init)" },
-    { js: "__wb.click('.nav-rail [data-rail=now]')", wait: "__wb.has('.top-notice.layout-problem')", pause: 300 },
+    { js: "__wb.click('.nav-rail [data-rail=now]')", wait: "__wb.has('.shell-bell[data-app-notice=error]')", pause: 300 },
+    { js: "__wb.click('.shell-bell')", wait: "__wb.has('.attention-entry.app-notice')", pause: 300 },
     { js: "__wb.blur()" },
-    { probe: "({ text: __wb.q('.top-notice.layout-problem .top-notice-text')?.textContent, actions: [...document.querySelectorAll('.top-notice.layout-problem button')].map((b) => b.textContent), strip: __wb.has('.app > .layout-problem') })" }], settle: 300,
-    cleanup: [{ js: "window.fetch = window.__realFetch; __wb.click('.top-notice.layout-problem button', '현재 배치로 저장')", wait: "!__wb.has('.top-notice.layout-problem')" }] },
+    { probe: "({ text: __wb.q('.attention-entry.app-notice .attention-entry-line')?.textContent, actions: [...document.querySelectorAll('.attention-entry.app-notice button')].map((b) => b.textContent), row: __wb.has('.topbar .layout-problem') })" }], settle: 300,
+    cleanup: [{ js: "window.fetch = window.__realFetch; __wb.click('.attention-entry.app-notice button', '현재 배치로 저장')", wait: "!__wb.has('.attention-entry.app-notice')" }, { js: "document.querySelector('.attention-center [aria-label=\"알림 닫기\"]')?.click()" }] },
 ] : [];
 NAV_SCREENS.push(...FIX2A_SCREENS);
 // ── end of fix wave 2, part A ────────────────────────────────────────────────────────────────────
@@ -2045,11 +2047,12 @@ const conflictScreen = (name: string, viewport: { width: number; height: number 
   name, viewport,
   steps: [
     ...openSession(minutes.id), { pause: 900 }, otherWindowWrites,
-    { js: `__wb.click('${row(codex.id)}')`, wait: "__wb.has('.topbar .top-notice.layout-problem')", pause: 400 },
+    // 0.6.4: the bar says once that the problem is in 알림 (the title's slot, as any notice); the problem itself is listed there.
+    { js: `__wb.click('${row(codex.id)}')`, wait: "__wb.has('.topbar .top-notice') && __wb.has('.shell-bell[data-app-notice=error]')", pause: 400 },
     { js: "__wb.blur()" }, { assert: "알림은 상단 버튼을 덮지 않음" },
   ],
   settle: 400,
-  cleanup: [{ js: "__wb.click('.top-notice.layout-problem .top-notice-action', '저장된 배치 불러오기')", wait: "!__wb.has('.top-notice.layout-problem')", pause: 400 }],
+  cleanup: [{ js: "__wb.click('.shell-bell')", wait: "__wb.has('.attention-entry.app-notice')", pause: 200 }, { js: "__wb.click('.attention-entry.app-notice button', '저장된 배치 불러오기')", wait: "!__wb.has('.attention-entry.app-notice')", pause: 400 }, { js: "document.querySelector('.attention-center [aria-label=\"알림 닫기\"]')?.click()" }],
 });
 const U38_SCREENS: Screen[] = [conflictScreen("u38-layout-conflict-1280", { width: 1280, height: 860 }), conflictScreen("u38-layout-conflict-1000", { width: 1000, height: 860 }),
   // Below 900 px the bar is a flex row (hig-workspace.css): the notice wraps to its own line.

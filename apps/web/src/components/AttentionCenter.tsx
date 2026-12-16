@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ATTENTION_LABEL, type AttentionKind } from "@workbench/contracts";
 import type { AttentionInbox } from "../completion-notifications.ts";
+import type { AppNotice } from "../app-notices.ts";
 import type { State } from "../state.ts";
 import { Icon } from "./Icon.tsx";
 import { restoreSurfaceFocus } from "./controls/menu-navigation.ts";
@@ -15,8 +16,10 @@ export function attentionWhen(at: number, now = Date.now()): string {
   const date = `${day.getMonth() + 1}월 ${day.getDate()}일`;
   return day.getFullYear() === today.getFullYear() ? date : `${day.getFullYear()}년 ${date}`;
 }
-export function AttentionCenter({ inbox, state, onOpen, onClose }: {
+export function AttentionCenter({ inbox, state, onOpen, onClose, appNotices = [] }: {
   inbox: AttentionInbox; state: Pick<State, "sessions" | "works">; onOpen: (id: string) => Promise<void>; onClose: () => void;
+  /** 0.6.4: what the app itself has to say until it is settled (app-notices.ts), listed first with its ways out. */
+  appNotices?: readonly AppNotice[];
 }) {
   const feed = useSyncExternalStore(inbox.subscribe, inbox.getState);
   const [unreadOnly, setUnreadOnly] = useState(false), [busy, setBusy] = useState<string | null>(null), [cleared, setCleared] = useState<string | null>(null);
@@ -36,7 +39,7 @@ export function AttentionCenter({ inbox, state, onOpen, onClose }: {
   });
   const shown = feed.list.events.filter(entry => !unreadOnly || entry.readAt === null);
   return <dialog ref={dialog} className="attention-center" aria-labelledby="attention-center-title" onCancel={event => { event.stopPropagation(); onClose(); }}>
-    <header><div><h2 id="attention-center-title">알림</h2><p aria-live="polite">읽지 않음 {feed.list.unread}개</p></div><button type="button" className="icon-button" aria-label="알림 닫기" onClick={onClose}><Icon name="x" /></button></header>
+    <header><div><h2 id="attention-center-title">알림</h2><p aria-live="polite">읽지 않음 {feed.list.unread}개{appNotices.length ? ` · 앱 안내 ${appNotices.length}건` : ""}</p></div><button type="button" className="icon-button" aria-label="알림 닫기" onClick={onClose}><Icon name="x" /></button></header>
     <div className="attention-center-filter"><label><input type="checkbox" checked={unreadOnly} onChange={event => setUnreadOnly(event.target.checked)} /> 읽지 않은 알림만</label><span className="attention-center-keys"><button type="button" className="ghost-button small" aria-busy={busy === "all" ? true : undefined} disabled={busy !== null || feed.supported !== true || !feed.list.unread} title="확인이 필요한 승인·질문은 답할 때까지 남습니다" onClick={() => void readAll()}>모두 읽음</button>
       {/* 0.6.4 W7: in the header row, not on a line of its own. */}
       {inbox.canSnoozeAll() && <button type="button" className="ghost-button small" disabled={busy !== null || feed.supported !== true} onClick={() => void act("snooze", async () => { await inbox.snoozeProject(null); setCleared("내일까지 모든 프로젝트의 알림을 미뤘습니다. 승인과 질문은 계속 열려 있습니다."); })}>모든 알림 내일까지 미루기</button>}
@@ -44,7 +47,16 @@ export function AttentionCenter({ inbox, state, onOpen, onClose }: {
     {cleared ? <p className="attention-center-cleared" role="status">{cleared}</p> : null}
     {feed.error ? <div className="attention-center-error" role="alert">{feed.error}<button type="button" className="text-button" onClick={inbox.clearError}>닫기</button></div> : null}
     <div className="attention-center-list" aria-busy={feed.loading}>
-      {feed.supported === false ? <p className="attention-center-empty">이 호스트는 알림 목록을 지원하지 않습니다. 기존 완료·확인 알림은 계속 사용할 수 있습니다.</p> : feed.supported === null ? <p className="attention-center-empty">호스트의 알림을 불러오는 중…</p> : !shown.length ? <p className="attention-center-empty">{unreadOnly ? "읽지 않은 알림이 없습니다." : "아직 알림이 없습니다."}</p> : null}
+      {feed.supported === false ? <p className="attention-center-empty">이 호스트는 알림 목록을 지원하지 않습니다. 기존 완료·확인 알림은 계속 사용할 수 있습니다.</p> : feed.supported === null ? <p className="attention-center-empty">호스트의 알림을 불러오는 중…</p> : !shown.length && !appNotices.length ? <p className="attention-center-empty">{unreadOnly ? "읽지 않은 알림이 없습니다." : "아직 알림이 없습니다."}</p> : null}
+      {/* 0.6.4: the app's own standing notices — never read away, their words never cut, their ways out always shown. */}
+      {appNotices.map(notice => <article className="attention-entry app-notice" key={notice.id} aria-label={`${notice.title}, 앱 안내`} data-kind="app" data-level={notice.kind} data-unread="" role={notice.kind === "error" ? "alert" : undefined}>
+        <div className="attention-entry-main">
+          <span className="attention-mark" data-kind="app">{notice.kind === "error" ? "문제" : "안내"}</span>
+          <span className="attention-entry-title">{notice.title}</span>
+          <span className="attention-entry-line">{notice.text}</span>
+        </div>
+        <div className="attention-entry-actions">{notice.actions.map(action => <button type="button" className="button small" key={action.label} onClick={action.run}>{action.label}</button>)}</div>
+      </article>)}
       {shown.map(entry => {
         const session = state.sessions[entry.taskRef.sessionId], work = state.works[entry.workId];
         // 0.6.4 W7: one row of two lines at most — the state mark and 「프로젝트 · 대화」 (the row opens the 원문), under it what

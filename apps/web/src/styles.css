@@ -1621,46 +1621,6 @@ kbd {
   border-color: var(--danger);
 }
 
-/* A standing notice (the layout could not be saved: two ways out, it stays until one is taken) has
-   its own row under the top bar's controls, across the whole width, so it never covers 기기 연결 /
-   새로 만들기 and the title stays where it is (U38). Narrow windows lay the bar out as a flex row. */
-.topbar.has-standing-notice {
-  grid-template-rows: 48px auto;
-  height: auto;
-}
-.topbar > .top-notice.layout-problem {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  max-width: 100%;
-  height: auto;
-  min-height: 32px;
-  padding-block: var(--space-3xs);
-  margin-bottom: var(--space-2);
-}
-/* 0.6.4: two or three can be up together (the layout, the changed access default, the secret store). Each has a
-   row of its own (they were drawn one over another), and a standing notice says all its words, on two lines if
-   it must: it is the only place its way out is told. */
-.topbar > .top-notice.layout-problem ~ .top-notice.layout-problem {
-  grid-row: 3;
-}
-.topbar > .top-notice.layout-problem ~ .top-notice.layout-problem ~ .top-notice.layout-problem {
-  grid-row: 4;
-}
-.topbar > .top-notice.layout-problem .top-notice-text {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 900px) {
-  .topbar.has-standing-notice {
-    flex-wrap: wrap;
-  }
-  .topbar > .top-notice.layout-problem {
-    order: 1;
-    flex: 1 0 100%;
-  }
-}
-
 .top-notice[data-kind="error"] > svg {
   flex: 0 0 auto;
   color: var(--danger);
