@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Text } from "@codemirror/state";
-import { authoredHtmlSource, wrapHtmlSource } from "./html-source.ts";
+import { EditorState, StateField, Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { authoredHtmlSource, htmlSourceWrapping, wrapHtmlSource } from "./html-source.ts";
 
 describe("HTML source layout", () => {
   it("keeps prose and a large multi-line document wrapped", () => {
@@ -24,4 +25,27 @@ it("returns the authored bytes when a read-only or undone document has mixed lin
   const exact = authoredHtmlSource(original);
   expect(exact(reported)).toBe(original);
   expect(exact(reported.replace("발표", "새 발표"))).toContain("새 발표");
+});
+
+describe("HTML source wrapping in the shown source view", () => {
+  const wrapped = (state: EditorState) => state.facet(EditorView.contentAttributes).some((attrs) => (attrs as Record<string, string>).class === "cm-lineWrapping");
+  const make = (doc: string) => EditorState.create({ doc, extensions: [htmlSourceWrapping({ StateField, EditorView })] });
+
+  it("wraps a line that is long only because of an inline picture", () => {
+    const picture = `<img src="data:image/png;base64,${"A".repeat(20000)}">`;
+    expect(wrapHtmlSource(Text.of([picture]))).toBe(true);
+    expect(wrapped(make(picture))).toBe(true);
+  });
+
+  it("follows edits: a pasted compact deck stops wrapping, removing it wraps again", () => {
+    const deck = "<section>한글 발표</section>".repeat(5000);
+    let state = make("<!doctype html>\n<main>발표</main>");
+    expect(wrapped(state)).toBe(true);
+    state = state.update({ changes: { from: 0, insert: deck } }).state;
+    expect(wrapped(state)).toBe(false);
+    state = state.update({ changes: { from: 0, to: deck.length } }).state;
+    expect(wrapped(state)).toBe(true);
+    state = state.update({ changes: { from: state.doc.length, insert: "\n<p>끝</p>" } }).state;
+    expect(wrapped(state)).toBe(true);
+  });
 });
