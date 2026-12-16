@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Attachment, DeviceGrant, TranscriptItem } from "@workbench/contracts";
+import { grantCoversWork } from "@workbench/contracts";
 import { ensurePrivateDirectory, ensurePrivateFile, writePrivateFileAtomicSync } from "@workbench/paseo-server-transport/private-files";
 import type { SessionManager } from "../sessions.ts";
 import { HttpError } from "../errors.ts";
@@ -54,7 +55,7 @@ export class RemoteMediaAccess {
 
   /** Called only after this device's upload has been saved by manager.attachments. */
   remember(grant: DeviceGrant, workId: string, attachment: Attachment): void {
-    if (!this.live(grant) || !grant.workIds.includes(workId) || !this.manager.view.works.has(workId)) throw denied();
+    if (!this.live(grant) || !grantCoversWork(grant, workId) || !this.manager.view.works.has(workId)) throw denied();
     if (!attachment || typeof attachment.id !== "string" || !ATTACHMENT_ID.test(attachment.id)) throw denied();
     this.manager.attachments.path(attachment.id);
     this.checkPath(this.directory, true, true);
@@ -73,7 +74,7 @@ export class RemoteMediaAccess {
   workFor(grant: DeviceGrant, attachmentId: string): string | null {
     if (!this.live(grant) || typeof attachmentId !== "string" || !ATTACHMENT_ID.test(attachmentId)) return null;
     try { this.manager.attachments.path(attachmentId); } catch { return null; }
-    const allowed = new Set(grant.workIds.filter(workId => this.manager.view.works.has(workId)));
+    const allowed = new Set((grant.allProjects === true ? [...this.manager.view.works.keys()] : grant.workIds).filter(workId => this.manager.view.works.has(workId)));
     if (!allowed.size) return null;
     const uploaded = this.state.uploads.find(upload =>
       upload.deviceId === grant.deviceId && upload.attachmentId === attachmentId && allowed.has(upload.workId));

@@ -455,6 +455,17 @@ export class DeviceService {
     });
     this.change = run.catch(() => {}); return run;
   }
+  /**
+   * The projects of an approval exist on this PC. An approval for every project keeps only the listed ones that still
+   * exist (they matter again only if it is narrowed later).
+   */
+  private checkProjects(approval: DeviceApproval): DeviceApproval {
+    const again = () => new HttpError(400, "work_scope", "승인할 프로젝트를 다시 선택해 주세요.");
+    if (!approval || !Array.isArray(approval.workIds) || approval.workIds.some(id => typeof id !== "string")) throw again();
+    if (approval.allProjects === true) return { ...approval, workIds: approval.workIds.filter(id => this.options.manager.view.works.has(id)) };
+    if (approval.workIds.some(id => !this.options.manager.view.works.has(id))) throw again();
+    return approval;
+  }
   async handle(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (!url.pathname.startsWith("/api/devices")) return false;
     const method = req.method ?? "GET", parts = url.pathname.split("/").filter(Boolean);
@@ -469,10 +480,19 @@ export class DeviceService {
     else if (method === "POST" && parts[2] === "enrollments" && parts[3]) {
       if (parts[4] === "approve") {
         const approval = await body() as unknown as DeviceApproval;
-        if (!Array.isArray(approval.workIds) || approval.workIds.some(id => !this.options.manager.view.works.has(id))) throw new HttpError(400, "work_scope", "승인할 프로젝트를 다시 선택해 주세요.");
-        value = this.registry.approve(decodeURIComponent(parts[3]), approval);
+        value = this.registry.approve(decodeURIComponent(parts[3]), this.checkProjects(approval));
       } else if (parts[4] === "reject") { this.registry.reject(decodeURIComponent(parts[3])); value = { ok: true }; }
       else throw new HttpError(404, "not_found", "기기 관리 요청을 찾지 못했습니다.");
+    } else if (method === "POST" && parts[2] && parts[3] === "scope" && parts.length === 4) {
+      // 0.6.4 설정 › 기기: which projects an approval covers, changed on the PC without a new pairing. Its
+      // permissions and expiry stay; a wider scope keeps the device's connection, a narrower one ends it.
+      const input = await body(), deviceId = decodeURIComponent(parts[2]);
+      const grant = this.registry.get(deviceId);
+      if (!grant) throw new HttpError(404, "device_not_found", "등록한 기기를 찾을 수 없습니다.");
+      if (typeof input.allProjects !== "boolean" || (input.workIds !== undefined && !Array.isArray(input.workIds))) throw new HttpError(400, "work_scope", "승인할 프로젝트를 다시 선택해 주세요.");
+      const approval: DeviceApproval = { permissions: grant.permissions, allProjects: input.allProjects, workIds: (input.workIds as string[] | undefined) ?? (input.allProjects ? grant.workIds : []) };
+      if (!approval.allProjects && !approval.workIds.length) throw new HttpError(400, "work_scope", "승인할 프로젝트를 다시 선택해 주세요.");
+      value = this.registry.update(deviceId, this.checkProjects(approval));
     } else if (method === "POST" && parts[2] && parts[3] === "remove") {
       this.registry.remove(decodeURIComponent(parts[2])); value = { ok: true };
     } else if (method === "POST" && parts[2] && ["revoke", "rotate"].includes(parts[3] ?? "")) {

@@ -14,6 +14,8 @@ import {
 } from "./remote-transport.ts";
 
 const DEADLINE_MS = 15_000;
+/** Heartbeat (0.6.4): a link that went quiet without a close (sleep, a Tailscale path change) is noticed in 25 s. */
+export const PING_EVERY_MS = 15_000, PING_WAIT_MS = 10_000;
 const RESPONSE_WITHOUT_BODY = new Set([204, 205, 304]);
 const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const REQUEST_HEADERS = new Set(["accept", "accept-language", "range", "if-none-match", "if-modified-since", "content-type", "x-file-name", "x-workbench-view", "x-workbench-write", "x-workbench-work", PROTOCOL_HEADER]);
@@ -47,6 +49,9 @@ export type RemotePeerStatus = {
   status: "idle" | "connecting" | "connected" | "disconnected" | "closed";
   authenticated: boolean;
   reason?: string;
+  /** Why the link ended (0.6.4): "device_expired" | "device_revoked" | "grant_changed" when the PC ended it;
+   * "remote_disconnected" / "remote_timeout" for the network. */
+  code?: string;
   nextRetryAt?: number;
 };
 
@@ -101,6 +106,7 @@ export class RemotePeer {
   private transport: DaemonTransport | null = null;
   private opening: Opening | null = null;
   private serverId: string | null = null;
+  private version: string | null = null;
   private expectedServerId: string | null;
   private credential: string | null = null;
   private authentication: RemoteAuthentication | null = null;
@@ -111,6 +117,8 @@ export class RemotePeer {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private status: RemotePeerStatus = { status: "idle", authenticated: false };
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private checking: { generation: number; promise: Promise<boolean> } | null = null;
 
   constructor(options: RemotePeerOptions) {
     validateEndpoint(options.url);
@@ -118,6 +126,9 @@ export class RemotePeer {
     this.options = options;
     this.expectedServerId = options.serverId ?? null;
   }
+
+  /** The version the PC reported in its protected server_info (0.6.4), or null before it answered. */
+  serverVersion(): string | null { return this.version; }
 
   onStatus(listener: (status: RemotePeerStatus) => void): () => void {
     this.statusListeners.add(listener);
@@ -262,6 +273,28 @@ export class RemotePeer {
     return () => this.releaseSubscription(subscription);
   }
 
+  /**
+   * Is the PC still there? Pings at once (no answer within 10 s ends this connection the way a close does: back-off,
+   * sign-in and the event subscription restored). Without a connection, starts the reconnect now. Any answer —
+   * also an older PC's "unknown request" — means the link is alive.
+   */
+  check(): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
+    if (!this.transport || !this.serverId) {
+      if (this.credential && !this.opening && !this.authenticating) void this.connect().catch(() => {});
+      return Promise.resolve(false);
+    }
+    const generation = this.generation;
+    if (this.checking?.generation === generation) return this.checking.promise;
+    const promise = this.callRpc("ping", {}, PING_WAIT_MS).then(() => true, (error: unknown) => {
+      if (error instanceof RemoteRequestError && error.requestId !== undefined) return true; // the PC answered, with a refusal
+      if (generation === this.generation && !this.closed) this.connectionLost(new RemoteRequestError("PC가 응답하지 않아 다시 연결합니다.", { code: "remote_timeout" }));
+      return false;
+    }).finally(() => { if (this.checking?.promise === promise) this.checking = null; });
+    this.checking = { generation, promise };
+    return promise;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -305,9 +338,14 @@ export class RemotePeer {
           if (generation !== this.generation) return;
           const securityFailure = describeEndpointSecurityClose(event);
           const grantFailure = isRecord(event) && event.code === 4001;
-          this.connectionLost(new RemoteRequestError(securityFailure ?? describeTransportClose(event), {
-            code: securityFailure ? "endpoint_security" : grantFailure ? "device_revoked" : "remote_disconnected",
-          }), Boolean(securityFailure) || grantFailure);
+          // 0.6.4: the PC names why it ended the link. A changed approval reconnects (and the screen reloads what
+          // it may see now); an expired or revoked one does not retry. An older PC's 4001 means revoked.
+          const why = grantFailure && isRecord(event) && typeof event.reason === "string" ? event.reason : "";
+          const changed = grantFailure && why === "changed";
+          this.connectionLost(new RemoteRequestError(securityFailure ?? (changed ? "승인 범위가 바뀌었습니다. 다시 연결합니다." : grantFailure && why === "expired" ? "이 기기의 승인이 만료되었습니다." : grantFailure ? "PC에서 이 기기의 승인을 거두었습니다." : describeTransportClose(event)), {
+            code: securityFailure ? "endpoint_security" : changed ? "grant_changed" : grantFailure ? (why === "expired" ? "device_expired" : "device_revoked") : "remote_disconnected",
+          }), Boolean(securityFailure) || (grantFailure && !changed));
+          if (changed && this.subscription) this.resync(this.subscription);
         },
         onError: (event) => {
           if (generation === this.generation) this.connectionLost(new RemoteRequestError(describeTransportError(event)));
@@ -343,8 +381,8 @@ export class RemotePeer {
     catch (error) { return Promise.reject(error); }
     return new Promise((resolve, reject) => {
       const pending: PendingRpc = {
-        mutation: !["authenticate", "subscribe"].includes(op), sent: false, resolve, reject,
-        timer: setTimeout(() => this.failRpc(id, timeoutError(), true), timeout),
+        mutation: !["authenticate", "subscribe", "ping"].includes(op), sent: false, resolve, reject,
+        timer: setTimeout(() => { this.failRpc(id, timeoutError(), true); if (op !== "ping") void this.check(); }, timeout),
       };
       this.rpcs.set(id, pending);
       try {
@@ -376,9 +414,11 @@ export class RemotePeer {
         }
         this.serverId = info.serverId;
         this.expectedServerId ??= info.serverId;
+        this.version = typeof info.version === "string" && info.version.length <= 40 ? info.version : null;
         const opening = this.opening;
         this.opening = null;
         if (opening) { clearTimeout(opening.timer); opening.resolve(); }
+        this.startHeartbeat();
         this.updateStatus({ status: "connected", authenticated: false });
         return;
       }
@@ -456,6 +496,11 @@ export class RemotePeer {
     }
     const event = message.event;
     if (!isRecord(event) || typeof event.type !== "string" || !Number.isSafeInteger(event.seq) || (event.seq as number) < 1 || (event.epoch !== undefined && event.epoch !== subscription.cursor.epoch)) { this.resync(subscription); return; }
+    // 0.6.4 R3: a list folder the PC sends after a project moved into it, at that project's position (context).
+    if (message.context === true && event.type === "folder.upserted" && event.seq === subscription.cursor.seq) {
+      try { subscription.onEvent(event as SequencedEvent); } catch { this.resync(subscription); }
+      return;
+    }
     if ((event.seq as number) <= subscription.cursor.seq) return;
     if (event.seq !== subscription.cursor.seq + 1) { this.resync(subscription); return; }
     subscription.cursor.seq = event.seq as number;
@@ -505,6 +550,8 @@ export class RemotePeer {
     pending.timer = setTimeout(() => {
       this.failResponse(id, timeoutError(), true);
       this.cancelRequest(id);
+      // A request that timed out may mean the link is gone: find out now, not at the next beat.
+      void this.check();
     }, DEADLINE_MS);
   }
 
@@ -529,8 +576,22 @@ export class RemotePeer {
     if (this.transport && this.serverId) void this.send({ op: "cancel", id }).catch(() => {});
   }
 
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    const generation = this.generation;
+    this.heartbeat = setInterval(() => { if (generation === this.generation) void this.check(); else this.stopHeartbeat(); }, PING_EVERY_MS);
+    (this.heartbeat as { unref?: () => void }).unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+  }
+
   private connectionLost(error: unknown, fatal = false): void {
     this.generation++;
+    this.stopHeartbeat();
+    this.checking = null;
     const transport = this.transport;
     this.transport = null;
     this.serverId = null;
@@ -556,6 +617,7 @@ export class RemotePeer {
     this.updateStatus({
       status: this.closed ? "closed" : "disconnected", authenticated: false,
       reason: error instanceof Error ? error.message : String(error),
+      ...(error instanceof RemoteRequestError ? { code: error.code } : {}),
       ...(delay === undefined ? {} : { nextRetryAt: Date.now() + delay }),
     });
     if (delay !== undefined && !this.closed && this.credential) {

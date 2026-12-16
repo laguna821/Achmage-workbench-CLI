@@ -964,7 +964,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
           const target = body.target === "path" ? "path" : body.target === "text" ? "text" : "work";
           // From a paired phone (the device gateway names it): what lies outside its projects is not named.
           const device = typeof req.headers["x-workbench-device"] === "string" ? options.devices?.registry.get(req.headers["x-workbench-device"]) : undefined;
-          const scope = typeof req.headers["x-workbench-device"] === "string" ? device?.workIds ?? [] : undefined;
+          const scope = typeof req.headers["x-workbench-device"] === "string" ? (device?.allProjects === true ? undefined : device?.workIds ?? []) : undefined;
           return sendJson(res, 200, manager.exportMarkdown(sessionId, { target, path: typeof body.path === "string" ? body.path : undefined, tools: body.tools === true }, scope));
         }
         if (method === "POST" && parts[2] === "messages") {

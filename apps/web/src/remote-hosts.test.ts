@@ -218,3 +218,132 @@ it("a PC reached through Tailscale that cannot be reached says the road is what 
   report?.({ status: "disconnected" });
   expect(liveTab.getSnapshot()).toMatchObject({ phase: "offline", message: expect.stringContaining("테일스케일이 켜져 있는지") });
 });
+
+// ── 0.6.4 track R2: a dead link is noticed and repaired by itself ──
+
+it("R2: coming back online, to the screen or from sleep checks the PC's link at once", async () => {
+  vi.useFakeTimers();
+  try {
+    const live = Object.assign(pc({ rememberedAt: 1_000 }), { check: vi.fn(async () => true) });
+    const connections = tab(live);
+    await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+    const stop = connections.watchLiveness(window, document);
+    window.dispatchEvent(new Event("online"));
+    expect(live.check).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(live.check).toHaveBeenCalledTimes(1); // hidden: nothing to show, nothing asked
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(live.check).toHaveBeenCalledTimes(2);
+    // An ordinary tick does nothing; a tick after the clock jumped (the laptop slept) checks.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(live.check).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(live.check).toHaveBeenCalledTimes(3);
+    stop();
+    window.dispatchEvent(new Event("online"));
+    expect(live.check).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("R2: with this PC shown (no other PC chosen) there is nothing to check", async () => {
+  const connections = tab(pc());
+  const stop = connections.watchLiveness(window, document);
+  expect(() => window.dispatchEvent(new Event("online"))).not.toThrow();
+  expect(await connections.check()).toBe(false);
+  stop();
+});
+
+// ── 0.6.4 track R4: the right words when the PC ends the link ──
+
+function tailnet() {
+  const data = { v: 2, serverId: "desk", daemonPublicKeyB64: KEY, relay: { endpoint: "desk.tail1a2b.ts.net:443", useTls: true }, minimumSecurityMode: "protected",
+    workbench: { version: 1, endpoint: "wss://desk.tail1a2b.ts.net/workbench", offerId: "offer-1", token: "single-use-token-0123456789", expiresAt: Date.now() + 60_000, label: "연구실 PC" } };
+  return "https://desk.tail1a2b.ts.net/#offer=" + Buffer.from(JSON.stringify(data)).toString("base64url");
+}
+async function connectedOverTailnet() {
+  const live = pc({ rememberedAt: 1_000 }); let report: ((status: { status: string; code?: string; reason?: string }) => void) | undefined;
+  live.onStatus.mockImplementation(((listener: typeof report) => { report = listener; return () => {}; }) as never);
+  const connections = tab(live);
+  await connections.connectOffer(tailnet(), "연구실 노트북", { remember: true });
+  return { connections, report: (status: { status: string; code?: string; reason?: string }) => report!(status) };
+}
+
+it("R4: an approval that ran out says so, offers a new approval and drops the dead credential — not the Tailscale line", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  expect(everything(localStorage)).toContain(CREDENTIAL);
+  report({ status: "disconnected", code: "device_expired" });
+  await Promise.resolve();
+  expect(connections.getSnapshot()).toMatchObject({ phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." });
+  await vi.waitFor(() => expect(everything(localStorage)).not.toContain(CREDENTIAL));
+});
+
+it("R4: an approval the PC took back says so", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  report({ status: "disconnected", code: "device_revoked" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "error", ended: "revoked", message: "PC에서 이 기기의 승인을 거두었습니다." });
+});
+
+it("R4: a changed approval says it reconnects, and the Tailscale line is kept for a network failure only", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  report({ status: "disconnected", code: "grant_changed" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "connecting", message: "승인 범위가 바뀌었습니다. 다시 연결합니다." });
+  expect(connections.getSnapshot().ended).toBeUndefined();
+  report({ status: "connected", authenticated: true } as never);
+  report({ status: "disconnected", code: "remote_disconnected" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "offline", message: expect.stringContaining("테일스케일이 켜져 있는지") });
+});
+
+it("R4: choosing a PC whose approval ran out says it ran out", async () => {
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "내 휴대폰", { remember: true });
+  sessionStorage.clear();
+  const ended = tab(pc({ connect: async () => { throw Object.assign(new Error("이 기기의 승인이 만료되었습니다."), { status: 401, code: "DEVICE_EXPIRED" }); } }));
+  await expect(ended.selectHost("desk")).rejects.toThrow();
+  expect(ended.getSnapshot()).toMatchObject({ phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." });
+});
+
+// ── 0.6.4 track R5: the desktop app comes back to the PC it was showing ──
+
+it("R5: the app reopened (it has its own PC's token too) goes back to the other PC it was showing", async () => {
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "연구실 노트북", { remember: true });
+  expect(localStorage.getItem("workbench.activeHost")).toBe("desk");
+  const reopened = pc({ rememberedAt: 1_000 }), app = tab(reopened);
+  expect(await app.resumeActive()).toBe("desk");
+  expect(reopened.connect).toHaveBeenCalledExactlyOnceWith(CREDENTIAL);
+  expect(app.getSnapshot()).toMatchObject({ phase: "connected", activeHostId: "desk" });
+});
+
+it("R5: after 「이 PC 사용」 the app reopens on its own PC", async () => {
+  const connections = tab(pc({ rememberedAt: 1_000 }));
+  await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+  await connections.disconnect();
+  expect(localStorage.getItem("workbench.activeHost")).toBeNull();
+  const reopened = pc({ rememberedAt: 1_000 }), app = tab(reopened);
+  expect(await app.resumeActive()).toBeNull();
+  expect(reopened.connect).not.toHaveBeenCalled();
+  expect(app.getSnapshot()).toMatchObject({ phase: "local", activeHostId: null });
+});
+
+it("R5: nothing is tried for a PC no longer saved or without a credential, and an ended approval does not come back", async () => {
+  localStorage.setItem("workbench.activeHost", "gone");
+  const none = pc(), app = tab(none);
+  expect(await app.resumeActive()).toBeNull();
+  expect(none.connect).not.toHaveBeenCalled();
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "연구실 노트북", { remember: true });
+  const ended = tab(pc({ connect: async () => { throw Object.assign(new Error("revoked"), { status: 401 }); } }));
+  expect(await ended.resumeActive()).toBe("desk");
+  expect(localStorage.getItem("workbench.activeHost")).toBeNull();
+});
+
+// ── 0.6.4 track R6: say when the two PCs run different versions ──
+
+it("R6: the chosen PC's version is known once connected", async () => {
+  const peer = Object.assign(pc({ rememberedAt: 1_000 }), { serverVersion: () => "0.6.1" });
+  const connections = tab(peer);
+  await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+  expect(connections.getSnapshot().hostVersion).toBe("0.6.1");
+  await connections.disconnect();
+  expect(connections.getSnapshot().hostVersion).toBeUndefined();
+});

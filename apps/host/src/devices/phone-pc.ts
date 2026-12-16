@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { DEVICE_PERMISSIONS, type DeviceGrant } from "@workbench/contracts";
+import { DEVICE_PERMISSIONS, grantCoversWork, type DeviceGrant } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import type { SessionManager } from "../sessions.ts";
 import type { RemoteMediaAccess } from "./media.ts";
@@ -28,7 +28,7 @@ export function pcSideDeviceCheck(options: { manager: SessionManager; bots: () =
     const route = scopedRoute(options.manager, req.method ?? "GET", url.pathname + url.search, {}, {
       grant: { ...grant, permissions: [...DEVICE_PERMISSIONS] }, headers: {}, media: {} as RemoteMediaAccess, ...(bots ? { bots } : {}),
     });
-    if (route.workId !== undefined && !grant.workIds.includes(route.workId)) throw refuse();
+    if (route.workId !== undefined && !grantCoversWork(grant, route.workId)) throw refuse();
     route.grantCheck?.(grant);
   };
 }

@@ -5,7 +5,7 @@ import {
   ensurePrivateDirectory, ensurePrivateFile, writePrivateFileAtomicSync,
 } from "@workbench/paseo-server-transport/private-files";
 import {
-  DEVICE_PERMISSIONS,
+  DEVICE_PERMISSIONS, grantCoversWork,
   type DeviceApproval, type DeviceCredential, type DeviceErrorCode, type DeviceGrant,
   type DevicePermission, type DeviceRegistryEvent, type PairingCredentialClaim,
   type PairingCredentialResult, type PairingOffer, type PairingRequest,
@@ -58,7 +58,7 @@ function record(value: unknown): Record<string, unknown> {
 function permission(value: unknown): value is DevicePermission {
   return typeof value === "string" && (DEVICE_PERMISSIONS as readonly string[]).includes(value);
 }
-function scopes(input: DeviceApproval, now: number, prior?: DeviceGrant): Pick<DeviceGrant, "permissions" | "workIds" | "expiresAt"> {
+function scopes(input: DeviceApproval, now: number, prior?: DeviceGrant): Pick<DeviceGrant, "permissions" | "workIds" | "expiresAt" | "allProjects"> {
   if (!input || !Array.isArray(input.permissions) || input.permissions.length > DEVICE_PERMISSIONS.length || !input.permissions.every(permission)) {
     return fail("invalid_input", 400, "기기 권한 목록이 올바르지 않습니다.");
   }
@@ -67,11 +67,19 @@ function scopes(input: DeviceApproval, now: number, prior?: DeviceGrant): Pick<D
   }
   const workIds = input.workIds.map((id) => text(id, "프로젝트", 256));
   if (workIds.some((id) => id.includes("*"))) fail("invalid_input", 400, "프로젝트는 개별 ID로 승인해야 합니다.");
+  // "Every project" is its own explicit field (the owner's 「모든 프로젝트」), never a pattern in the list.
+  if (input.allProjects !== undefined && typeof input.allProjects !== "boolean") fail("invalid_input", 400, "프로젝트 범위가 올바르지 않습니다.");
   const expiresAt = input.expiresAt === undefined ? (prior ? prior.expiresAt : now + DEFAULT_GRANT_TTL) : input.expiresAt;
   if (!nullableEpoch(expiresAt) || (expiresAt !== null && expiresAt <= now)) {
     return fail("invalid_input", 400, "기기 만료 시각은 현재 이후여야 합니다.");
   }
-  return { permissions: [...new Set(input.permissions)], workIds: [...new Set(workIds)], expiresAt };
+  return { permissions: [...new Set(input.permissions)], workIds: [...new Set(workIds)], expiresAt, allProjects: input.allProjects === true };
+}
+/** The new scope takes nothing away from the old: no permission, no project, no time. */
+function widens(before: DeviceGrant, after: DeviceGrant): boolean {
+  const projects = after.allProjects === true || (before.allProjects !== true && before.workIds.every((id) => after.workIds.includes(id)));
+  const time = after.expiresAt === null || (before.expiresAt !== null && after.expiresAt >= before.expiresAt);
+  return projects && time && before.permissions.every((permission) => after.permissions.includes(permission));
 }
 function replacedIds(input: DeviceApproval): Set<string> {
   if (input.replaces === undefined) return new Set();
@@ -260,7 +268,7 @@ export class DeviceRegistry {
     if (!grant) fail("invalid_credential", 401, "기기 자격증명이 만료되었거나 철회되었습니다.");
     if (!grant.permissions.includes(required)) fail("permission_denied", 403, "이 기기에 해당 권한이 없습니다.");
     if (workId === undefined && required !== "read") fail("work_scope_required", 403, "명령을 실행할 프로젝트 범위가 필요합니다.");
-    if (workId !== undefined && !grant.workIds.includes(workId)) fail("work_scope_denied", 403, "승인하지 않은 프로젝트입니다.");
+    if (workId !== undefined && !grantCoversWork(grant, workId)) fail("work_scope_denied", 403, "승인하지 않은 프로젝트입니다.");
     return grant;
   }
 
@@ -277,13 +285,45 @@ export class DeviceRegistry {
     return structuredClone(stored.grant);
   }
 
+  /**
+   * A device signed in (or is still connected): its expiry moves to 30 days from now (0.6.4, sliding), so only a
+   * device nobody uses runs out. No expiry stays none, a later one is not shortened, and an ended approval stays
+   * ended. Written at most once an hour per device; announces nothing (a live connection is not touched).
+   */
+  touch(credential: string): void {
+    if (this.closed) return;
+    const grant = this.authenticate(credential);
+    if (!grant || grant.expiresAt === null) return;
+    const now = this.now(), until = now + DEFAULT_GRANT_TTL;
+    if (until - grant.expiresAt < 60 * 60_000) return;
+    const next = structuredClone(this.state), stored = this.device(next, grant.deviceId);
+    stored.grant.expiresAt = until;
+    this.commit(next);
+  }
+
+  /**
+   * Why a credential no longer signs in: "expired" only when it is still this device's own current credential and
+   * its time ran out; "revoked" for anything else that fails (revoked, removed, replaced, rotated or never valid), so
+   * a guessed credential learns nothing. null while it still signs in.
+   */
+  ended(credential: string): "expired" | "revoked" | null {
+    if (this.authenticate(credential)) return null;
+    const match = typeof credential === "string" ? /^wbd\.([a-f0-9-]{36})\.([1-9][0-9]{0,9})\.([A-Za-z0-9_-]{43})$/.exec(credential) : null;
+    const stored = match ? this.state.devices.find((entry) => entry.grant.deviceId === match[1]) : undefined;
+    const own = !!stored && stored.grant.revokedAt === null && stored.grant.credentialVersion === Number(match![2])
+      && !!stored.credentialHash && this.matches(stored.credentialHash, "credential", credential);
+    return own && stored!.grant.expiresAt !== null && stored!.grant.expiresAt <= this.now() ? "expired" : "revoked";
+  }
+
   update(deviceId: string, input: DeviceApproval): DeviceGrant {
     this.requireOpen();
     const now = this.now(), next = structuredClone(this.state), stored = this.device(next, deviceId);
     this.requireActiveGrant(stored.grant, now);
+    const before = structuredClone(stored.grant);
     Object.assign(stored.grant, scopes(input, now, stored.grant));
     this.commit(next);
-    this.emit({ type: "updated", deviceId });
+    // Only a change that takes something away ends the device's live connection.
+    this.emit({ type: widens(before, stored.grant) ? "widened" : "updated", deviceId });
     return structuredClone(stored.grant);
   }
 
@@ -300,7 +340,8 @@ export class DeviceRegistry {
     const id = text(workId, "프로젝트", 256);
     if (id.includes("*")) fail("invalid_input", 400, "프로젝트는 개별 ID로 승인해야 합니다.");
     const next = structuredClone(this.state), stored = this.device(next, grant.deviceId);
-    if (stored.grant.workIds.includes(id)) return structuredClone(stored.grant);
+    // A device holding every project already holds the one it made.
+    if (stored.grant.allProjects === true || stored.grant.workIds.includes(id)) return structuredClone(stored.grant);
     if (stored.grant.workIds.length >= 256) fail("registry_limit", 409, "이 기기에 허용한 프로젝트가 너무 많습니다. PC에서 정리해 주세요.");
     stored.grant.workIds.push(id);
     this.commit(next);
@@ -491,6 +532,7 @@ export class DeviceRegistry {
         || !nullableEpoch(item.expiresAt) || !nullableEpoch(item.revokedAt) || !nullableEpoch(item.lastRotatedAt)
         || typeof item.credentialVersion !== "number" || !Number.isSafeInteger(item.credentialVersion) || item.credentialVersion < 1
         || (item.rememberedAt !== undefined && !nullableEpoch(item.rememberedAt))
+        || (item.allProjects !== undefined && typeof item.allProjects !== "boolean")
         || (item.folderIds !== undefined && (!Array.isArray(item.folderIds) || !item.folderIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256)))
         || (row.credentialHash !== null && (typeof row.credentialHash !== "string" || !HEX_DIGEST.test(row.credentialHash)))) throw Error("Invalid grant");
       const grant: DeviceGrant = {
@@ -500,6 +542,8 @@ export class DeviceRegistry {
         credentialVersion: item.credentialVersion, lastRotatedAt: item.lastRotatedAt,
         // Absent in registries written before devices could be remembered.
         rememberedAt: item.rememberedAt ?? null,
+        // Absent in registries written before 0.6.4: such an approval stays its list (the upgrade widens nothing).
+        allProjects: item.allProjects === true,
         ...(Array.isArray(item.folderIds) ? { folderIds: item.folderIds as string[] } : {}),
       };
       return { grant, credentialHash: row.credentialHash as string | null };

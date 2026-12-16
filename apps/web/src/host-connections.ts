@@ -20,7 +20,11 @@ export type HostConnectionsSnapshot = {
   activeHostId: string | null;
   phase: "local" | "connecting" | "awaiting-approval" | "connected" | "offline" | "error";
   message?: string;
+  /** 0.6.4: the PC ended this device's approval (it ran out, or was taken back): 「다시 승인 요청」 is offered. */
+  ended?: "expired" | "revoked";
   verificationCode?: string;
+  /** The chosen PC's version as it reported it (0.6.4): the host row says when it differs from this app's. */
+  hostVersion?: string;
   credentialStorage: "native" | "session";
   /** A browser can keep a credential after its tab closes when the person asks for it. */
   canRemember?: boolean;
@@ -34,6 +38,8 @@ export interface HostConnectionsController {
   selectHost(hostId: string): Promise<unknown>;
   disconnect(): Promise<unknown>;
   remove(hostId: string): Promise<unknown>;
+  /** Is the chosen PC still there? Pings it at once; a dead link reconnects by itself (0.6.4). */
+  check?(): Promise<boolean>;
   /** A native scanner may supply a URL; the same explicit connect action follows. */
   scan?(): Promise<string | null>;
 }
@@ -71,6 +77,8 @@ export interface LocalDeviceApi {
   revoke(deviceId: string): Promise<unknown>;
   /** Takes a device off the list; its access ends with it. */
   remove(deviceId: string): Promise<unknown>;
+  /** 프로젝트 범위 바꾸기 (0.6.4): every project, or the picked ones, without a new pairing. */
+  setScope?(deviceId: string, scope: { allProjects: boolean; workIds?: string[] }): Promise<unknown>;
   /** Local rotation revokes this device and returns a new single-use pairing offer. */
   rotate(deviceId: string): Promise<HostPairingOffer>;
   /** 테일스케일로 연결: the CLI's state as the gateway reads it (absent on a gateway without it). */

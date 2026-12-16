@@ -26,7 +26,10 @@ export function ConnectedWorkbench() {
     if (initialOffer && location.hash.startsWith("#offer=")) history.replaceState(null, "", location.pathname + location.search);
   }, [initialOffer]);
   // A phone opening the page again connects by itself to the PC it holds a credential for (M01: no tap on 사용하기).
-  useEffect(() => { if (!token && !location.hash.startsWith("#offer=")) void hostConnections.resume(); }, [token]);
+  // The desktop app (it has this PC's token) goes back to the other PC it was showing when it closed (0.6.4).
+  useEffect(() => { if (location.hash.startsWith("#offer=")) return; if (!token) void hostConnections.resume(); else void hostConnections.resumeActive(); }, [token]);
+  // A link that died without a word (sleep, the network or Tailscale's road changed) is checked and repaired by itself (0.6.4).
+  useEffect(() => hostConnections.watchLiveness(), []);
   // Once a phone is connected it lands on that PC's projects, not behind the connection dialog (M01).
   useEffect(() => { if (!token && connections.activeHostId && connections.phase === "connected") { setOpen(false); setInitialOffer(""); } }, [token, connections.activeHostId, connections.phase]);
   const local = useMemo(() => new Api(token ?? ""), [token]);
@@ -39,6 +42,7 @@ export function ConnectedWorkbench() {
     revoke: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/revoke", {}),
     remove: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/remove", {}),
     rotate: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/rotate", {}),
+    setScope: (id, scope) => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/scope", scope),
     tailscale: () => local.request("GET", "/api/devices/tailscale"),
     tailscaleOn: command => local.request("POST", "/api/devices/tailscale/on", { command }),
     tailscaleOff: () => local.request("POST", "/api/devices/tailscale/off", {}),

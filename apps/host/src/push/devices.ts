@@ -6,6 +6,7 @@ import webpush from "web-push";
 import { createPushNotifications, type PushNotifications, type PushPayload } from "@workbench/paseo-push";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "@workbench/paseo-server-transport/private-files";
 import type { DeviceGrant, AttentionEvent, AttentionPayload } from "@workbench/contracts";
+import { grantCoversWork } from "@workbench/contracts";
 import type { PushConfiguration, PushDeviceState, PushOpenResult, PushSettings, PushStatus, PushSubscriptionInput, WebPushSubscription } from "../../../../packages/contracts/src/push.ts";
 import type { DeviceRegistry } from "../devices.ts";
 import type { Notifications } from "../notifications.ts";
@@ -110,7 +111,7 @@ export class PushDevices {
   private register(grant: DeviceGrant, input: PushSubscriptionInput) {
     if (!this.saved.config.enabled || !this.saved.publicKey) throw conflict("이 호스트에서 푸시를 먼저 설정해 주세요.");
     if (!input || input.keyVersion !== this.saved.keyVersion) throw conflict("발송 키가 바뀌었습니다. 브라우저 구독을 새로 등록해 주세요.");
-    if (!grant.workIds.length) throw new HttpError(403, "push_scope", "읽을 수 있는 프로젝트가 승인되어야 합니다.");
+    if (grant.allProjects !== true && !grant.workIds.length) throw new HttpError(403, "push_scope", "읽을 수 있는 프로젝트가 승인되어야 합니다.");
     const selected = subscription(input.subscription), appUrl = applicationUrl(input.appUrl), now = Date.now();
     const previous = this.saved.devices.find(entry => entry.deviceId === grant.deviceId);
     if (this.saved.devices.length >= 128 && !previous) throw conflict("푸시 기기가 너무 많습니다. 사용하지 않는 기기의 알림을 해제해 주세요.");
@@ -155,14 +156,14 @@ export class PushDevices {
       const device = this.saved.devices.find(entry => entry.deviceId === deviceId), grant = this.options.registry.get(deviceId);
       if (!device?.enabled || !grant || !this.activeGrant(grant, device) || device.expiresAt <= Date.now() || device.keyVersion !== this.saved.keyVersion || !grant.permissions.includes("read")) continue;
       let workId: string; try { if (!this.options.notifications.deliverable(attentionId)) continue; workId = this.options.notifications.target(attentionId).workId; } catch { continue; }
-      if (!grant.workIds.includes(workId)) continue;
+      if (!grantCoversWork(grant, workId)) continue;
       const receiptId = `${deviceId}:${grant.credentialVersion}:${attentionId}`;
       if (this.saved.receipts.some(entry => entry.id === receiptId)) continue;
       const receipt: Receipt = { id: receiptId, at: Date.now(), status: "pending" };
       this.saved.receipts.push(receipt); this.persist(); // Never repeat an uncertain network submission.
       try {
         const privateKey = await this.vault.open(this.saved.sealedPrivateKey), latest = this.options.registry.get(deviceId);
-        if (this.closed || !this.saved.config.enabled || !device.enabled || !latest || !this.activeGrant(latest, device) || !latest.permissions.includes("read") || !latest.workIds.includes(workId) || !this.options.notifications.deliverable(attentionId)) { receipt.status = "rejected"; this.persist(); continue; }
+        if (this.closed || !this.saved.config.enabled || !device.enabled || !latest || !this.activeGrant(latest, device) || !latest.permissions.includes("read") || !grantCoversWork(latest, workId) || !this.options.notifications.deliverable(attentionId)) { receipt.status = "rejected"; this.persist(); continue; }
         const token = randomBytes(32).toString("base64url"), link = new URL(device.appUrl);
         link.hash = new URLSearchParams({ pushHost: this.options.hostId, pushLink: token }).toString();
         this.saved.links.push({ digest: digest(token), deviceId, credentialVersion: latest.credentialVersion, attentionId, expiresAt: Date.now() + linkMs }); this.persist();

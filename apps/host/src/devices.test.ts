@@ -80,6 +80,92 @@ describe("DeviceRegistry pairing and scoped authority", () => {
     rejectsCode(() => registry.update(reader.grant.deviceId, { permissions: ["owner"], workIds: ["work-a"] } as unknown as DeviceApproval), "invalid_input");
   });
 
+  it("R1: an approval for every project covers projects made later; a listed approval still covers only its list", () => {
+    const { registry } = fixture();
+    const every = enroll(registry, { permissions: ["read", "send"], workIds: [], allProjects: true });
+    const listed = enroll(registry, { permissions: ["read", "send"], workIds: ["work-a"] }, "protected-connection-two");
+    expect(every.grant.allProjects).toBe(true);
+    expect(listed.grant.allProjects).toBe(false);
+    expect(registry.authorize(every.credential, "send", "work-made-tomorrow").deviceId).toBe(every.grant.deviceId);
+    rejectsCode(() => registry.authorize(listed.credential, "send", "work-made-tomorrow"), "work_scope_denied");
+    // Permissions still bind an all-projects device.
+    rejectsCode(() => registry.authorize(every.credential, "terminal", "work-a"), "permission_denied");
+    // A listed approval with no project is still refused; "every project" is the explicit field, never a wildcard.
+    const offer = registry.createOffer();
+    const ticket = registry.requestPairing({ offerId: offer.offerId, token: offer.token, name: "빈 승인", connectionId: "protected-connection-three" });
+    rejectsCode(() => registry.approve(ticket.requestId, { permissions: ["read"], workIds: ["*"] }), "invalid_input");
+    rejectsCode(() => registry.approve(ticket.requestId, { permissions: ["read"], workIds: [], allProjects: "yes" } as unknown as DeviceApproval), "invalid_input");
+  });
+
+  it("R1: widening an approval keeps the device's connection (widened); narrowing still ends it (updated)", () => {
+    const { registry } = fixture();
+    const device = enroll(registry, { permissions: ["read", "send"], workIds: ["work-a"] });
+    const events: DeviceRegistryEvent[] = [];
+    registry.subscribe(event => events.push(event));
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a"], allProjects: true });
+    expect(events.at(-1)).toEqual({ type: "widened", deviceId: device.grant.deviceId });
+    expect(registry.authorize(device.credential, "send", "work-b").allProjects).toBe(true);
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a"], allProjects: false });
+    expect(events.at(-1)).toEqual({ type: "updated", deviceId: device.grant.deviceId });
+    rejectsCode(() => registry.authorize(device.credential, "send", "work-b"), "work_scope_denied");
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a", "work-b"] });
+    expect(events.at(-1)).toEqual({ type: "widened", deviceId: device.grant.deviceId });
+    registry.update(device.grant.deviceId, { permissions: ["read"], workIds: ["work-a", "work-b"] });
+    expect(events.at(-1)).toEqual({ type: "updated", deviceId: device.grant.deviceId });
+  });
+
+  it("R1: a registry written before 0.6.4 is read with every approval listed, never widened by the upgrade", () => {
+    const { registry, directory, clock } = fixture();
+    const issued = enroll(registry, { permissions: ["read"], workIds: ["work-a"] });
+    registry.close();
+    const file = join(directory, "devices", "registry.json");
+    const older = JSON.parse(readFileSync(file, "utf8")) as { devices: { grant: Record<string, unknown> }[] };
+    for (const device of older.devices) delete device.grant.allProjects;
+    writeFileSync(file, JSON.stringify(older) + "\n", { mode: 0o600 });
+    const restored = new DeviceRegistry(directory, "host-a", { now: () => clock.at });
+    registries.push(restored);
+    expect(restored.authenticate(issued.credential)?.allProjects).toBe(false);
+    rejectsCode(() => restored.authorize(issued.credential, "read", "work-b"), "work_scope_denied");
+  });
+
+  it("R4: each sign-in moves a device's expiry to 30 days from then, so only an unused device expires", () => {
+    const { registry, clock } = fixture();
+    const day = 24 * 60 * 60_000;
+    const used = enroll(registry, { permissions: ["read"], workIds: ["work-a"] });
+    const unused = enroll(registry, { permissions: ["read"], workIds: ["work-a"] }, "protected-connection-two");
+    const forever = enroll(registry, { permissions: ["read"], workIds: ["work-a"], expiresAt: null }, "protected-connection-three");
+    expect(used.grant.expiresAt).toBe(clock.at + 30 * day);
+    const events: DeviceRegistryEvent[] = [];
+    registry.subscribe(event => events.push(event));
+    for (let week = 0; week < 8; week++) { clock.at += 7 * day; registry.touch(used.credential); }
+    expect(registry.authenticate(used.credential)?.expiresAt).toBe(clock.at + 30 * day);
+    expect(registry.authenticate(unused.credential)).toBeNull();
+    expect(registry.ended(unused.credential)).toBe("expired");
+    registry.touch(forever.credential);
+    expect(registry.authenticate(forever.credential)?.expiresAt).toBeNull();
+    // An expired device is not brought back by signing in, and sliding never ends a live connection.
+    registry.touch(unused.credential);
+    expect(registry.authenticate(unused.credential)).toBeNull();
+    expect(events.some(event => event.type === "updated" || event.type === "widened")).toBe(false);
+  });
+
+  it("R4: says why a credential no longer signs in: expired for this device's own credential, revoked otherwise", () => {
+    const { registry, clock } = fixture();
+    const live = enroll(registry, { permissions: ["read"], workIds: ["work-a"], expiresAt: clock.at + 1000 });
+    const revoked = enroll(registry, { permissions: ["read"], workIds: ["work-a"] }, "protected-connection-two");
+    const removed = enroll(registry, { permissions: ["read"], workIds: ["work-a"] }, "protected-connection-three");
+    expect(registry.ended(live.credential)).toBeNull();
+    clock.at += 1000;
+    expect(registry.ended(live.credential)).toBe("expired");
+    registry.revoke(revoked.grant.deviceId);
+    expect(registry.ended(revoked.credential)).toBe("revoked");
+    registry.remove(removed.grant.deviceId);
+    expect(registry.ended(removed.credential)).toBe("revoked");
+    // A guessed credential for a real device learns nothing about it.
+    const guessed = `wbd.${live.grant.deviceId}.1.${"x".repeat(43)}`;
+    expect(registry.ended(guessed)).toBe("revoked");
+  });
+
   it("denies expired offers, expired approvals, rejected claims and canceled offers", () => {
     const { registry, clock } = fixture();
     const expired = registry.createOffer({ ttlMs: 1000 });

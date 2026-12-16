@@ -914,3 +914,141 @@ test("review2 6: a file uploaded from a phone under a Windows device name (CON, 
     expect(path.split("/").pop()).toBe(`_${name}`);
   }
 }, 30_000);
+
+// ── 0.6.4 track R: another PC over Tailscale sees every project it was given, by itself. ──
+async function enrollWith(f: Awaited<ReturnType<typeof fixture>>, approval: DeviceApproval) {
+  const nextOffer = await f.offer(), client = f.peer(nextOffer);
+  await client.peer.connect();
+  const ticket = await client.peer.rpc<PairingRequestTicket>("pair", { offer: nextOffer.workbench, name: "연구실 노트북", platform: "test-loopback" });
+  await f.approve(ticket.requestId, approval);
+  const claim = await client.peer.rpc<PairingCredentialResult>("claim", { requestId: ticket.requestId, claimToken: ticket.claimToken });
+  if (claim.status !== "approved") throw Error("Expected local approval");
+  const authentication = await client.peer.connect(claim.credential);
+  return { ...client, claim, authentication };
+}
+const ids = (snapshot: Snapshot) => snapshot.works.map(work => work.id).sort();
+
+test("R1: an approval for every project shows a project made later, in the list and as it is made; a listed approval still sees only its list", async () => {
+  const f = await fixture();
+  const every = await enrollWith(f, { permissions: ["read", "send"], workIds: [], allProjects: true });
+  const listed = await f.enroll(f.ownWork.id, ["read", "send"]);
+  expect(every.authentication.grant.allProjects).toBe(true);
+  expect(ids(await json<Snapshot>(every.peer, "/api/snapshot"))).toEqual([f.ownWork.id, f.foreignWork.id].sort());
+  const everyEvents = observe(every.peer, every.authentication.cursor), listedEvents = observe(listed.peer, listed.authentication.cursor);
+  await until(() => everyEvents.statuses.includes(true) && listedEvents.statuses.includes(true), "devices did not subscribe");
+  const later = f.manager.createWork({ title: "승인 뒤에 만든 프로젝트" });
+  const laterSession = f.manager.createSession(later.id, { provider: "codex" });
+  await until(() => everyEvents.events.some(event => event.type === "work.upserted" && event.work.id === later.id), "the all-projects device did not hear of the new project");
+  await until(() => everyEvents.events.some(event => event.type === "session.upserted" && event.session.id === laterSession.id), "the all-projects device did not hear of its conversation");
+  expect(ids(await json<Snapshot>(every.peer, "/api/snapshot"))).toContain(later.id);
+  expect(await status(await every.peer.fetch(`/api/sessions/${laterSession.id}/items`))).toBe(200);
+  // The listed device: nothing of it, in the list, the events or by asking.
+  const marker = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => listedEvents.events.some(event => event.seq === marker.seq), "the listed device stopped hearing its own project");
+  expect(listedEvents.events.some(event => (event.type === "work.upserted" && event.work.id === later.id) || (event.type === "session.upserted" && event.session.workId === later.id))).toBe(false);
+  expect(ids(await json<Snapshot>(listed.peer, "/api/snapshot"))).toEqual([f.ownWork.id]);
+  expect(await status(await listed.peer.fetch(`/api/sessions/${laterSession.id}/items`))).toBe(403);
+  everyEvents.release(); listedEvents.release();
+}, 30_000);
+
+test("R1: the PC widens an approval to every project and the open connection reloads its list without a new pairing; a device cannot change its own", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id, ["read", "send"]);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const socket = device.sockets.at(-1)!, opened = device.sockets.length;
+  // From the device itself: refused (the PC's own token only).
+  const self = await post(device.peer, `/api/devices/${device.claim.grant.deviceId}/scope`, { allProjects: true });
+  expect(self.status).toBe(403); await self.arrayBuffer();
+  const widened = await f.local<DeviceGrant>(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: true }) });
+  expect(widened).toMatchObject({ allProjects: true, permissions: ["read", "send"] });
+  await until(() => watch.resyncs() > 0, "the open connection was not told to reload its list");
+  expect(device.sockets.length).toBe(opened);
+  expect(device.statuses.at(-1)).toMatchObject({ status: "connected", authenticated: true });
+  expect(ids(await json<Snapshot>(device.peer, "/api/snapshot"))).toEqual([f.ownWork.id, f.foreignWork.id].sort());
+  // Narrowed back to its list: that still ends the connection's streams (and the device connects again).
+  await f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: [f.ownWork.id] }) });
+  await bounded(socket.closed, "a narrowed approval kept its streams");
+  await device.peer.connect(device.claim.credential).catch(() => device.peer.connect(device.claim.credential));
+  expect(ids(await json<Snapshot>(device.peer, "/api/snapshot"))).toEqual([f.ownWork.id]);
+  // Picking projects that do not exist, or none, is refused.
+  await expect(f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: ["no-such-project"] }) })).rejects.toThrow("400");
+  await expect(f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: [] }) })).rejects.toThrow("400");
+  watch.release();
+}, 30_000);
+
+test("R2: the PC answers the heartbeat, before and after sign-in, and the connection stays", async () => {
+  const f = await fixture();
+  const stranger = f.peer(await f.offer());
+  await stranger.peer.connect();
+  expect(await stranger.peer.rpc("ping")).toMatchObject({ ok: true });
+  const device = await f.enroll(f.ownWork.id);
+  expect(await device.peer.check()).toBe(true);
+  expect(device.sockets).toHaveLength(1);
+  expect(device.statuses.at(-1)).toMatchObject({ status: "connected", authenticated: true });
+}, 20_000);
+
+test("R3: a project moved on the PC into a folder the device has not seen brings that folder (outermost first); another project's folder never comes", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const outer = f.manager.createFolder("2026 강의", null), inner = f.manager.createFolder("3주차", outer.id);
+  const elsewhere = f.manager.createFolder("남의 분류", null);
+  f.manager.updateWork(f.foreignWork.id, { folderId: elsewhere.id });
+  // The folders' own events go by first, while they hold none of the device's projects (as on the PC: make, then move).
+  const made = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => watch.events.some(event => event.seq === made.seq), "the folders' events did not go by");
+  expect(watch.events.some(event => event.type === "folder.upserted")).toBe(false);
+  f.manager.updateWork(f.ownWork.id, { folderId: inner.id });
+  await until(() => watch.events.some(event => event.type === "folder.upserted" && event.folder.id === inner.id), "the device never heard of the project's new folder");
+  const moved = watch.events.findIndex(event => event.type === "work.upserted" && event.work.id === f.ownWork.id && event.work.folderId === inner.id);
+  const folders = watch.events.filter(event => event.type === "folder.upserted").map(event => event.type === "folder.upserted" ? event.folder.id : "");
+  expect(moved).toBeGreaterThanOrEqual(0);
+  expect(folders).toEqual([outer.id, inner.id]);
+  expect(JSON.stringify(watch.events)).not.toContain(elsewhere.id);
+  expect(watch.resyncs()).toBe(0);
+  // The tree the device would build now: the project and its folder chain, all present without a reconnect.
+  const shown = new Set(folders);
+  expect(shown.has(inner.id) && shown.has(outer.id)).toBe(true);
+  // Live events keep flowing in order after the folders (no resync, no gap).
+  const after = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => watch.events.some(event => event.seq === after.seq), "events stopped after the folders");
+  expect(watch.resyncs()).toBe(0);
+  // Moving it again inside folders already sent sends nothing more.
+  f.manager.updateWork(f.ownWork.id, { folderId: outer.id });
+  await until(() => watch.events.some(event => event.type === "work.upserted" && event.work.folderId === outer.id), "the second move was not heard");
+  expect(watch.events.filter(event => event.type === "folder.upserted")).toHaveLength(2);
+  watch.release();
+}, 30_000);
+
+test("R4: the PC says why it ended the link — a changed approval reconnects by itself and reloads, a revoked one stops", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id, ["read", "send"]);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const first = device.sockets.at(-1)!, opened = device.sockets.length;
+  f.devices.registry.update(device.claim.grant.deviceId, { permissions: ["read"], workIds: [f.ownWork.id] });
+  await bounded(first.closed, "a changed approval kept its connection");
+  await until(() => device.statuses.some(status => status.status === "disconnected" && status.code === "grant_changed"), "the change was not named");
+  expect(device.statuses.find(status => status.code === "grant_changed")?.reason).toBe("승인 범위가 바뀌었습니다. 다시 연결합니다.");
+  expect(watch.resyncs()).toBe(1); // the screen reloads what it may now see
+  await until(() => device.sockets.length > opened && device.statuses.at(-1)?.status === "connected" && device.statuses.at(-1)?.authenticated === true, "the device did not reconnect by itself", 10_000);
+  const live = device.sockets.at(-1)!;
+  await f.local("/api/devices/" + device.claim.grant.deviceId + "/revoke", { method: "POST" });
+  await bounded(live.closed, "a revoked device stayed connected");
+  await until(() => device.statuses.some(status => status.code === "device_revoked"), "the revocation was not named");
+  await new Promise(resolve => setTimeout(resolve, 2_000));
+  expect(device.sockets.at(-1)).toBe(live); // no retry with an ended approval
+  // Signing in again with it says the approval was taken back, not that it ran out.
+  await expect(device.peer.connect(device.claim.credential)).rejects.toMatchObject({ status: 401, code: "DEVICE_REVOKED" });
+  watch.release();
+}, 30_000);
+
+test("R6: the PC reports its real version to a device (not a fixed number)", async () => {
+  const { installedVersion } = await import("../app-update/service.ts");
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id);
+  expect(device.peer.serverVersion()).toBe(installedVersion());
+  expect(installedVersion()).not.toBe("0.5.6");
+}, 20_000);

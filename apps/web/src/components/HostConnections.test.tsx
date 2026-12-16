@@ -8,6 +8,8 @@ import {
   type HostPairingOffer, type LocalDeviceApi, type SavedHostConnection,
 } from "../host-connections.ts";
 import type { DeviceGrant } from "../../../../packages/contracts/src/devices.ts";
+import webPackage from "../../package.json";
+const hostVersionForTest = () => webPackage.version;
 
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -48,6 +50,8 @@ it("requires the matching code and explicit project scope before granting only t
   const approve = screen.getByRole("button", { name: "선택한 범위로 승인" }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  // 0.6.4: 「고른 프로젝트만」 with nothing ticked grants nothing, so it cannot be approved.
+  fireEvent.click(screen.getByLabelText("고른 프로젝트만"));
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByLabelText("연구 A"));
   fireEvent.click(screen.getByLabelText("터미널 사용"));
@@ -95,6 +99,83 @@ it("previews the host with the original Paseo offer parser without retaining enr
   expect(pairingHostPreview("https://app.example/#offer=unfinished")).toBeNull();
 });
 
+// ── 0.6.4 track R: an approval can cover every project, now and later ──
+
+it("R1: the approval starts with every project, including those made later, and sends exactly that", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  const all = screen.getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)") as HTMLInputElement;
+  expect(all.checked).toBe(true);
+  expect((screen.getByLabelText("연구 A") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "선택한 범위로 승인" })));
+  expect(f.approve).toHaveBeenCalledExactlyOnceWith("request-1", { permissions: ["read"], workIds: [], allProjects: true });
+});
+
+it("R1: picking a project instead approves only the picked projects", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  fireEvent.click(screen.getByLabelText("연구 B"));
+  expect((screen.getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("고른 프로젝트만") as HTMLInputElement).checked).toBe(true);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "선택한 범위로 승인" })));
+  expect(f.approve).toHaveBeenCalledExactlyOnceWith("request-1", { permissions: ["read"], workIds: ["work-b"] });
+});
+
+it("R1: a connected device's projects are changed on this PC without pairing again", async () => {
+  const f = fixture(false, { state: { pending: [], devices: [grant("device-listed"), grant("device-every", { name: "연구실 노트북", workIds: [], allProjects: true })] } });
+  const setScope = vi.fn(async () => undefined);
+  f.api.setScope = setScope;
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  const every = screen.getByText("연구실 노트북").closest("li")!;
+  expect(within(every).getByText(/프로젝트: 모든 프로젝트 \(앞으로 만드는 것 포함\)/)).toBeTruthy();
+  const listed = screen.getByText("내 휴대폰").closest("li")!;
+  expect(within(listed).getByText("프로젝트: 연구 A")).toBeTruthy();
+  fireEvent.click(within(listed).getByText("프로젝트 범위 바꾸기"));
+  fireEvent.click(within(listed).getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)"));
+  await act(async () => fireEvent.click(within(listed).getByRole("button", { name: "범위 저장" })));
+  expect(setScope).toHaveBeenCalledExactlyOnceWith("device-listed", { allProjects: true, workIds: ["work-a"] });
+  // Narrowing an all-projects device to picked projects.
+  fireEvent.click(within(every).getByText("프로젝트 범위 바꾸기"));
+  fireEvent.click(within(every).getByLabelText("연구 B"));
+  await act(async () => fireEvent.click(within(every).getByRole("button", { name: "범위 저장" })));
+  expect(setScope).toHaveBeenLastCalledWith("device-every", { allProjects: false, workIds: ["work-b"] });
+});
+
+it("R4: when the PC ended this device's approval, 「다시 승인 요청」 leads to a new link, without the Tailscale line", async () => {
+  const f = fixture(true, { snapshot: { phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." } });
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.getByRole("status", { name: "" }).textContent ?? "").toContain("이 기기의 승인이 만료되었습니다.");
+  expect(document.body.textContent).not.toMatch(/테일스케일이 켜져 있는지/);
+  fireEvent.click(screen.getByRole("button", { name: "다시 승인 요청" }));
+  expect(document.activeElement).toBe(screen.getByLabelText("연결 링크"));
+  expect(screen.getByText(/PC의 기기 연결에서 새 연결 QR이나 링크를 만들어/)).toBeTruthy();
+});
+
+it("R4: the approval says an unused device's approval ends after 30 days", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  expect(screen.getByText("30일 동안 연결하지 않으면 승인이 끝납니다. 쓰는 동안에는 끝나지 않습니다.")).toBeTruthy();
+});
+
+it("R6: the chosen PC's row says in one line when it runs another version; the same version says nothing", async () => {
+  const f = fixture(true, { snapshot: { hostVersion: "0.6.1" } });
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} localAvailable={false} onClose={() => {}} />); });
+  const row = screen.getByText("PC a").closest("li")!;
+  expect(within(row).getByText("이 PC는 0.6.1입니다. 판이 달라 일부 목록·기능이 안 보일 수 있습니다.")).toBeTruthy();
+  expect(within(screen.getByText("PC b").closest("li")!).queryByText(/판이 달라/)).toBeNull();
+  cleanup();
+  const same = fixture(true, { snapshot: { hostVersion: hostVersionForTest() } });
+  await act(async () => { render(<HostConnections open api={same.api} controller={same.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.queryByText(/판이 달라/)).toBeNull();
+  cleanup();
+  // A PC from 0.5.6 to 0.6.3 always reported "0.5.6": its real version is not known, only that it is older.
+  const old = fixture(true, { snapshot: { hostVersion: "0.5.6" } });
+  await act(async () => { render(<HostConnections open api={old.api} controller={old.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.getByText("이 PC는 0.6.3 이하입니다. 판이 달라 일부 목록·기능이 안 보일 수 있습니다.")).toBeTruthy();
+});
+
 // ── M01: the phone stays approved, the same phone registers again, no address a phone can reach ──
 
 async function open(f: ReturnType<typeof fixture>, props: Partial<Parameters<typeof HostConnections>[0]> = {}) {
@@ -105,22 +186,23 @@ async function requestConnection() {
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "연결 요청" })));
 }
 
-it("asks to remember this device only when the person ticks it: off by default", async () => {
+it("R7: 「이 기기 기억하기」 starts ticked where the browser can keep it, and says what it means", async () => {
   const f = fixture(false, { snapshot: { canRemember: true } });
   await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
   const remember = screen.getByLabelText("이 기기 기억하기") as HTMLInputElement;
-  expect(remember.checked).toBe(false);
-  await requestConnection();
-  expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: false });
-});
-
-it("passes the person's choice to remember with the connection request and says what it means", async () => {
-  const f = fixture(false, { snapshot: { canRemember: true } });
-  await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
-  fireEvent.click(screen.getByLabelText("이 기기 기억하기"));
+  expect(remember.checked).toBe(true);
   expect(screen.getByText(/함께 쓰는 기기에서는 켜지 마세요/)).toBeTruthy();
   await requestConnection();
   expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: true });
+});
+
+it("passes the person's choice not to remember with the connection request", async () => {
+  const f = fixture(false, { snapshot: { canRemember: true } });
+  await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
+  fireEvent.click(screen.getByLabelText("이 기기 기억하기"));
+  expect(screen.getByText(/탭이나 앱을 닫으면 PC에서 다시 승인받아야 합니다/)).toBeTruthy();
+  await requestConnection();
+  expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: false });
 });
 
 it("does not offer remembering where it cannot be kept, or where the OS keychain already keeps it", async () => {
@@ -151,7 +233,7 @@ it("tells the owner before approving that the device will stay connected, and sh
   await open(f);
   // Said as what the device declared, with the bounds the PC really enforces.
   const banner = within(screen.getByRole("form", { name: "새 태블릿 연결 승인" })).getByText(/이 기기는 연결을 기억하겠다고 알려 왔습니다/);
-  expect(banner.textContent).toContain("30일이 지나거나 연결을 끊기 전까지");
+  expect(banner.textContent).toContain("30일 동안 쓰지 않거나 연결을 끊기 전까지");
   const kept = screen.getByText("내 휴대폰").closest("li")!, plain = screen.getByText("회의실 PC").closest("li")!;
   const line = within(kept).getByText(/연결을 기억하겠다고 알린 기기/).textContent!;
   expect(line).toContain(new Date(since).toLocaleString("ko-KR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));

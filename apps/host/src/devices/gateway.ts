@@ -1,4 +1,4 @@
-import { deviceLayoutKey, handshakeFromHeader, PROTOCOL_HEADER, protocolHeader, requireProtocolWrite } from "@workbench/contracts";
+import { deviceLayoutKey, grantCoversWork, handshakeFromHeader, PROTOCOL_HEADER, protocolHeader, requireProtocolWrite } from "@workbench/contracts";
 import { randomUUID } from "node:crypto";
 import type { RemoteFrame, RemoteRequest, EventCursor } from "@workbench/contracts";
 import { REMOTE_BODY_LIMIT, REMOTE_CHUNK_BYTES } from "@workbench/contracts";
@@ -10,6 +10,7 @@ import { checkReferences, newWorkRequest, scopedEvent, scopedRoute, scopedSnapsh
 import type { ProtectedSocket as PaseoProtectedSocket } from "./transport.ts";
 import { sendProtectedServerInfo } from "./transport.ts";
 import { RemoteMediaAccess } from "./media.ts";
+import { installedVersion } from "../app-update/service.ts";
 
 export interface ProtectedSocket {
   send(data: string | Uint8Array | ArrayBuffer): void | Promise<void>;
@@ -60,6 +61,8 @@ export class DeviceGateway {
     const connectionId = randomUUID(), uploads = new Map<string, Upload>(), requests = new Map<string, AbortController>();
     let credential = "", deviceId = "", rotating = false, closed = false, queued: Promise<void> = Promise.resolve(), releaseEvents: (() => void) | undefined;
     let queuedBytes = 0, uploadBytes = 0;
+    /** List folders this connection has sent the device (its snapshot's and since): R3 sends a project's missing ones. */
+    const sentFolders = new Set<string>();
     let compatibility = handshakeFromHeader(undefined);
     const send = (message: Record<string, unknown>) => closed ? Promise.resolve() : Promise.resolve(socket.send(JSON.stringify({ type: "workbench", ...message })));
     const reply = (id: string, value: unknown) => send({ op: "result", id, value });
@@ -69,9 +72,12 @@ export class DeviceGateway {
     };
     const authenticated = () => {
       const grant = registry.authenticate(credential);
-      if (!grant) throw new HttpError(401, "DEVICE_REVOKED", "이 기기 연결이 만료되거나 해제되었습니다.");
+      if (!grant) throw registry.ended(credential) === "expired" ? new HttpError(401, "DEVICE_EXPIRED", "이 기기의 승인이 만료되었습니다.")
+        : new HttpError(401, "DEVICE_REVOKED", "이 기기 연결이 만료되거나 해제되었습니다.");
       return grant;
     };
+    /** 0.6.4: the close says why (expired | revoked | changed), so the device shows the right words and knows whether to retry. */
+    const end = (why: "expired" | "revoked" | "changed") => { socket.close(4001, why); stop(); };
     const stop = () => {
       if (closed) return; closed = true; releaseEvents?.(); releaseRegistry();
       clearInterval(expiry); this.sockets.delete(socket); this.anonymous.delete(socket);
@@ -81,10 +87,16 @@ export class DeviceGateway {
     const releaseRegistry = registry.subscribe(event => {
       // Abort streams too when the owner narrows a still-valid grant. Reconnect
       // obtains a fresh scoped snapshot rather than retaining old project data.
-      if (!rotating && credential && ((event.type === "updated" && event.deviceId === deviceId) || !registry.authenticate(credential))) { socket.close(4001, "device grant changed"); stop(); }
+      if (!rotating && credential && !registry.authenticate(credential)) end(registry.ended(credential) ?? "revoked");
+      else if (!rotating && credential && event.type === "updated" && event.deviceId === deviceId) end("changed");
+      // The owner gave this approval more (0.6.4 설정 › 기기): the connection stays and reloads its list.
+      else if (credential && event.type === "widened" && event.deviceId === deviceId) void send({ op: "resync" }).catch(() => {});
     });
     const expiry = setInterval(() => {
-      if (credential && !registry.authenticate(credential)) { socket.close(4001, "device grant expired"); stop(); }
+      if (!credential) return;
+      if (!registry.authenticate(credential)) end(registry.ended(credential) ?? "revoked");
+      // A device in use does not run out (sliding expiry; the registry writes at most hourly).
+      else try { registry.touch(credential); } catch { /* the next tick tries again */ }
     }, 15_000);
     expiry.unref();
     const response = async (id: string, result: Response) => {
@@ -167,14 +179,18 @@ export class DeviceGateway {
         }
         else if (serviceProxy) result = await manager.services.proxy(decodeURIComponent(serviceProxy[1]!), new URL(request.path, "http://workbench.invalid").searchParams.get("path") ?? "/", { method: request.method, headers: request.headers, body: bytes.length ? bytes : undefined, signal: abort.signal }, workId => { registry.authorize(credential, "terminal", workId); });
         else if (pathname === "/api/protocol") result = json(requestCompatibility);
-        else if (pathname === "/api/snapshot") result = json(scopedSnapshot(manager.snapshot(), grant));
+        else if (pathname === "/api/snapshot") {
+          const snapshot = scopedSnapshot(manager.snapshot(), grant);
+          for (const folder of snapshot.folders) sentFolders.add(folder.id);
+          result = json(snapshot);
+        }
         else if (pathname === "/api/tasks/native-refresh") {
-          const tasks = await manager.tasks.refreshNative(String(body.sessionId ?? "")); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grant.workIds.includes(t.workId)) });
+          const tasks = await manager.tasks.refreshNative(String(body.sessionId ?? "")); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grantCoversWork(grant, t.workId)) });
         }
         else if (pathname === "/api/tasks") {
-          const tasks = manager.tasks.list(); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grant.workIds.includes(t.workId)) });
+          const tasks = manager.tasks.list(); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grantCoversWork(grant, t.workId)) });
         } else if (pathname === "/api/attention") result = json(scopedSnapshot(manager.snapshot(), grant).attention);
-        else if (pathname === "/api/attention/read-all") result = json(manager.notifications.readAll(grant.workIds));
+        else if (pathname === "/api/attention/read-all") result = json(manager.notifications.readAll(grant.allProjects === true ? undefined : grant.workIds));
         else if (pathname === "/api/attention/presence") {
           result = json(manager.notifications.observe({ clientId: "remote:" + grant.deviceId + ":" + connectionId,
             sessionId: typeof body.sessionId === "string" ? body.sessionId : null, visible: body.visible === true }));
@@ -257,10 +273,14 @@ export class DeviceGateway {
       if (message.op === "authenticate") {
         compatibility = handshakeFromHeader(message.protocol === undefined ? undefined : JSON.stringify(message.protocol));
         credential = String(message.credential ?? ""); const grant = authenticated();
-        deviceId = grant.deviceId; this.anonymous.delete(socket); this.options.onAuthenticated?.(origin);
-        return reply(id, { grant, compatibility, hostId: manager.snapshot().hostId, cursor: { epoch: bus.epoch, seq: bus.currentSeq } });
+        deviceId = grant.deviceId;
+        // Each sign-in moves this device's expiry to 30 days from now (0.6.4): only an unused device expires.
+        try { registry.touch(credential); } catch { /* signing in does not fail on it */ } this.anonymous.delete(socket); this.options.onAuthenticated?.(origin);
+        return reply(id, { grant: registry.authenticate(credential) ?? grant, compatibility, hostId: manager.snapshot().hostId, cursor: { epoch: bus.epoch, seq: bus.currentSeq } });
       }
       if (message.op === "unsubscribe") { releaseEvents?.(); releaseEvents = undefined; return; }
+      // The heartbeat (0.6.4): an answer says only that this link is alive; nothing is read or granted.
+      if (message.op === "ping") return reply(id, { ok: true });
       authenticated();
       if (message.op === "rotate") {
         requireProtocolWrite(compatibility);
@@ -275,13 +295,30 @@ export class DeviceGateway {
         if (!events) { await send({ op: "resync" }); return reply(id, { subscribed: false }); }
         const emit = async (event: import("@workbench/contracts").SequencedEvent) => {
           const liveGrant = registry.authorize(credential, "read"), scoped = scopedEvent(event, manager, liveGrant);
-          if (scoped) await send({ op: "event", event: scoped });
-          else await send({ op: "cursor", cursor: { epoch: bus.epoch, seq: event.seq } });
+          if (!scoped) { await send({ op: "cursor", cursor: { epoch: bus.epoch, seq: event.seq } }); return; }
+          await send({ op: "event", event: scoped });
+          if (scoped.type === "folder.upserted") sentFolders.add(scoped.folder.id);
+          else if (scoped.type === "folder.removed") sentFolders.delete(scoped.folderId);
+          else if (scoped.type === "work.upserted" && scoped.work.folderId) {
+            // R3: a project of the device moved into a folder whose own event went by while it held none of the
+            // device's projects. Its folder chain follows (outermost first) at the same position, marked as context:
+            // a 0.6.3 client ignores a position it already holds; a current one applies them without moving on.
+            const chain: import("@workbench/contracts").Folder[] = [];
+            for (let at: string | null = scoped.work.folderId, depth = 0; at && depth < 64; depth++) {
+              const folder = manager.view.folders.get(at); if (!folder) break;
+              chain.unshift(folder); at = folder.parentId;
+            }
+            for (const folder of chain) {
+              if (sentFolders.has(folder.id)) continue;
+              sentFolders.add(folder.id);
+              await send({ op: "event", context: true, event: { type: "folder.upserted", folder, seq: scoped.seq, at: scoped.at, ...(scoped.epoch ? { epoch: scoped.epoch } : {}) } });
+            }
+          }
         };
         // Subscribe before yielding; append replay and new events to one ordered queue.
         let delivery = Promise.resolve();
         for (const event of events) delivery = delivery.then(() => emit(event));
-        releaseEvents = bus.subscribe(event => { delivery = delivery.then(() => emit(event)).catch(() => { socket.close(4001, "event connection ended"); stop(); }); });
+        releaseEvents = bus.subscribe(event => { delivery = delivery.then(() => emit(event)).catch(() => { if (!closed) end(registry.ended(credential) ?? "changed"); }); });
         await send({ op: "cursor", cursor: { epoch: bus.epoch, seq: cursor!.seq } });
         return reply(id, { subscribed: true });
       }
@@ -327,6 +364,6 @@ export class DeviceGateway {
       }).catch(() => { socket.close(1011, "connection failure"); stop(); });
     });
     socket.on("close", stop); socket.on("error", stop);
-    await sendProtectedServerInfo(socket as PaseoProtectedSocket, { serverId: manager.snapshot().hostId, hostname: manager.snapshot().hostLabel, version: "0.5.6" });
+    await sendProtectedServerInfo(socket as PaseoProtectedSocket, { serverId: manager.snapshot().hostId, hostname: manager.snapshot().hostLabel, version: installedVersion() });
   };
 }
