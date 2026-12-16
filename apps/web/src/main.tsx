@@ -22,6 +22,7 @@ import "./styles/controls.css";
 // HIG 마감 (unit G): inert unless <html data-finish="hig"> (설정 › 화면 › 마감).
 import "./styles/finish-hig.css";
 import "./styles/hig-palettes.css";
+import "./styles/hig-concept.css";
 import "./styles/folding-sidebar.css";
 import { watchFinishPaint } from "./finish-backdrop.ts";
 
