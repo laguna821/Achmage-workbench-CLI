@@ -5,6 +5,7 @@ import type { Api } from "../api.ts";
 import { ApiRequestError } from "../api.ts";
 import { browserUrl, type SharedBrowser } from "../browser-state.ts";
 import { isBusy, turnRunning, type State, type Transcript as Conversation } from "../state.ts";
+import { canCutIn } from "../cut-in.ts";
 import { Icon } from "./Icon.tsx";
 import { IconButton } from "./ui/Hig.tsx";
 import { Popover, MenuItem } from "./Popover.tsx";
@@ -210,7 +211,7 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
     await browser.control(pageId, "human"); await browser.action(pageId, action);
   };
   const navigate = async (kind: "back" | "forward" | "reload" | "stop") => { await humanAction({ kind }); };
-  const send = async (text: string, mode?: "auto" | "queue") => {
+  const send = async (text: string, mode?: "auto" | "queue" | "interrupt") => {
     if (!session || acting.current) return false;
     acting.current = true; setBusy(true); setError("");
     try {
@@ -309,9 +310,10 @@ export function BrowserView({ browser, api, state, pageId, visible, parentSessio
       <QueuedList session={session} busy={isBusy(session)} actions={{
         // The AI is given the page before a waiting request goes to it.
         send: (target, queuedId) => void run(async () => { await browser.control(pageId, target.id); actions.queued.send(target, queuedId); }),
+        ...(actions.queued.interrupt ? { interrupt: (target: Session, queuedId: string) => void run(async () => { await browser.control(pageId, target.id); actions.queued.interrupt!(target, queuedId); }) } : {}),
         edit: actions.queued.edit, cancel: actions.queued.cancel,
       }} />
-      <Composer provider={session.provider} draftKey={`browser:${pageId}:${session.id}`} voiceScope={{ workId: session.workId, sessionId: session.id }} voiceReply={transcript?.items.filter(item => item.kind === "assistant" && !item.streaming).map(item => item.kind === "assistant" ? item.text : "").at(-1)} placeholder="이 웹 페이지에서 할 일을 입력하세요" busy={isBusy(session)} waiting={turnRunning(session)} disabled={blocked} steerable={session.provider === "codex"} onSend={send} onStop={() => actions.interrupt(session)}
+      <Composer provider={session.provider} draftKey={`browser:${pageId}:${session.id}`} voiceScope={{ workId: session.workId, sessionId: session.id }} voiceReply={transcript?.items.filter(item => item.kind === "assistant" && !item.streaming).map(item => item.kind === "assistant" ? item.text : "").at(-1)} placeholder="이 웹 페이지에서 할 일을 입력하세요" busy={isBusy(session)} waiting={turnRunning(session)} disabled={blocked} steerable={canCutIn(session)} onSend={send} onStop={() => actions.interrupt(session)}
         target={<span className="composer-group" inert={blocked}>
           <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} status={state.providers[session.provider]} inherited={modelInheritance(null, session.modelDefault)} onSaveDefault={api.isRemote ? undefined : choice => api.setModelDefault(session.provider, choice)} onRefresh={live => api.refreshProviders(session.provider, live)}
             onChange={choice => void run(async () => { setCreatedSession(await api.updateSession(session.id, choice)); })} />

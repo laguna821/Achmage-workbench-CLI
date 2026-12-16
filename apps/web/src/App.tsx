@@ -31,6 +31,7 @@ import type { AttentionPayload, SequencedEvent } from "@workbench/contracts";
 import { useOfficeControl } from "./office-control.ts";
 import { configureDesign } from "./design.ts";
 import { initialState, isBusy, reducer, sessionsOf } from "./state.ts";
+import { queuedSendNotice, sendNotice } from "./cut-in.ts";
 import { createEventPump } from "./live-events.ts";
 import { becomesActive, lookingChangesState, opensBeside, restoreRefusal, restoredAgentPlan, sessionEntries, sessionRoute } from "./session-route.ts";
 import { applyDrawnPreset, applyPanePreset, type PanePreset } from "./layout-presets.ts";
@@ -1214,13 +1215,15 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   };
   const actions: WorkActions = useMemo(
     () => ({
-      send: async (session: Session, text: string, refs: DocRef[] = [], create: CreateTarget | null = null, mode: "auto" | "queue" = "auto", attachments: Attachment[] = [], plan = false, omitChanges: string[] = [], notes: string[] = []) => {
+      send: async (session: Session, text: string, refs: DocRef[] = [], create: CreateTarget | null = null, mode: "auto" | "queue" | "interrupt" = "auto", attachments: Attachment[] = [], plan = false, omitChanges: string[] = [], notes: string[] = []) => {
         if (!api) return false;
         const requestId = newRequestId();
         if (create) creatingRequests.current.set(requestId, { workId: session.workId, sessionId: session.id, tabId: activeTab(focusedPane(layoutRef.current)).id });
         try {
           const result = await api.send(session.id, requestId, text, refs, create, mode, attachments, plan, { omitChanges, ...(notes.length ? { notes } : {}) });
-          if (result.delivery === "queued") setToast("작업이 끝나면 이어서 보냅니다. 입력창 위에서 고치거나 지울 수 있습니다.");
+          // 0.6.4 K2: a cut-in that waits says why (and when it goes); one that went in shows only its transcript line.
+          const notice = sendNotice(result, mode);
+          if (notice) setToast(notice);
           return true;
         } catch (error) {
           creatingRequests.current.delete(requestId);
@@ -1229,7 +1232,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         }
       },
       queued: {
-        send: (session, queuedId) => void api?.sendQueued(session.id, queuedId).catch(fail),
+        send: (session, queuedId) => void api?.sendQueued(session.id, queuedId).then((result) => { const notice = queuedSendNotice(result, "steer"); if (notice) setToast(notice); }).catch(fail),
+        interrupt: (session, queuedId) => void api?.sendQueued(session.id, queuedId, "interrupt").then((result) => { const notice = queuedSendNotice(result, "interrupt"); if (notice) setToast(notice); }).catch(fail),
         runNow: (session, queuedId) => void api?.runNow(session.id, queuedId).catch(fail),
         edit: (session, queuedId, text) => void api?.updateQueued(session.id, queuedId, text).catch(fail),
         cancel: (session, queuedId) => { creatingRequests.current.delete(queuedId); void api?.cancelQueued(session.id, queuedId).catch(fail); },

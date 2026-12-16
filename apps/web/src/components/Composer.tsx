@@ -32,8 +32,8 @@ export type ComposerMentions = { items: MentionItem[]; onPick: (item: MentionIte
 /**
  * The single input box. Enter sends, Shift+Enter breaks the line, and Enter while a Korean
  * syllable is still being composed never sends. Drafts survive switching work and reloads.
- * The input keeps taking requests while the engine works: Enter steers into the running turn ("끼어들기"), Alt+Enter keeps the
- * request for when the turn ends ("끝나면 보내기").
+ * The input keeps taking requests while the engine works: Enter steers into the running turn ("끼어들기"), and so does
+ * Ctrl/Cmd+Enter; Alt+Enter keeps the request for when the turn ends ("끝나면 보내기").
  */
 /** How tall the input grows before it scrolls: 280px, or two fifths of its pane on a tall window (0.5.7: a long request on a
  * 1080-high window was read through a 280px slit). */
@@ -90,7 +90,8 @@ export function Composer({
   disabled?: boolean;
   /** While busy: the engine can take a request into the running turn (otherwise requests wait). */
   steerable?: boolean;
-  onSend: (text: string, mode?: "auto" | "queue") => Promise<boolean>;
+  /** `interrupt` (0.6.4 K1): stop the running turn and send this first. */
+  onSend: (text: string, mode?: "auto" | "queue" | "interrupt") => Promise<boolean>;
   onStop?: () => void;
   target?: ReactNode;
   /** Chips above the text (documents, selection, receiving session). */
@@ -267,13 +268,13 @@ export function Composer({
 
   const canSend = !disabled && !sending && !composing && (text.trim().length > 0 || attachments > 0);
 
-  const submit = async (mode: "auto" | "queue" = "auto") => {
+  const submit = async (mode: "auto" | "queue" | "interrupt" = "auto") => {
     if (!canSend || composingRef.current) return;
     const submitted = { key: draftKey, text };
     setVoiceEpoch(current => current + 1);
     setSending(true);
     try {
-      if (await onSend(text.trim(), busy && !steerable ? "queue" : mode)) {
+      if (await onSend(text.trim(), busy && !steerable && mode === "auto" ? "queue" : mode)) {
         // A late send receipt belongs to the submitted draft, never the tab opened meanwhile.
         if (currentDraft.current.key === submitted.key && currentDraft.current.text === submitted.text) {
           setText("");
@@ -450,11 +451,12 @@ export function Composer({
           const action = resolveMessageInputEnterAction({
             submitOnEnter: !compactInput(), sendShortcut: "enter", shiftKey: event.shiftKey,
             metaKey: event.metaKey, ctrlKey: event.ctrlKey, isAgentRunning: busy,
-            onQueue: steerable ? () => undefined : undefined,
+            // 0.6.4 K2: Ctrl/Cmd+Enter is not "queue" any more — it cuts in; Alt+Enter alone waits for the end.
+            onQueue: undefined,
           });
           if (action === null) return;
           event.preventDefault();
-          void submit(busy && (event.altKey || action === "alternate-send") ? "queue" : "auto");
+          void submit(busy && event.altKey ? "queue" : "auto");
         }}
       />
       {draftProblem ? <p className="composer-file-problem" role="status">이 브라우저에 초안을 저장하지 못했습니다. 창을 닫기 전에 복사해 주세요.</p> : null}

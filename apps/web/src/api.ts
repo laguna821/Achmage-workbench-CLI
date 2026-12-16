@@ -440,7 +440,7 @@ export class Api {
     text: string,
     refs: DocRef[] = [],
     create: CreateTarget | null = null,
-    mode: "auto" | "steer" | "queue" = "auto",
+    mode: "auto" | "steer" | "queue" | "interrupt" = "auto",
     attachments: Attachment[] = [],
     plan = false,
     extra: { omitChanges?: string[]; notes?: string[] } = {},
@@ -501,7 +501,9 @@ export class Api {
     return json;
   }
   /** Requests waiting for the turn to end: send now (steer when possible), change, or drop. */
-  sendQueued = (sessionId: string, queuedId: string) => this.request<SendResult>("POST", `/api/sessions/${sessionId}/queue/${encodeURIComponent(queuedId)}/send`);
+  /** 「지금 끼어들기」 / 「지금 보내기」, or 「멈추고 바로 보내기」 with `interrupt` (0.6.4 K2). */
+  sendQueued = (sessionId: string, queuedId: string, mode: "steer" | "interrupt" = "steer") =>
+    this.request<SendResult>("POST", `/api/sessions/${sessionId}/queue/${encodeURIComponent(queuedId)}/send`, mode === "interrupt" ? { mode } : undefined);
   updateQueued = (sessionId: string, queuedId: string, text: string) => this.request<Session>("PATCH", `/api/sessions/${sessionId}/queue/${encodeURIComponent(queuedId)}`, { text });
   cancelQueued = (sessionId: string, queuedId: string) => this.request<Session>("DELETE", `/api/sessions/${sessionId}/queue/${encodeURIComponent(queuedId)}`);
   /** "그림": draw with GPT Image through Codex; the picture comes back as a card in this conversation. */

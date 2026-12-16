@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { failure, type Notify } from "../top-notice.ts";
-import { PROVIDER_LABEL, accessFor, type BrowserPage, type AccessMode, type AgentProfile, type Attachment, type CreateTarget, type DocRef, type EngineCommand, type Provider, type Session, type UiPrefs, type Work, type Workspace, type UpdateWorkspaceRequest } from "@workbench/contracts";
+import { PROVIDER_LABEL, STEER_REFUSAL_LINE, accessFor, type BrowserPage, type AccessMode, type AgentProfile, type Attachment, type CreateTarget, type DocRef, type EngineCommand, type Provider, type Session, type UiPrefs, type Work, type Workspace, type UpdateWorkspaceRequest } from "@workbench/contracts";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import type { MentionItem } from "../mention.ts";
 import { CreateChip, CreateTargetButton, stemOf } from "./CreateTarget.tsx";
@@ -42,6 +42,7 @@ import type { Api } from "../api.ts";
 import { ConversationHead, WorktreeProp, useNoteMenu, type DocModes } from "./note/ConversationHead.tsx";
 import { MemberCards } from "../team/StepCards.tsx";
 import { memberAccess } from "@workbench/contracts";
+import { canCutIn } from "../cut-in.ts";
 import { MemberAccessPicker, TeamAccessButton } from "../team/TeamControls.tsx";
 import { botsVersion, useWorkTeam } from "../team/use-team.ts";
 import { TalkHeader } from "../talk/TalkHeader.tsx";
@@ -55,7 +56,7 @@ import { childWork } from "../companion.ts";
 
 export type WorkActions = {
   /** Send a request; while the engine works it steers into the turn or waits ("queue"). `notes`: vault notes read with it. */
-  send: (session: Session, text: string, refs?: DocRef[], create?: CreateTarget | null, mode?: "auto" | "queue", attachments?: Attachment[], plan?: boolean, omitChanges?: string[], notes?: string[]) => Promise<boolean>;
+  send: (session: Session, text: string, refs?: DocRef[], create?: CreateTarget | null, mode?: "auto" | "queue" | "interrupt", attachments?: Attachment[], plan?: boolean, omitChanges?: string[], notes?: string[]) => Promise<boolean>;
   /** Keep a pasted or dropped file for the requesting composer's project (null: it could not). */
   upload: (file: File, workId: string) => Promise<Attachment | null>;
   /** "이 요청 전으로": a new session up to that request, opened with the request in its input. */
@@ -66,6 +67,8 @@ export type WorkActions = {
   commands: (session: Session) => Promise<EngineCommand[]>;
   queued: {
     send: (session: Session, queuedId: string) => void;
+    /** 「멈추고 바로 보내기」 (0.6.4 K2): the running turn stops and this request goes first. */
+    interrupt?: (session: Session, queuedId: string) => void;
     /** "지금 바로 실행" (0.5.3): a request waiting for a slot starts now, whatever the limit. */
     runNow?: (session: Session, queuedId: string) => void;
     edit: (session: Session, queuedId: string, text: string) => void;
@@ -181,6 +184,8 @@ export function QueuedList({ session, busy, actions, readOnly = false }: { sessi
               {entry.text}
               {entry.refs.length ? <span className="ref-chip-fact">문서 {entry.refs.length}</span> : null}
               {entry.attachments?.length ? <span className="ref-chip-fact">첨부 {entry.attachments.length}</span> : null}
+              {/* 0.6.4 K2: a cut-in that waits says why, and when it goes. */}
+              {busy && entry.after && !entry.held ? <span className="queued-why">{STEER_REFUSAL_LINE[entry.after]}</span> : null}
             </span>
           )}
           {readOnly ? null : <span className="queued-actions">
@@ -189,6 +194,9 @@ export function QueuedList({ session, busy, actions, readOnly = false }: { sessi
               : <button type="button" className="link" onClick={() => actions.send(session, entry.id)} title={busy ? "하던 작업에 지금 전하기" : "지금 보내기"}>
                 {busy ? "지금 끼어들기" : "지금 보내기"}
               </button>}
+            {busy && actions.interrupt && !entry.slot
+              ? <button type="button" className="link" onClick={() => actions.interrupt!(session, entry.id)} title="하던 작업을 멈추고 이 요청부터 보냅니다">멈추고 바로 보내기</button>
+              : null}
             <button
               type="button"
               className="link"
@@ -717,7 +725,8 @@ export function WorkView({
           placeholder={draw.on ? "그릴 그림을 설명하세요" : planFirst ? "계획부터 세울 요청 (계획을 보고 진행할지 고릅니다)" : active?.expert && work.expertHome ? `「${work.title}」 전문가에게 이어서 말하기` : "이 작업에 이어서 요청하기"}
           busy={busy}
           waiting={working}
-          steerable={working && !handoffTo}
+          // 0.6.4 K2: one rule for every engine (cut-in.ts); the gateway says what became of the press.
+          steerable={!handoffTo && canCutIn(active, { plan: planFirst, edits: Boolean(create) || attached.some((entry) => entry.mode === "edit") })}
           autoFocus={!modes?.paned}
           left={
             <>
