@@ -483,6 +483,11 @@ export class RemotePeer {
     }
     const event = message.event;
     if (!isRecord(event) || typeof event.type !== "string" || !Number.isSafeInteger(event.seq) || (event.seq as number) < 1 || (event.epoch !== undefined && event.epoch !== subscription.cursor.epoch)) { this.resync(subscription); return; }
+    // 0.6.4 R3: a list folder the PC sends after a project moved into it, at that project's position (context).
+    if (message.context === true && event.type === "folder.upserted" && event.seq === subscription.cursor.seq) {
+      try { subscription.onEvent(event as SequencedEvent); } catch { this.resync(subscription); }
+      return;
+    }
     if ((event.seq as number) <= subscription.cursor.seq) return;
     if (event.seq !== subscription.cursor.seq + 1) { this.resync(subscription); return; }
     subscription.cursor.seq = event.seq as number;

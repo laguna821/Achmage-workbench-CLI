@@ -987,3 +987,37 @@ test("R2: the PC answers the heartbeat, before and after sign-in, and the connec
   expect(device.sockets).toHaveLength(1);
   expect(device.statuses.at(-1)).toMatchObject({ status: "connected", authenticated: true });
 }, 20_000);
+
+test("R3: a project moved on the PC into a folder the device has not seen brings that folder (outermost first); another project's folder never comes", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const outer = f.manager.createFolder("2026 강의", null), inner = f.manager.createFolder("3주차", outer.id);
+  const elsewhere = f.manager.createFolder("남의 분류", null);
+  f.manager.updateWork(f.foreignWork.id, { folderId: elsewhere.id });
+  // The folders' own events go by first, while they hold none of the device's projects (as on the PC: make, then move).
+  const made = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => watch.events.some(event => event.seq === made.seq), "the folders' events did not go by");
+  expect(watch.events.some(event => event.type === "folder.upserted")).toBe(false);
+  f.manager.updateWork(f.ownWork.id, { folderId: inner.id });
+  await until(() => watch.events.some(event => event.type === "folder.upserted" && event.folder.id === inner.id), "the device never heard of the project's new folder");
+  const moved = watch.events.findIndex(event => event.type === "work.upserted" && event.work.id === f.ownWork.id && event.work.folderId === inner.id);
+  const folders = watch.events.filter(event => event.type === "folder.upserted").map(event => event.type === "folder.upserted" ? event.folder.id : "");
+  expect(moved).toBeGreaterThanOrEqual(0);
+  expect(folders).toEqual([outer.id, inner.id]);
+  expect(JSON.stringify(watch.events)).not.toContain(elsewhere.id);
+  expect(watch.resyncs()).toBe(0);
+  // The tree the device would build now: the project and its folder chain, all present without a reconnect.
+  const shown = new Set(folders);
+  expect(shown.has(inner.id) && shown.has(outer.id)).toBe(true);
+  // Live events keep flowing in order after the folders (no resync, no gap).
+  const after = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => watch.events.some(event => event.seq === after.seq), "events stopped after the folders");
+  expect(watch.resyncs()).toBe(0);
+  // Moving it again inside folders already sent sends nothing more.
+  f.manager.updateWork(f.ownWork.id, { folderId: outer.id });
+  await until(() => watch.events.some(event => event.type === "work.upserted" && event.work.folderId === outer.id), "the second move was not heard");
+  expect(watch.events.filter(event => event.type === "folder.upserted")).toHaveLength(2);
+  watch.release();
+}, 30_000);

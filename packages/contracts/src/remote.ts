@@ -10,7 +10,7 @@ export type RemoteOffer = {
 export type RemoteRequest = { id: string; method: string; path: string; headers: Record<string, string>; bytes: number };
 export type RemoteFrame = { type: "workbench"; id?: string; op: string; [key: string]: unknown };
 export type RemoteEventMessage =
-  | { op: "event"; event: SequencedEvent }
+  | { op: "event"; event: SequencedEvent; /** 0.6.4: a list folder sent at the position of the project that moved into it. */ context?: true }
   | { op: "cursor"; cursor: EventCursor }
   | { op: "resync" };
 export type RemoteAuthentication = { grant: DeviceGrant; hostId: string; cursor: EventCursor; compatibility?: import("./protocol.ts").ProtocolHandshake };
