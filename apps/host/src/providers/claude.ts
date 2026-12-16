@@ -484,7 +484,10 @@ export class ClaudeAdapter implements ProviderAdapter {
    * per-conversation memory cap when one is set (resources/engine-scope.ts); elsewhere exactly as before.
    */
   private sdkLaunch(options: { paths?: string[]; extra?: Record<string, string>; scope?: string } = {}) {
-    const base = this.sdkLaunchBase(options);
+    // Agent SDK 0.3.348: the settings of a start go on the command line, said outright. A later SDK will send them
+    // over stdin by default, which a Claude Code older than 2.1.327 refuses at startup — and the Claude Code here is
+    // the one the person installed, of any age. To change this, first check the installed version.
+    const base = { ...this.sdkLaunchBase(options), settingsDelivery: "argv" as const };
     const label = options.scope;
     if (!label || !engineScope.enabled) return base;
     const binary = this.binary!;
