@@ -6,6 +6,7 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
+  Archive,
   Bold,
   BringToFront,
   ClipboardPaste,
@@ -19,6 +20,7 @@ import {
   Italic,
   Keyboard,
   Lock,
+  Maximize,
   Redo2,
   Replace,
   Save,
@@ -33,10 +35,12 @@ import {
   ArrowDownToLine,
 } from 'lucide-react'
 import { toggleContrast } from '@/lib/contrast'
+import { downloadBlob } from '@/lib/download'
 import { t } from '../strings'
 import { openAccountDialog } from '../chrome/accountGate'
 import { registerCommand } from '../commands'
 import type { EditorEngine } from '../engine/editor'
+import { playbackOf } from '../animation/playback'
 import { isBold, textValue } from './textState'
 
 const hasSelection = (e: EditorEngine): boolean => e.state.selection.ids.length > 0
@@ -70,6 +74,24 @@ export function registerBuiltinCommands(): void {
 
   registerCommand({ id: 'file.save', label: t.cmd.fileSave, shortcut: 'Mod+S', group: t.cmdGroup.file, icon: <Save size={18} />, whileEditing: true, run: (e) => e.persistence.saveNow() })
   registerCommand({ id: 'file.download', label: t.cmd.fileDownload, shortcut: 'Mod+Shift+D', group: t.cmdGroup.file, icon: <Download size={18} />, run: (e) => e.openDialog('download') })
+  registerCommand({
+    id: 'file.exportProject',
+    label: t.cmd.fileExportProject,
+    group: t.cmdGroup.file,
+    icon: <Archive size={18} />,
+    enabled: ({ editor, state }) => state.mode === 'guest' && !!editor.adapter.exportProject,
+    run: async (e) => {
+      try {
+        await e.persistence.saveNow()
+        const project = await e.adapter.exportProject?.()
+        if (!project) return
+        downloadBlob(project.blob, project.filename)
+        e.toast(t.projectBackup.exported, 'success')
+      } catch (error) {
+        e.toast(error instanceof Error ? error.message : t.projectBackup.exportFailed, 'error')
+      }
+    },
+  })
   registerCommand({ id: 'file.shortcuts', label: t.cmd.fileShortcuts, shortcut: '?', group: t.cmdGroup.file, icon: <Keyboard size={18} />, run: (e) => e.openDialog('shortcuts') })
   registerCommand({ id: 'file.share', label: t.cmd.fileShare, group: t.cmdGroup.file, icon: <Share2 size={18} />, enabled: ({ state }) => !state.readOnly, run: (e) => openAccountDialog(e, 'share', 'share', (x) => !!x.adapter.services.sharing, t.share.unavailable) })
   registerCommand({ id: 'file.history', label: t.cmd.fileHistory, group: t.cmdGroup.file, icon: <History size={18} />, enabled: ({ state }) => !state.readOnly, run: (e) => openAccountDialog(e, 'version-history', 'versions', (x) => !!x.adapter.services.versions, t.versions.unavailable) })
@@ -87,9 +109,19 @@ export function registerBuiltinCommands(): void {
   registerCommand({ id: 'edit.delete', label: t.cmd.editDelete, shortcut: 'Delete|Backspace', group: t.cmdGroup.edit, icon: <Trash2 size={18} />, run: (e) => e.arrange.delete(), enabled: ({ state }) => state.selection.ids.length > 0 && !state.selection.editing })
   registerCommand({ id: 'edit.selectAll', label: t.cmd.editSelectAll, shortcut: 'Mod+A', group: t.cmdGroup.edit, run: (e) => e.selectAll(), enabled: ({ state }) => !state.selection.editing })
   registerCommand({ id: 'edit.deselect', label: t.cmd.editDeselect, shortcut: 'Escape', group: t.cmdGroup.edit, run: (e) => { e.patchUi({ contextMenu: null }); if (e.state.ui.cropping) e.crop.cancel(); else e.clearSelection() }, enabled: ({ state }) => !state.selection.editing })
-  registerCommand({ id: 'edit.group', label: t.cmd.editGroup, shortcut: 'Mod+G', group: t.cmdGroup.edit, icon: <Group size={18} />, run: (e) => e.arrange.group(), enabled: ({ state }) => state.selection.ids.length > 1 })
+  registerCommand({
+    id: 'edit.group',
+    label: t.cmd.editGroup,
+    shortcut: 'Mod+G',
+    group: t.cmdGroup.edit,
+    icon: <Group size={18} />,
+    run: (e) => e.arrange.group(),
+    // A grid owns its cell children. Nesting it in another group would hide those children from grid editing.
+    enabled: ({ state }) => state.selection.ids.length > 1 && !state.selection.kinds.includes('image-grid'),
+  })
   registerCommand({ id: 'edit.ungroup', label: t.cmd.editUngroup, shortcut: 'Mod+Shift+G', group: t.cmdGroup.edit, icon: <Ungroup size={18} />, run: (e) => e.arrange.ungroup(), enabled: ({ state }) => state.selection.ids.length === 1 && state.selection.kinds.includes('group') })
   registerCommand({ id: 'edit.lock', label: t.cmd.editLock, shortcut: 'Mod+L|Alt+Shift+L', group: t.cmdGroup.edit, icon: <Lock size={18} />, run: (e) => e.arrange.toggleLock(), enabled: ({ state }) => state.selection.ids.length > 0 })
+  registerCommand({ id: 'arrange.fitToPage', label: t.toolbar.fitToPage, group: t.cmdGroup.edit, icon: <Maximize size={18} />, run: (e) => e.arrange.fitToPage(), enabled: ({ editor }) => editor.arrange.canFitToPage() })
   registerCommand({ id: 'edit.flipH', label: t.cmd.editFlipH, group: t.cmdGroup.edit, icon: <FlipHorizontal2 size={18} />, run: (e) => e.arrange.flip('horizontal'), enabled: ({ state }) => state.selection.ids.length > 0 })
   registerCommand({ id: 'edit.flipV', label: t.cmd.editFlipV, group: t.cmdGroup.edit, icon: <FlipVertical2 size={18} />, run: (e) => e.arrange.flip('vertical'), enabled: ({ state }) => state.selection.ids.length > 0 })
 
@@ -133,7 +165,44 @@ export function registerBuiltinCommands(): void {
   registerCommand({ id: 'page.next', label: t.cmd.pageNext, shortcut: 'PageDown', group: t.cmdGroup.pages, run: (e) => stepPage(e, 1) })
 
   registerCommand({ id: 'image.replace', label: t.cmd.imageReplace, group: t.cmdGroup.image, icon: <Replace size={18} />, run: (e) => void e.insert.pickAndReplaceImage(), enabled: ({ state }) => !state.readOnly && state.selection.ids.length === 1 && (state.selection.kinds.includes('image') || state.selection.kinds.includes('placeholder')) && !state.selection.editing })
-  registerCommand({ id: 'image.crop', label: t.cmd.imageCrop, shortcut: 'Enter', group: t.cmdGroup.image, run: (e) => (e.state.ui.cropping ? e.crop.apply() : e.crop.start()), enabled: ({ state }) => state.ui.cropping !== null || (state.selection.ids.length === 1 && state.selection.kinds.includes('image') && !state.selection.editing) })
+  const oneClip = ({ state }: { state: EditorEngine['state'] }): boolean => state.selection.ids.length === 1 && state.selection.kinds[0] === 'video'
+  registerCommand({
+    id: 'video.split',
+    label: t.clips.menu.split,
+    shortcut: 'S',
+    group: t.cmdGroup.image,
+    run: (e) => {
+      if (!e.videos.split(undefined, playbackOf(e).state.timeMs)) e.toast(t.clips.toolbar.splitHint, 'info')
+    },
+    enabled: oneClip,
+  })
+  registerCommand({ id: 'video.replace', label: t.clips.menu.replace, group: t.cmdGroup.image, run: (e) => void e.videos.startReplace(), enabled: oneClip })
+  registerCommand({
+    id: 'video.blurredBackground',
+    label: t.clips.menu.blurredBackground,
+    group: t.cmdGroup.image,
+    run: (e) => void e.videos.blurredBackground(),
+    enabled: ({ editor, state }) => oneClip({ state }) && !editor.videos.get()?.backdropOf,
+  })
+  registerCommand({
+    id: 'video.detachAudio',
+    label: t.clips.menu.detachAudio,
+    group: t.cmdGroup.image,
+    run: (e) => void e.videos.detachAudio(),
+    // A track has no playback speed: the sound of a faster or slower clip would drift from its picture.
+    enabled: ({ editor, state }) => {
+      const clip = editor.videos.get()
+      return oneClip({ state }) && !!clip?.audioSrc && !clip.muted && clip.speed === 1
+    },
+  })
+  registerCommand({
+    id: 'video.background',
+    label: t.clips.menu.setAsBackground,
+    group: t.cmdGroup.image,
+    run: (e) => void e.videos.setAsBackground(),
+    enabled: ({ state }) => state.selection.ids.length === 1 && state.selection.kinds[0] === 'video' && !state.selection.locked,
+  })
+  registerCommand({ id: 'image.crop', label: t.cmd.imageCrop, shortcut: 'Enter', group: t.cmdGroup.image, run: (e) => (e.state.ui.cropping ? e.crop.apply() : e.crop.start()), enabled: ({ state }) => state.ui.cropping !== null || (state.selection.ids.length === 1 && (state.selection.kinds.includes('image') || state.selection.kinds.includes('video')) && !state.selection.editing) })
 }
 
 function stepPage(e: EditorEngine, delta: number): void {

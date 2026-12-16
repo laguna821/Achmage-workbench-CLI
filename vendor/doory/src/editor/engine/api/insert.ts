@@ -5,6 +5,7 @@
  */
 import { type FabricImage, type FabricObject, IText, Point } from 'fabric'
 import type { AssetRef } from '@/types/adapter'
+import type { CropRect } from '../upscale/types'
 import type { ElementItem } from '@/types/api'
 import type { DocObject, MaskShape } from '@/types/document'
 import type { EditorEngine } from '../editor'
@@ -51,6 +52,7 @@ import { cloneObjects } from '../docOps'
 import { pickFiles } from '../files'
 import { t } from '../../strings'
 import { reidTree } from './arrange'
+import { clipPropsFromAsset, isClip } from '../../clips/model'
 
 export type ShapeKind = 'rect' | 'rounded' | 'ellipse' | 'triangle' | 'polygon' | 'star' | 'diamond' | 'line' | 'arrow' | 'divider' | 'frame'
 
@@ -337,7 +339,16 @@ export class InsertApi {
   async objects(docs: readonly DocObject[], label: string, opts: { offset?: number; recenterOn?: { width: number; height: number } } = {}): Promise<void> {
     const fresh = cloneObjects(docs)
     const built = await deserializeObjects(fresh, this.engine.loadContext)
-    for (const o of built) reidTree(o)
+    const renamed = new Map<string, string>()
+    for (const o of built) reidTree(o, renamed)
+    // A pasted blurred background follows the pasted copy of its clip (`cloneObjects` linked the two).
+    for (const o of built) {
+      const record = o as unknown as Record<string, unknown>
+      if (typeof record.videoBackdropOf !== 'string') continue
+      const clip = renamed.get(record.videoBackdropOf)
+      if (clip) record.videoBackdropOf = clip
+      else delete record.videoBackdropOf
+    }
     if (opts.recenterOn) {
       const xs = built.map((o) => o.getBoundingRect())
       const left = Math.min(...xs.map((r) => r.left))
@@ -385,8 +396,12 @@ export class InsertApi {
     const view = this.engine.viewOf(pageId)
     const placeholder = view?.getById(id)
     if (!view || !placeholder) return
-    const url = await this.engine.assets.resolve(ref.url)
-    const img = await createImage({ src: ref.url, url, assetId: ref.id }, new Point(0, 0), { width: 1, height: 1 })
+    // A video clip fills the frame with its poster, and carries the clip.
+    const clip = ref.kind === 'video' && ref.video ? clipPropsFromAsset(ref) : null
+    const src = clip && ref.video ? ref.video.posterUrl : ref.url
+    const url = await this.engine.assets.resolve(src)
+    const img = await createImage({ src, url, assetId: ref.id }, new Point(0, 0), { width: 1, height: 1 })
+    if (clip) img.set(clip)
     const pd = asDory(placeholder)
     const sample = placeholder.type === 'image' ? pd.docSrc : undefined
     const slot = slotOf(placeholder, sample)
@@ -411,7 +426,7 @@ export class InsertApi {
     d.link = pd.link
     d.animation = pd.animation
     d.effects = pd.effects
-    if (pd.filterSpecs && pd.filterSpecs.length > 0) {
+    if (!clip && pd.filterSpecs && pd.filterSpecs.length > 0) {
       d.filterSpecs = pd.filterSpecs
       applyImageFilters(img, pd.filterSpecs)
     }
@@ -423,11 +438,11 @@ export class InsertApi {
     view.canvas.insertAt(Math.max(0, index), img)
     img.setCoords()
     view.selectObjects([img])
-    this.engine.commit(pageId, { label: t.history.addImage })
+    this.engine.commit(pageId, { label: clip ? t.clips.history.fill : t.history.addImage })
   }
 
   /** Replaces the selected image's source keeping its frame (size, position, mask, filters). */
-  async replaceSelectedImage(ref: AssetRef): Promise<void> {
+  async replaceSelectedImage(ref: AssetRef, label: string = t.history.replaceImage, crop?: CropRect): Promise<void> {
     const view = this.engine.activeView()
     const obj = view?.selectedObjects()[0]
     if (!view || !obj) return
@@ -436,7 +451,7 @@ export class InsertApi {
       if (d.id) await this.fillPlaceholderWith(this.engine.state.activePageId, d.id, ref)
       return
     }
-    if (obj.type !== 'image') return
+    if (obj.type !== 'image' || isClip(obj as unknown as Record<string, unknown>)) return
     const img = obj as FabricImage
     const frameW = img.getScaledWidth()
     const frameH = img.getScaledHeight()
@@ -450,6 +465,15 @@ export class InsertApi {
     if (d.slot) {
       const cover = coverSlotTransform(d.slot, natW, natH)
       img.set({ left: cover.cx, top: cover.cy, scaleX: cover.scale, scaleY: cover.scale, angle: d.slot.angle })
+    } else if (crop) {
+      // The new source is the whole photo at a higher resolution: keep exactly the same visible crop
+      // and shrink the displayed scale by the same factor, so the picture does not move or grow.
+      const x = Math.min(natW - 1, Math.max(0, crop.x))
+      const y = Math.min(natH - 1, Math.max(0, crop.y))
+      const width = Math.min(natW - x, Math.max(1, crop.width))
+      const height = Math.min(natH - y, Math.max(1, crop.height))
+      const scale = Math.min(frameW / width, frameH / height)
+      img.set({ cropX: x, cropY: y, width, height, scaleX: scale, scaleY: scale })
     } else {
       coverFrame(img, frameW, frameH)
     }
@@ -457,7 +481,7 @@ export class InsertApi {
     applyMask(img)
     img.setCoords()
     view.canvas.requestRenderAll()
-    this.engine.commit(this.engine.state.activePageId, { label: t.history.replaceImage })
+    this.engine.commit(this.engine.state.activePageId, { label })
   }
 
   async pickAndReplaceImage(): Promise<void> {

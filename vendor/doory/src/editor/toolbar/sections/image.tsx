@@ -2,6 +2,7 @@ import { Crop, Frame, Replace } from 'lucide-react'
 import { I } from '../../chrome/icons'
 import { useEditor, useSelection } from '../../context'
 import { isBackgroundRemovalAvailable } from '../../engine/bgRemoval'
+import { isUpscaleSupported } from '../../engine/upscale/support'
 import { useBackgroundRemovalOptions } from '../../hooks/useBackgroundRemovalOptions'
 import { FILTER_PRESETS, FILTER_RANGES, TOGGLE_FILTERS, specValue } from '../../engine/objects/filters'
 import { MASK_SHAPE_IDS, maskPath } from '../../engine/objects/shapeGeometry'
@@ -91,7 +92,7 @@ export function AdjustPanel() {
   )
 }
 
-/** Images: crop, remove background, adjustments, frame and opacity; replace, border and shadow sit under `⋯`. A picture that fills a placeholder offers "Reset to placeholder" in place of crop and frame. */
+/** Images: crop, upscale, remove background, adjustments, frame and opacity; replace, border and shadow sit under `⋯`. A picture that fills a placeholder offers "Reset to placeholder" in place of crop and frame. */
 export function ImageSection() {
   const editor = useEditor()
   const sel = useSelection()
@@ -110,6 +111,12 @@ export function ImageSection() {
           <Crop size={18} aria-hidden="true" />
         </ToolButton>
       )}
+      {isUpscaleSupported() && editor.style.canUpscale() ? (
+        <ToolButton label={t.toolbar.upscale} featured testId="ed-upscale" onClick={() => editor.openDialog('upscale')}>
+          {I.upscale}
+          <span className={ed.toolText}>{t.toolbar.upscale}</span>
+        </ToolButton>
+      ) : null}
       <ToolButton label={t.toolbar.replaceImage} testId="ed-replace-image" onClick={() => void editor.insert.pickAndReplaceImage()}>
         <Replace size={18} aria-hidden="true" />
       </ToolButton>
@@ -133,7 +140,7 @@ export function ImageSection() {
   )
 }
 
-function SlidersIcon() {
+export function SlidersIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" />

@@ -4,10 +4,37 @@
   gap: 8px;
 }
 
+.paletteTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.paletteFooter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.paletteFooter > button:last-child {
+  margin-left: auto;
+}
+
 .grid3 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
+}
+
+/* One labelled action under a button grid, as wide as the grid. */
+.wideTool {
+  display: grid;
+}
+.wideTool button {
+  width: 100%;
+  gap: 6px;
 }
 
 .maskGrid {

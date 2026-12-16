@@ -2,7 +2,7 @@
  * Built-in object kinds, registered through the same public registry third parties use.
  * Importing this module registers them (idempotent).
  */
-import { type FabricImage, type FabricObject, IText } from 'fabric'
+import { type FabricImage, type FabricObject, Group, IText } from 'fabric'
 import type { DocObject } from '@/types/document'
 import { applyColorMap } from './elements'
 import { applyCurve } from './curvedText'
@@ -15,6 +15,9 @@ import { validSlot } from './slot'
 import { readTextFit, refitTextbox, validFitFontSize } from './textStyle'
 import { qrDataUrl } from './qr'
 import { t } from '../../strings'
+import { CLIP_PROPS, isClip } from '../../clips/model'
+import { readImageGridSpec } from '../../grids/model'
+import { reconcileImageGridChildren } from './imageGrid'
 
 
 const TEXT_TYPES = new Set(['textbox', 'itext', 'text'])
@@ -62,6 +65,21 @@ export function registerBuiltinKinds(): void {
   })
 
   registerObjectKind({
+    id: 'image-grid',
+    label: t.kinds['image-grid'],
+    priority: 95,
+    matches: (o) => typeOf(o) === 'group' && readImageGridSpec(o.imageGrid) !== null,
+    extraProps: ['imageGrid', 'gridCellId'],
+    hydrate(obj) {
+      if (!(obj instanceof Group)) return
+      const spec = readImageGridSpec(asDory(obj).imageGrid)
+      if (!spec) return
+      asDory(obj).imageGrid = spec
+      reconcileImageGridChildren(obj, spec)
+    },
+  })
+
+  registerObjectKind({
     id: 'placeholder',
     label: t.kinds.placeholder,
     priority: 90,
@@ -78,6 +96,18 @@ export function registerBuiltinKinds(): void {
       const map = asDory(obj).colorMap
       if (map) applyColorMap(obj, map)
     },
+  })
+
+  // A video clip is a picture (its poster) that names a clip; it ranks above `image` so picture tools leave it alone.
+  registerObjectKind({
+    id: 'video',
+    label: t.kinds.video,
+    priority: 60,
+    matches: (o) => isClip(o),
+    extraProps: [...CLIP_PROPS],
+    prepare: prepareImage,
+    // Adjustments show on the poster here; the frame renderer draws them on every picture of the clip.
+    hydrate: hydrateImage,
   })
 
   registerObjectKind({
