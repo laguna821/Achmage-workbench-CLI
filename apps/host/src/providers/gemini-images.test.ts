@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PictureWatch, agyBrainRoot, brainPictures, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief } from "./gemini-images.ts";
+import { PictureWatch, agyBrainRoot, brainPictures, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief, withoutBrainLinks } from "./gemini-images.ts";
 
 // 1x1 PNG and the first bytes of a JPEG (enough for the sniff).
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082", "hex");
@@ -122,5 +122,24 @@ describe("agy usage", () => {
     expect(looksLikeQuota("주간 한도를 다 썼습니다")).toBe(true);
     expect(looksLikeQuota("network error")).toBe(false);
     expect(looksLikeQuota(null)).toBe(false);
+  });
+});
+
+describe("agy's links into its own picture folder (0.6.4 G3)", () => {
+  const brain = "/home/someone/.gemini/antigravity-cli/brain";
+  it("keeps the words of a link into agy's folder and drops the link; other links stay", () => {
+    const text = `그림이 완성되었습니다.\n- 생성된 이미지: [watercolor_cat_1797390418156.jpg](file://${brain}/20628d78-570b/watercolor_cat_1797390418156.jpg)\n- 참고: [문서](https://example.org/a) · [프로젝트 파일](file:///work/project/images/cat.jpg)`;
+    const cleaned = withoutBrainLinks(text, brain);
+    expect(cleaned).toContain("- 생성된 이미지: watercolor_cat_1797390418156.jpg\n");
+    expect(cleaned).not.toContain("antigravity-cli/brain");
+    expect(cleaned).toContain("[문서](https://example.org/a)");
+    expect(cleaned).toContain("[프로젝트 파일](file:///work/project/images/cat.jpg)");
+  });
+  it("a bare address into the folder becomes the file's name; a name with spaces and Korean is read", () => {
+    expect(withoutBrainLinks(`저장 위치: file://${brain}/abc/night_sky.png 입니다.`, brain)).toBe("저장 위치: night_sky.png 입니다.");
+    expect(withoutBrainLinks(`[](file://${brain}/abc/%EB%B0%A4%ED%95%98%EB%8A%98.png)`, brain)).toBe("밤하늘.png");
+    expect(withoutBrainLinks("링크가 없는 글", brain)).toBe("링크가 없는 글");
+    // A folder that only begins like agy's is not agy's.
+    expect(withoutBrainLinks(`[x](file://${brain}-other/a.png)`, brain)).toBe(`[x](file://${brain}-other/a.png)`);
   });
 });

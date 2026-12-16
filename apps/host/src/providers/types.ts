@@ -24,6 +24,8 @@ export type EngineImage = {
   savedPath: string | null;
   revisedPrompt: string | null;
   failure: { type: string; resetsAt?: number | null } | null;
+  /** (0.6.4 G3) What the person asked for, where the engine gives no prompt of its own: the card's name instead of a fixed label. */
+  brief?: string | null;
 };
 
 /** Callbacks an adapter uses to report what its engine is doing. */

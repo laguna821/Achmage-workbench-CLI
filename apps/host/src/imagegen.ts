@@ -770,7 +770,7 @@ export class ImageGen {
     if (!info) {
       // A further picture of the turn, or one the engine drew on its own when asked in words.
       const id = session.provider === "codex" ? `codex:${image.id}` : `${session.provider}:${image.id}`;
-      info = this.engineCard(session, work, id, firstLine(image.revisedPrompt) || `${label}가 그린 그림`, image.revisedPrompt ?? "", job);
+      info = this.engineCard(session, work, id, firstLine(image.revisedPrompt) || firstLine(image.brief ?? null) || `${label}가 그린 그림`, image.revisedPrompt ?? "", job);
       this.save(info);
       // (0.6.2) A further picture of a drawing's turn: whoever waits for that drawing hears of it too (workbench-draw).
       if (job && jobId) this.extras.set(jobId, [...(this.extras.get(jobId) ?? []), info.id]);

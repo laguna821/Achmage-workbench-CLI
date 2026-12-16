@@ -1,6 +1,7 @@
+import { fileURLToPath } from "node:url";
 import { closeSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join } from "node:path";
+import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { quotaLine, type GeminiQuota } from "@workbench/contracts";
 import type { AcpToolCall } from "./gemini-map.ts";
 
@@ -39,6 +40,24 @@ export function subagentBrief(call: AcpToolCall | undefined): string | null {
   const prompt = input(call).Prompt;
   const line = typeof prompt === "string" ? prompt.split("\n").map((entry) => entry.trim()).find(Boolean) : undefined;
   return line ? line.slice(0, 200) : null;
+}
+
+/**
+ * (0.6.4 G3) agy ends a drawing's answer with a link to the picture in its own folder
+ * (`[cat.jpg](file:///…/antigravity-cli/brain/<conversation>/cat.jpg)`). The picture is copied into the project and
+ * shown as a card; the link itself leads into agy's private folder and opens nothing here, so only its words stay.
+ */
+export function withoutBrainLinks(text: string, brainRoot: string): string {
+  const inBrain = (uri: string) => {
+    try {
+      const path = fileURLToPath(uri);
+      const way = relative(brainRoot, path);
+      return way !== "" && !way.startsWith("..") && !isAbsolute(way);
+    } catch { return false; }
+  };
+  return text
+    .replace(/\[([^\]\n]*)\]\((file:\/\/[^)\s]+)\)/g, (whole, words: string, uri: string) => (inBrain(uri) ? (words.trim() || basename(decodeURIComponent(uri))) : whole))
+    .replace(/(^|[\s(<])(file:\/\/[^\s)>\]]+)/g, (whole, before: string, uri: string) => (inBrain(uri) ? `${before}${basename(decodeURIComponent(uri))}` : whole));
 }
 
 export type BrainPicture = { path: string; name: string; size: number; mtimeMs: number };

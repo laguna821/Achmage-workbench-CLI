@@ -16,7 +16,7 @@ import {
   VAULT_DECLINED, VAULT_EXISTING_DECLINED, approvalCard, configByCategory, contentText, editTargets, insideAny, selectValues, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
   type AcpConfigOption, type AcpContent, type AcpPermissionOption, type AcpPlanEntry, type AcpToolCall,
 } from "./gemini-map.ts";
-import { PictureWatch, agyBrainRoot, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief, type AgyQuota } from "./gemini-images.ts";
+import { PictureWatch, agyBrainRoot, withoutBrainLinks, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief, type AgyQuota } from "./gemini-images.ts";
 import { labelledHit } from "../pkm-guard.ts";
 import { geminiRequest } from "../bots/policy-request.ts";
 import { emptyStatus, type AdapterSink, type AttachedFile, type CodexLaunch, type EngineCli, type LoginStart, type ProviderAdapter } from "./types.ts";
@@ -121,6 +121,8 @@ type PendingApproval = { recheck?: () => boolean; rpcId: number | string; option
 
 type Turn = {
   key: string; startedAt: number; prompts: number; interrupting: boolean; failed: string | null; steered: string[]; cancelled: boolean; stopGuard: NodeJS.Timeout | null;
+  /** 0.6.4 G3: what the person asked in this turn — the name of a picture agy drew without saying what it drew. */
+  asked: string;
   /** 0.6.3 G2: new pictures in agy's folder for this conversation; the image subagent's steps (their ids); pictures taken. */
   pictures: PictureWatch | null; drawings: string[]; drawn: number; poll: NodeJS.Timeout | null;
 };
@@ -797,7 +799,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const images = runtime.init.agentCapabilities?.promptCapabilities?.image === true;
     const blocks = promptBlocks(runtime.role === role ? text : `${role}\n\n${text}`, files, { images });
     runtime.turn = {
-      key: turnKey, startedAt: Date.now(), prompts: 0, interrupting: false, failed: null, steered: [], cancelled: false, stopGuard: null,
+      key: turnKey, startedAt: Date.now(), prompts: 0, interrupting: false, failed: null, steered: [], cancelled: false, stopGuard: null, asked: text,
       // 0.6.3 G2: what is in agy's folder for this conversation now is not this turn's.
       pictures: new PictureWatch(runtime.acpSessionId ? join(this.brainRoot, runtime.acpSessionId) : null, Date.now()), drawings: [], drawn: 0, poll: null,
     };
@@ -868,7 +870,7 @@ export class GeminiAdapter implements ProviderAdapter {
     for (const picture of found) {
       turn.drawn += 1;
       try {
-        this.sink.image?.(runtime.sessionId, { id: `brain:${runtime.acpSessionId}:${picture.name}`, status: "completed", result: null, savedPath: picture.path, revisedPrompt: null, failure: null });
+        this.sink.image?.(runtime.sessionId, { id: `brain:${runtime.acpSessionId}:${picture.name}`, status: "completed", result: null, savedPath: picture.path, revisedPrompt: null, failure: null, brief: turn.asked });
       } catch {
         // Not copied (the card says nothing new); agy's own file and link remain.
       }
@@ -898,7 +900,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const turn = runtime.turn;
     if (!content || !turn) return;
     if (content.type === "image" && content.data) {
-      this.sink.image?.(runtime.sessionId, { id: `acp-image:${turn.key}:${runtime.seq++}`, status: "completed", result: content.data, savedPath: null, revisedPrompt: null, failure: null });
+      this.sink.image?.(runtime.sessionId, { id: `acp-image:${turn.key}:${runtime.seq++}`, status: "completed", result: content.data, savedPath: null, revisedPrompt: null, failure: null, brief: turn.asked });
       return;
     }
     if (content.type !== "resource_link" || !content.uri?.startsWith("file:")) return;
@@ -909,7 +911,7 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!inside(runtime.cwd) && !(runtime.acpSessionId && inside(join(this.brainRoot, runtime.acpSessionId)))) return;
     // Only a picture file that is there (a link to nothing makes no card).
     try { if (!lstatSync(path).isFile()) return; } catch { return; }
-    this.sink.image?.(runtime.sessionId, { id: `acp-link:${path}`, status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null });
+    this.sink.image?.(runtime.sessionId, { id: `acp-link:${path}`, status: "completed", result: null, savedPath: path, revisedPrompt: null, failure: null, brief: turn.asked });
   }
 
   /**
@@ -1073,7 +1075,8 @@ export class GeminiAdapter implements ProviderAdapter {
   private flushText(runtime: Runtime) {
     const at = Date.now();
     if (runtime.thought) { this.sink.upsertItem(runtime.sessionId, { kind: "reasoning", id: runtime.thought.id, text: runtime.thought.body, at }); runtime.thought = null; }
-    if (runtime.text) { this.sink.upsertItem(runtime.sessionId, { kind: "assistant", id: runtime.text.id, text: runtime.text.body, streaming: false, at }); runtime.text = null; }
+    // 0.6.4 G3: a finished answer keeps the words of agy's links into its own picture folder, not the links.
+    if (runtime.text) { this.sink.upsertItem(runtime.sessionId, { kind: "assistant", id: runtime.text.id, text: withoutBrainLinks(runtime.text.body, this.brainRoot), streaming: false, at }); runtime.text = null; }
   }
 
   private onNotification(runtime: Runtime, { method, params }: AcpNotification) {

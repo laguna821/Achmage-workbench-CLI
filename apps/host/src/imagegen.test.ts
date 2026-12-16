@@ -368,7 +368,7 @@ describe("pictures agy draws itself (0.6.3 G2)", () => {
     mkdirSync(brain, { recursive: true });
     const saved = (name: string, data: Buffer) => { const path = join(brain, name); writeFileSync(path, data); return path; };
     const picture = (name: string, data: Buffer) => env.manager.sink.image?.(session.id, { id: `brain:acp-1:${name}`, status: "completed", result: null, savedPath: saved(name, data), revisedPrompt: null, failure: null });
-    return { ...env, engine, session, picture };
+    return { ...env, engine, session, picture, saved };
   };
 
   it("gemini drawing card fills with the picture", () => {
@@ -384,6 +384,14 @@ describe("pictures agy draws itself (0.6.3 G2)", () => {
     expect(readFileSync(join(cwd, card!.image.relPath!))).toEqual(png(12, 12));
     // agy's own file stays where it was.
     expect(readdirSync(join(cwd, "..", "brain"))).toContain("paper_airplane_1796912306784.png");
+  });
+
+  it("0.6.4 G3: a picture drawn without a drawing step is named by what was asked, not by a fixed label", () => {
+    const { manager, session, saved } = gemini();
+    manager.sink.image?.(session.id, { id: "brain:acp-1:night_1797390461701.jpg", status: "completed", result: null, savedPath: saved("night_1797390461701.jpg", jpeg()), revisedPrompt: null, failure: null, brief: "방금 그림에서 배경만 밤하늘로 바꿔줘.\n둘째 줄" });
+    const [card] = images(manager, session.id);
+    expect(card?.image).toMatchObject({ status: "done", engine: "gemini", brief: "방금 그림에서 배경만 밤하늘로 바꿔줘." });
+    expect(card!.image.relPath).toMatch(/밤하늘/);
   });
 
   it("jpg picture keeps its kind", () => {
