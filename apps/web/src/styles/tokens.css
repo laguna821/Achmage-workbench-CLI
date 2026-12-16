@@ -281,8 +281,9 @@
    여유 있게 = the 0.6.3 measures. The chat text a person did not set (appearance.ts DENSITY_TEXT mirrors these two),
    the gap between blocks, the list's rows, the reading column's side padding and a picture's height in a chat. ── */
 :root {
-  --chat-size: var(--text-sm);
-  --chat-line: 1.6;
+  /* 13 px / 1.5 (about 10 pt): the owner's reference app shows chat text at about 13.5 px with lines 1.5 apart. */
+  --chat-size: var(--text-label);
+  --chat-line: 1.5;
   --block-gap: var(--space-sm);
   --list-row: 28px;
   --list-size: var(--text-label);
@@ -297,7 +298,7 @@
   --nav-head-h: 34px;
 }
 :root[data-density="compact"] {
-  --chat-line: 1.54;
+  --chat-line: 1.5;
   --block-gap: var(--space-xs);
   --list-row: 26px;
   --picture-h: 158px;

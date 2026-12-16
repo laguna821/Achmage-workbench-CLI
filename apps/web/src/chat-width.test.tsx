@@ -40,12 +40,14 @@ describe("화면 밀도", () => {
     expect(document.documentElement.dataset.density).toBe("compact");
   });
 
-  it("the chat text follows the density unless the person set it: an untouched 17 px becomes 14, a hand-set one stays", () => {
+  // Owner (2026-12-16, after seeing 14 px): denser still, as the reference app — its chat text is about 13.5 px at this
+  // display's scale with lines 1.5 apart. 촘촘하게 is 13 px / 1.5 (about 10 pt).
+  it("the chat text follows the density unless the person set it: an untouched 17 px becomes 13, a hand-set one stays", () => {
     // Stored under v8 (0.6.3): the claude look untouched (17 / 1.75), the codex look's size chosen (15), its line height untouched.
     const stored = readAppearance({ v: 8, claude: { light: { ...DEFAULT_APPEARANCE.claude.light } }, codex: { light: { ...DEFAULT_APPEARANCE.codex.light, fontSize: 15 } } });
     const compact = withDensity(stored, "compact");
-    expect([compact.claude.light.fontSize, compact.claude.light.lineHeight]).toEqual([14, 1.6]);
-    expect([compact.codex.light.fontSize, compact.codex.light.lineHeight]).toEqual([15, 1.6]);
+    expect([compact.claude.light.fontSize, compact.claude.light.lineHeight]).toEqual([13, 1.5]);
+    expect([compact.codex.light.fontSize, compact.codex.light.lineHeight]).toEqual([15, 1.5]);
     const comfortable = withDensity(stored, "comfortable");
     expect([comfortable.claude.light.fontSize, comfortable.claude.light.lineHeight]).toEqual([17, 1.75]);
     // An untouched size reads the density's token; a chosen one is the person's.

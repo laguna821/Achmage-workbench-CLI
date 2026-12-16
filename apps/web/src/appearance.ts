@@ -383,7 +383,7 @@ export function readAppearance(stored: unknown): Appearance {
 }
 
 /** 0.6.4 W3: the chat text of each 화면 밀도 (mirrors tokens.css --chat-size / --chat-line). */
-export const DENSITY_TEXT = { compact: { fontSize: 14, lineHeight: 1.6 }, comfortable: { fontSize: 17, lineHeight: 1.75 } } as const;
+export const DENSITY_TEXT = { compact: { fontSize: 13, lineHeight: 1.5 }, comfortable: { fontSize: 17, lineHeight: 1.75 } } as const;
 
 /** The looks as drawn at a density: a size or line height the person did not set reads the density's. */
 export function withDensity(appearance: Appearance, density: keyof typeof DENSITY_TEXT): Appearance {

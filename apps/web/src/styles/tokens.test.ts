@@ -61,7 +61,7 @@ describe("one source of tokens", () => {
 
   it("0.6.4 W3: 촘촘하게 is the root's density; 여유 있게 brings back the 0.6.3 measures", () => {
     const compact = rootTokens("light");
-    expect([compact("--chat-size"), compact("--chat-line"), compact("--list-row")]).toEqual(["0.875rem", "1.6", "28px"]);
+    expect([compact("--chat-size"), compact("--chat-line"), compact("--list-row")]).toEqual(["0.8125rem", "1.5", "28px"]);
     document.head.innerHTML = "";
     document.documentElement.setAttribute("data-density", "comfortable");
     const comfortable = rootTokens("light");
