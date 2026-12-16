@@ -7,7 +7,7 @@ import { Icon } from "../Icon.tsx";
 import { InsideSection } from "./InsideSection.tsx";
 import { insideSections } from "./model.ts";
 import { RowMenu } from "./RowMenu.tsx";
-import { TreeRow, type RowContext } from "./rows.tsx";
+import { TreeRow, sectionLead, type RowContext } from "./rows.tsx";
 import type { NavShared } from "./shared.ts";
 
 // 0.6.3 D: a project's 「AI 작업 산출물」 — files its AI made while working (plans, drafts, notes, hand-over files), apart
@@ -75,7 +75,9 @@ export function WorkFilesSection({ shared, work, ctx, match, onSort }: {
   if (!rows.length && !clear) return null;
   return (
     <>
-      <InsideSection id="workFiles" label="AI 작업 산출물" count={rows.length} folded={folded} here={false} lead={null}
+      <InsideSection id="workFiles" label="AI 작업 산출물" count={rows.length} folded={folded}
+        here={folded && rows.some((row) => row.id === shared.currentDocId || (row.type === "doc" && row.agents.some((agent) => agent.id === shared.visibleSessionId)))}
+        lead={sectionLead(rows, shared.visibleSessionId)}
         onFold={() => shared.saveNav({ sections: { ...nav.sections, workFilesOpen: folded } })}
         addLabel="" onAdd={() => undefined} onMenu={openMenu}
         tools={<button type="button" className="icon-button small nav-inside-more" aria-label="AI 작업 산출물 메뉴" title="AI 작업 산출물: 모두 목록에서 빼기, 휴지통으로, 여러 개 고르기…" aria-haspopup="menu"
