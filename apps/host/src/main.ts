@@ -557,6 +557,7 @@ manager.registerAdapter(
     mcpServers: (session) => [peerTool.mcpServer(session), ...bots.tool.mcpServers(session), ...bots.team.mcpServers(session), ...drawTool.mcpServers(session)],
     launch: pkm.codexLaunch,
     protectedRoots: () => pkm.protectedRoots(),
+    vaultWrite: () => pkm.vaultWrite(),
     sessionRoots: (sessionId) => experts.sessionRoots(manager.view.sessions.get(sessionId)),
     policy: grantBroker.hook,
     // 0.6.2 C: the person's own stdio servers (Claude's user config, Codex's config) when they chose them for Gemini.
@@ -607,7 +608,7 @@ const dropbox = new DropboxFolders(store, manager, dataDir);
 officeAi.drive = officeDrive;
 const voice = new VoiceService({ dataDir, sessionExists: id => { const s = manager.view.sessions.get(id); return !!s && !s.archivedAt; } });
 const extensions = new ExtensionService({ dataDir, manager, authorizeWrite: (workspace, path) => {
-  const reason = guardDecision("Write", { file_path: path }, workspace.cwd, pkm.protectedRoots());
+  const reason = guardDecision("Write", { file_path: path }, workspace.cwd, pkm.protectedRoots(), pkm.vaultWrite());
   if (reason) throw new HttpError(403, "extension_protected_file", reason);
 } });
 const hub: EventHub = new EventHub({ dataDir, store, manager, bus, ingress: () => devices?.hubIngressState() ?? { enabled: false, url: null } });

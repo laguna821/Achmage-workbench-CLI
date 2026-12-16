@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AccessMode, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
 import { GeminiAdapter, GEMINI_CLIENT_NAME, GEMINI_SUSPENDED, geminiInstructions, roleText, type GeminiSettings } from "./gemini.ts";
 import { AGY_RECOMMENDED_VERSION, agyEnv, agyVersionOk, strippedAgyVars } from "./gemini-locate.ts";
-import { ALWAYS_DECLINED, VAULT_DECLINED, type AcpToolCall, suspensionOf, diffText, effectiveAccess, mapToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict } from "./gemini-map.ts";
+import { ALWAYS_DECLINED, VAULT_DECLINED, VAULT_EXISTING_DECLINED, type AcpToolCall, suspensionOf, diffText, effectiveAccess, mapToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict } from "./gemini-map.ts";
 import type { AdapterSink } from "./types.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -110,36 +110,61 @@ describe("Gemini ACP client — pure mapping", () => {
     expect(permissionOption(options, "accept")).toBe("a1");
     expect(permissionOption(options, "decline")).toBe("r1");
   });
-  it("permission verdicts (0.5.7): generated table of access × request kind × vault", () => {
+  it("permission verdicts (0.6.4): generated table of access × request kind × vault × vault setting", () => {
     const vault = join(dir, "vault");
     mkdirSync(vault, { recursive: true });
+    writeFileSync(join(vault, "n.md"), "사람이 쓴 노트");
     const cwd = work().cwd;
+    writeFileSync(join(cwd, "result.md"), "방금 만든 것");
     const once = [{ optionId: "a1", name: "Allow once", kind: "allow_once" }, { optionId: "a2", name: "Always", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
     const onlyAlways = [{ optionId: "a2", name: "Always", kind: "allow_always" }, { optionId: "r1", name: "Reject", kind: "reject_once" }];
     const calls = {
-      editOut: { toolCallId: "e", kind: "edit", locations: [{ path: join(cwd, "a.md") }] },
+      editIn: { toolCallId: "e", kind: "edit", locations: [{ path: join(cwd, "a.md") }] },
       editVault: { toolCallId: "v", kind: "edit", locations: [{ path: join(vault, "n.md") }] },
+      editNewInVault: { toolCallId: "vn", kind: "edit", content: [{ type: "diff", path: join(vault, "새 노트.md"), oldText: null, newText: "x" }] },
+      deleteVault: { toolCallId: "vd", kind: "delete", locations: [{ path: join(vault, "n.md") }] },
       editNoPath: { toolCallId: "n", kind: "edit" },
       command: { toolCallId: "c", kind: "execute", rawInput: { command: "ls" } },
-      commandVault: { toolCallId: "cv", kind: "execute", rawInput: { command: `rm ${vault}/n.md` } },
+      commandNet: { toolCallId: "cn", kind: "execute", rawInput: { command: "curl -s https://example.org" } },
+      commandReadsVault: { toolCallId: "cr", kind: "execute", rawInput: { command: `cat "${vault}/n.md"` } },
+      commandWritesVault: { toolCallId: "cv", kind: "execute", rawInput: { command: `rm ${vault}/n.md` } },
+      commandAddsVault: { toolCallId: "ca", kind: "execute", rawInput: { command: `cp result.md "${vault}/result.md"` } },
       fetch: { toolCallId: "f", kind: "fetch", title: "https://example.org" },
+      read: { toolCallId: "r", kind: "read", locations: [{ path: join(vault, "n.md") }] },
+      other: { toolCallId: "o", kind: "other", title: "some tool" },
     } satisfies Record<string, AcpToolCall>;
+    type Call = keyof typeof calls;
     type Want = "allow" | "ask" | "vault" | "always";
-    const want = (access: AccessMode, call: keyof typeof calls, withVault: boolean, planning: boolean, only: boolean): Want => {
-      if (withVault && call === "editVault") return "vault";
+    const intoVault: Call[] = ["editVault", "editNewInVault", "deleteVault", "commandWritesVault", "commandAddsVault"];
+    const addsToVault: Call[] = ["editNewInVault", "commandAddsVault"];
+    // `agyAuto`: agy's own auto mode is in effect, so what it still asks about is asked of the person.
+    const want = (access: AccessMode, call: Call, withVault: boolean, planning: boolean, only: boolean, agyAuto: boolean, vaultWrite: "none" | "add"): Want => {
+      // Writing into the vault is declined at every access, by an edit and by a command alike (0.6.4: the command too);
+      // with 새 파일만 a file that is not there yet may be made.
+      if (withVault && intoVault.includes(call) && !(vaultWrite === "add" && addsToVault.includes(call))) return "vault";
       if (only) return "always";
-      if (access === "full" && !planning) return withVault && (call === "editNoPath" || call === "commandVault") ? "ask" : "allow";
-      if (withVault && !planning && (access === "auto" || access === "full") && (call === "editOut" || call === "editVault")) return "allow";
+      if (planning) return "ask";
+      // 전체 접근 asks nothing (0.6.4): reading the vault by a command and an edit that names no path go too.
+      if (access === "full") return "allow";
+      if (access === "auto" && !agyAuto) {
+        // 자동, answered by the gateway: inside the project folder it goes, the rest is asked (a new file in the vault too).
+        if (call === "editIn" || call === "command" || call === "commandReadsVault" || call === "fetch" || call === "read") return "allow";
+        return "ask";
+      }
       return "ask";
     };
     const rows: string[] = [];
-    for (const access of ["ask", "auto", "full"] as AccessMode[]) for (const call of Object.keys(calls) as (keyof typeof calls)[]) for (const withVault of [false, true]) for (const planning of [false, true]) for (const only of [false, true]) {
-      const verdict = permissionVerdict({ call: calls[call], options: only ? onlyAlways : once, access, planning, vault: withVault, roots: withVault ? [vault] : [], cwd });
-      const got: Want = verdict.answer === "decline" ? (verdict.line === VAULT_DECLINED ? "vault" : verdict.line === ALWAYS_DECLINED ? "always" : "ask") : verdict.answer;
-      const expected = want(access, call, withVault, planning, only);
-      if (got !== expected) rows.push(`${access} ${call} vault=${withVault} plan=${planning} onlyAlways=${only}: ${got} ≠ ${expected}`);
+    for (const access of ["ask", "auto", "full"] as AccessMode[]) for (const call of Object.keys(calls) as Call[]) for (const withVault of [false, true]) for (const planning of [false, true]) for (const only of [false, true]) for (const agyAuto of [false, true]) for (const vaultWrite of ["none", "add"] as const) {
+      const verdict = permissionVerdict({ call: calls[call], options: only ? onlyAlways : once, access, planning, vault: withVault, roots: withVault ? [vault] : [], cwd, agyAuto, vaultWrite });
+      const got: Want = verdict.answer === "decline" ? (verdict.line === VAULT_DECLINED || verdict.line === VAULT_EXISTING_DECLINED ? "vault" : verdict.line === ALWAYS_DECLINED ? "always" : "ask") : verdict.answer;
+      const expected = want(access, call, withVault, planning, only, agyAuto, vaultWrite);
+      if (got !== expected) rows.push(`${access} ${call} vault=${withVault} plan=${planning} onlyAlways=${only} agyAuto=${agyAuto} write=${vaultWrite}: ${got} ≠ ${expected}`);
     }
     expect(rows).toEqual([]);
+    // Which line is said: 읽기만 the plain one, 새 파일만 the one that says a new file can go in.
+    const decline = (vaultWrite: "none" | "add") => permissionVerdict({ call: calls.editVault, options: once, access: "full", planning: false, vault: true, roots: [vault], cwd, vaultWrite });
+    expect(decline("none")).toEqual({ answer: "decline", line: VAULT_DECLINED });
+    expect(decline("add")).toEqual({ answer: "decline", line: VAULT_EXISTING_DECLINED });
   });
   it("the role (역할) as Gemini is told it", () => {
     expect(roleText(null)).toBe("");
@@ -635,6 +660,87 @@ describe("Gemini and the vault (security review 2)", () => {
     await adapter.send(session({ access: "full", nativeSessionId: sessions.get("s1")!.nativeSessionId! }), work(), "파일: notes.md 고쳐", "k2");
     expect(await until(() => ended().length === 2)).toBe(true);
     expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
+  }, 60_000);
+
+  // ── 0.6.4: what still asks (the owner: "전체 접근 / 자동인데도 계속 묻는다") ──────────────────────────────
+  const answers = () => log().filter((entry) => entry.event === "permission-answer").map((entry) => entry.answer?.outcome?.optionId ?? entry.answer?.outcome?.outcome);
+
+  it("자동 with a vault: commands that stay in the project (and reading the vault) run without a card; one that goes out is still a card", async () => {
+    const vault = vaultSetup();
+    const adapter = make({}, {}, { protectedRoots: () => [vault] });
+    await adapter.send(session({ access: "auto" }), work(), `[[agy-cmd ls -la]] [[agy-cmd cat ${vault}/note.md]] [[agy-cmd mkdir -p out && echo done > out/flag.txt]]`, "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(answers()).toEqual(["allow-once", "allow-once", "allow-once"]);
+    await adapter.send(session({ access: "auto", nativeSessionId: sessions.get("s1")!.nativeSessionId! }), work(), "[[agy-cmd curl -s https://example.org]]", "k2");
+    expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "approval"))).toBe(true);
+    const card = items.get("s1")!.find((item) => item.kind === "approval")!;
+    expect(card.kind === "approval" && card.detail).toContain("curl");
+    await adapter.answerApproval(session(), card.id, "accept");
+    expect(await until(() => ended().length === 2)).toBe(true);
+  }, 60_000);
+
+  it("전체 접근 with a vault asks nothing: a command that reads the vault goes, one that writes there is declined with the line", async () => {
+    const vault = vaultSetup();
+    const adapter = make({}, {}, { protectedRoots: () => [vault] });
+    await adapter.send(session({ access: "full" }), work(), `[[agy-cmd cat ${vault}/note.md]] [[agy-cmd rm ${vault}/note.md]] [[agy-cmd curl -s https://example.org]]`, "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(answers()).toEqual(["allow-once", "reject-once", "allow-once"]);
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트 안의 파일은 바꾸지 않도록 거절했습니다."]);
+    expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
+  }, 60_000);
+
+  it("새 파일만 (the vault setting): a new file is put in the vault, by an edit and by a command; the note that is there stays", async () => {
+    const vault = vaultSetup();
+    const adapter = make({}, {}, { protectedRoots: () => [vault], vaultWrite: () => "add" });
+    await adapter.send(session({ access: "full" }), work(), "파일: vault-link/새노트.md 고쳐", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    expect(readFileSync(join(vault, "새노트.md"), "utf8")).toContain("Gemini 대역");
+    const next = () => session({ access: "full", nativeSessionId: sessions.get("s1")!.nativeSessionId! });
+    await adapter.send(next(), work(), "파일: vault-link/note.md 고쳐", "k2");
+    expect(await until(() => ended().length === 2)).toBe(true);
+    expect(readFileSync(join(vault, "note.md"), "utf8")).toBe("# 원본\n");
+    expect(items.get("s1")!.filter((item) => item.kind === "notice").map((item) => item.kind === "notice" && item.text)).toEqual(["볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다. 새 파일로는 넣을 수 있습니다."]);
+    await adapter.send(next(), work(), `[[agy-cmd cp notes.md ${vault}/copied.md]] [[agy-cmd cp notes.md ${vault}/note.md]]`, "k3");
+    expect(await until(() => ended().length === 3)).toBe(true);
+    expect(answers().slice(-2)).toEqual(["allow-once", "reject-once"]);
+    expect(items.get("s1")!.some((item) => item.kind === "approval")).toBe(false);
+    // The instructions say what the setting lets it do.
+    expect(geminiInstructions(true, false, "add")).toContain("새 파일을 넣을 수 있습니다");
+    expect(geminiInstructions(true, false)).toContain("읽기만");
+  }, 60_000);
+
+  it("a card that waits is answered when the access is raised to 전체 접근", async () => {
+    const adapter = make();
+    await adapter.send(session({ access: "ask" }), work(), "명령 실행", "k1");
+    expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "approval"))).toBe(true);
+    await adapter.setAccess(session({ access: "full" }));
+    expect(await until(() => ended().length === 1)).toBe(true);
+    const card = items.get("s1")!.find((item) => item.kind === "approval")!;
+    expect(card.kind === "approval" && card.decision).toBe("accept");
+    expect(answers()).toEqual(["allow-once"]);
+  }, 60_000);
+
+  it("a request nobody is there to answer: 전체 접근 and an edit in the project folder do not go to the broker, a command under 자동 does", async () => {
+    const asked: string[] = [];
+    const policy = {
+      governed: () => false, concerns: () => true,
+      decide: (_id: string, request: { kind: string }) => { asked.push(request.kind); return { decision: "deny" as const, rule: "unattended", message: "사람이 없어 실행하지 않았습니다." }; },
+    };
+    const adapter = make({}, {}, { policy: policy as never });
+    await adapter.send(session({ access: "full" }), work(), "[[agy-cmd ls -la]]", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(asked).toEqual([]);
+    expect(answers()).toEqual(["allow-once"]);
+    // 자동, with a vault so that the gateway is the one answering: the edit goes, the command is the broker's.
+    const vault = vaultSetup();
+    const second = make({}, {}, { policy: policy as never, protectedRoots: () => [vault] });
+    await second.send(session({ id: "s2", access: "auto" }), work(), "파일: notes.md 고쳐 [[agy-cmd ls -la]]", "k1");
+    expect(await until(() => ended("s2").length === 1)).toBe(true);
+    expect(asked).toEqual(["command"]);
     expect(readFileSync(join(work().cwd, "notes.md"), "utf8")).toContain("Gemini 대역");
   }, 60_000);
 

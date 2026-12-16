@@ -1,4 +1,4 @@
-import type { Artifact, CardList, PageTemplate, PkmCard, PkmRule, PkmState, PkmView, RuleChange, SendResult, VaultFolder, VaultNote, VaultStatus, VaultTree } from "@workbench/contracts";
+import type { Artifact, CardList, PageTemplate, PkmCard, PkmRule, PkmState, PkmView, RuleChange, SendResult, VaultFolder, VaultNote, VaultStatus, VaultTree, VaultWrite } from "@workbench/contracts";
 import { readToken, type Api } from "./api.ts";
 
 // The PKM layer as the UI sees it: calls to `/api/pkm/*` and the vault tree as plain rows (kept
@@ -11,6 +11,8 @@ export function pkmClient(api: Api) {
     attach: (path: string) => api.request<VaultStatus>("PUT", "/api/pkm/vault", { path }),
     detach: () => api.request<VaultStatus>("DELETE", "/api/pkm/vault"),
     rescan: () => api.request<VaultStatus>("POST", "/api/pkm/vault/rescan"),
+    /** 0.6.4: what engines may write in the vault. */
+    setVaultWrite: (value: VaultWrite) => api.request<VaultStatus>("PUT", "/api/pkm/vault/write", { value }),
     cards: (target: Exclude<PkmTarget, { kind: "note" }>, descendants = true) => {
       const params = new URLSearchParams({ kind: target.kind });
       if (target.kind === "vault") {

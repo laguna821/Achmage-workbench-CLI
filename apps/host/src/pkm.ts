@@ -17,7 +17,11 @@ import {
   type RulePlacement,
   type Session,
   type VaultNote,
+  type VaultStatus,
+  type VaultWrite,
   type Work,
+  DEFAULT_VAULT_WRITE,
+  isVaultWrite,
 } from "@workbench/contracts";
 import { WORKBENCH_DIR } from "./artifacts.ts";
 import type { EventBus } from "./bus.ts";
@@ -118,7 +122,7 @@ export class Pkm {
   }
 
   async state(): Promise<PkmState> {
-    return { vault: this.vault.status(), views: await this.viewsWithCounts(), rules: this.rules(), placements: this.placements(), pins: this.readJson<Record<string, string[]>>("pkm.pins", {}) };
+    return { vault: this.vaultStatus(), views: await this.viewsWithCounts(), rules: this.rules(), placements: this.placements(), pins: this.readJson<Record<string, string[]>>("pkm.pins", {}) };
   }
 
   /** Attach a vault folder (or none). Only the path is remembered; the vault itself is never written. */
@@ -130,7 +134,7 @@ export class Pkm {
       throw new HttpError(400, "invalid_vault", error instanceof Error ? error.message : String(error));
     }
     this.store.setMeta("pkm.vault", this.vault.root ?? "");
-    return this.vault.status();
+    return this.vaultStatus();
   }
 
   // ── notes pinned to a work, the context card and the write guard ─────────────────────────
@@ -151,8 +155,30 @@ export class Pkm {
     return all[workId];
   }
 
-  /** Paths the engines must not write: the vault as attached, and where it really is. */
+  /** What engines may write in the vault (0.6.4; `pkm.vaultWrite`, 새 파일만 unless the person chose otherwise). */
+  vaultWrite(): VaultWrite {
+    const kept = this.store.getMeta("pkm.vaultWrite");
+    return isVaultWrite(kept) ? kept : DEFAULT_VAULT_WRITE;
+  }
+
+  setVaultWrite(value: unknown): VaultStatus {
+    if (!isVaultWrite(value)) throw new HttpError(400, "invalid_vault_write", "볼트 쓰기 설정이 올바르지 않습니다.");
+    this.store.setMeta("pkm.vaultWrite", value);
+    return this.vaultStatus();
+  }
+
+  /** The vault's status with what may be written there. */
+  vaultStatus(): VaultStatus {
+    return { ...this.vault.status(), write: this.vaultWrite() };
+  }
+
+  /** Paths the engines must not write freely: the vault as attached, and where it really is — none when the setting is 모두. */
   protectedRoots(): string[] {
+    return this.vaultWrite() === "all" ? [] : this.vaultRoots();
+  }
+
+  /** The vault as attached and where it really is, whatever the setting (a hook that outlives a change of it takes these). */
+  private vaultRoots(): string[] {
     const root = this.vault.root;
     if (!root) return [];
     try {
@@ -186,13 +212,15 @@ export class Pkm {
       project: this.projectCard?.(work) ?? null,
       hidden: navigator ? [...navigator.hiddenFolders, ...navigator.hiddenFileNames] : [],
       find: this.findInstructions?.() ?? null,
+      vaultWrite: this.vaultWrite(),
     });
   }
 
   /** What a new Claude process gets: the card as `systemPrompt.append`, and the PreToolUse guard. */
   readonly claudeLaunch: ClaudeLaunch = (session, work) => {
-    const roots = [...this.protectedRoots(), ...(this.sessionRoots?.(session) ?? [])];
-    return { append: this.cardFor(work), hooks: roots.length ? { PreToolUse: [claudeWriteGuard(roots)] } : null };
+    // The hook stays for the conversation's life: it takes the vault whatever the setting is now and reads the setting at each use.
+    const roots = [...this.vaultRoots(), ...(this.sessionRoots?.(session) ?? [])];
+    return { append: this.cardFor(work), hooks: roots.length ? { PreToolUse: [claudeWriteGuard(roots, () => this.vaultWrite())] } : null };
   };
 
   /** What a new Codex thread gets: the card as `developerInstructions`, and a sandbox that leaves the vault out. */

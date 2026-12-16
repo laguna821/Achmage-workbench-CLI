@@ -1,7 +1,9 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AccessMode, ApprovalDecision, ItemStatus, ModelOption, PlanStep, PolicyDecision, TranscriptItem } from "@workbench/contracts";
 import { isImage, mentionFiles } from "../attachments.ts";
+import { autoCommand } from "../auto-access.ts";
+import { guardDecision, VAULT_ADD_ONLY, type VaultWritePolicy } from "../pkm-guard.ts";
 import type { AttachedFile } from "./types.ts";
 
 // ACP (protocol v1) shapes as agy sends them, mapped to Workbench's transcript items — the same items
@@ -167,45 +169,62 @@ export function effectiveAccess(access: AccessMode): AccessMode {
 
 /** The lines said when the gateway answers a request itself (one line each, in the conversation). */
 export const VAULT_DECLINED = "볼트 안의 파일은 바꾸지 않도록 거절했습니다.";
+/** 새 파일만 (0.6.4): what is said when a note that is already in the vault would be changed. */
+export const VAULT_EXISTING_DECLINED = "볼트에 이미 있는 노트는 바꾸지 않도록 거절했습니다. 새 파일로는 넣을 수 있습니다.";
 export const ALWAYS_DECLINED = "agy가 '항상 허용'만 제안해 거절했습니다. Gemini에서는 한 번씩만 허용합니다.";
 
 /** What the gateway does with one `session/request_permission`. */
 export type PermissionVerdict = { answer: "allow" } | { answer: "decline"; line: string; quiet?: boolean } | { answer: "ask" };
 
 /**
- * The rules for one permission request, in order (pure; the adapter sends what this says):
- * 1. an edit whose target is in a protected root (the vault, links followed) is declined, whatever the access;
+ * The rules for one permission request, in order (pure but for looking whether a vault path exists; the adapter sends
+ * what this says):
+ * 1. a write into a protected root (the vault, links followed) is declined, whatever the access — by an edit and,
+ *    since 0.6.4, by a command whose text writes there (as Claude's hook does). With the vault setting 새 파일만
+ *    (`vaultWrite: "add"`) making a file or folder that is not there yet is not such a write; with 모두 the adapter
+ *    hands no roots at all;
  * 2. when agy offers "always allow" and no "allow once", it is declined (lasting permission is Workbench's, not agy's);
- * 3. 전체 접근 (not while planning): allowed once — except, with a vault attached, an edit that names no path and a
- *    command that names the vault, which are asked of the person (the vault check cannot see them);
- * 4. 자동 / 전체 with a vault attached: an edit that names where it writes, outside the vault, goes as accept-edits would;
- * 5. everything else is asked of the person (the approval card).
+ * 3. 전체 접근 (not while planning): allowed once — everything (0.6.4: a command that names the vault and an edit that
+ *    names no path are no longer asked about; reading the vault is the person's everyday request);
+ * 4. 자동 (not while planning) when the gateway is the one answering — agy is not in its own auto mode (`agyAuto`
+ *    false: a vault attached, or an agy without that mode): an edit inside the project folder, reading, searching,
+ *    thinking and fetching go; a command goes when it stays inside the project (auto-access.ts `autoCommand`);
+ * 5. everything else is asked of the person (the approval card) — also whatever agy's own auto mode still asks about.
  * 0.5.7 B2: when the approval broker has a decision (`grant`: the conversation works under a grant, or nobody is there
  * to ask): deny / hold → declined first (the broker already said its one line, so `quiet`); otherwise rules 1–2 stand and
  * the decision replaces 3–5: allow → allowed once; ask → the card. Under a grant 전체 접근's blanket allow (3) never applies.
  */
-export function permissionVerdict(input: { call: AcpToolCall | undefined; options: AcpPermissionOption[]; access: AccessMode; planning: boolean; vault: boolean; roots: string[]; cwd: string; grant?: PolicyDecision | null }): PermissionVerdict {
-  const { call, options, access, planning, vault, roots, cwd } = input;
+export function permissionVerdict(input: { call: AcpToolCall | undefined; options: AcpPermissionOption[]; access: AccessMode; planning: boolean; vault: boolean; roots: string[]; cwd: string; grant?: PolicyDecision | null; agyAuto?: boolean; vaultWrite?: VaultWritePolicy }): PermissionVerdict {
+  const { call, options, access, planning, roots, cwd } = input;
+  const policy = input.vaultWrite ?? "none";
   const edit = Boolean(call?.kind && ["edit", "delete", "move"].includes(call.kind));
+  const execute = call?.kind === "execute";
   const targets = edit ? editTargets(call, cwd) : [];
+  const command = execute ? (commandOf(call!) ?? call!.title ?? "") : "";
   // The broker refused (its deny list covers the vault too) and already said its one line.
   if (input.grant && (input.grant.decision === "deny" || input.grant.decision === "hold")) return { answer: "decline", line: input.grant.message, quiet: true };
-  if (edit && roots.length && targets.some((path) => insideAny(path, roots))) return { answer: "decline", line: VAULT_DECLINED };
+  if (edit && roots.length && policy !== "all") {
+    const inVault = targets.filter((path) => insideAny(path, roots));
+    // 새 파일만: an edit (not a move or a delete) that makes files which are not there yet is let through to the access rules.
+    const adds = policy === "add" && call?.kind === "edit" && inVault.every((path) => !existsSync(path));
+    if (inVault.length && !adds) return { answer: "decline", line: policy === "add" ? VAULT_EXISTING_DECLINED : VAULT_DECLINED };
+  }
+  if (execute && roots.length && policy !== "all") {
+    const reason = guardDecision("Bash", { command }, cwd, roots, policy);
+    if (reason) return { answer: "decline", line: reason.startsWith(VAULT_ADD_ONLY) ? VAULT_EXISTING_DECLINED : VAULT_DECLINED };
+  }
   const once = permissionOption(options, "accept");
   if (!once && options.some((option) => option.kind === "allow_always")) return { answer: "decline", line: ALWAYS_DECLINED };
   if (!once) return { answer: "ask" };
   if (input.grant) return input.grant.decision === "allow" ? { answer: "allow" } : { answer: "ask" };
-  if (access === "full" && !planning) {
-    const unseen = vault && ((edit && !targets.length) || (call?.kind === "execute" && namesAny(commandOf(call) ?? call.title ?? "", roots)));
-    return unseen ? { answer: "ask" } : { answer: "allow" };
+  if (planning) return { answer: "ask" };
+  if (access === "full") return { answer: "allow" };
+  if (access === "auto" && !input.agyAuto) {
+    if (edit) return targets.length && targets.every((path) => insideAny(path, [cwd])) ? { answer: "allow" } : { answer: "ask" };
+    if (call?.kind && ["read", "search", "think", "fetch"].includes(call.kind)) return { answer: "allow" };
+    if (execute) return autoCommand(command, cwd) === "run" ? { answer: "allow" } : { answer: "ask" };
   }
-  if (edit && vault && !planning && targets.length && (access === "auto" || access === "full")) return { answer: "allow" };
   return { answer: "ask" };
-}
-
-/** A command's text names one of the roots (as written, or with links followed). */
-function namesAny(command: string, roots: string[]): boolean {
-  return roots.some((root) => [root, realTarget(root, "/")].some((path) => path.length > 1 && command.includes(path)));
 }
 
 /**

@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CARD_LIMIT, claudeWriteGuard, codexSandbox, contextCard, guardDecision, shellWrites } from "./pkm-guard.ts";
+import { CARD_LIMIT, claudeWriteGuard, codexSandbox, contextCard, guardDecision, shellWriteOps, shellWrites, vaultLines } from "./pkm-guard.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -70,6 +70,88 @@ describe("write guard", () => {
     const allowed = [`cat ${q(join(vault, "01. Inbox/a.md"))}`, `ls ${q(vault)} 2>/dev/null`, `cp ${q(join(vault, "a.md"))} ./copy.md`, `rg 수업 ${q(vault)} > results.txt`, `grep -r x link-to-vault | head`];
     for (const command of allowed) expect(guardDecision("Bash", { command }, work, [vault]), command).toBeNull();
     expect(shellWrites("echo a 2>/dev/null >out.txt && cp a b c/")).toEqual(["out.txt", "c/"]);
+  });
+
+  // 0.6.4 (the owner, 2026-12-16): "내 볼트에 방금 만든 마크다운 갖다 놔" must work — a new file may be put in the vault;
+  // a note that is there is never changed, moved or removed.
+  it("새 파일만: a file tool may make a new file in the vault, never touch one that is there", () => {
+    const { vault, work } = place();
+    writeFileSync(join(vault, "01. Inbox/old.md"), "사람이 쓴 노트");
+    expect(guardDecision("Write", { file_path: join(vault, "01. Inbox/new.md") }, work, [vault], "add")).toBeNull();
+    expect(guardDecision("Write", { file_path: "link-to-vault/새 폴더/new.md" }, work, [vault], "add")).toBeNull();
+    expect(guardDecision("Write", { file_path: join(vault, "01. Inbox/old.md") }, work, [vault], "add")).toContain("이미 있는 노트");
+    expect(guardDecision("Edit", { file_path: join(vault, "01. Inbox/old.md") }, work, [vault], "add")).toContain("이미 있는 노트");
+    expect(guardDecision("Edit", { file_path: join(vault, "01. Inbox/new.md") }, work, [vault], "add")).not.toBeNull();
+    expect(guardDecision("NotebookEdit", { notebook_path: join(vault, "x.ipynb") }, work, [vault], "add")).not.toBeNull();
+    // 읽기만 is what it was; 모두 guards nothing of the vault.
+    expect(guardDecision("Write", { file_path: join(vault, "01. Inbox/new.md") }, work, [vault], "none")).toContain("읽기 전용");
+    expect(guardDecision("Edit", { file_path: join(vault, "01. Inbox/old.md") }, work, [vault], "all")).toBeNull();
+  });
+
+  it("새 파일만: a command may put something new in the vault, not replace, change, move or remove what is there", () => {
+    const { vault, work } = place();
+    const inbox = join(vault, "01. Inbox");
+    writeFileSync(join(inbox, "old.md"), "사람이 쓴 노트");
+    writeFileSync(join(work, "result.md"), "방금 만든 것");
+    mkdirSync(join(work, "묶음"));
+    const q = (path: string) => `"${path}"`;
+    const allowed = [
+      `cp result.md ${q(join(inbox, "result.md"))}`,
+      `cp result.md ${q(inbox)}/`,
+      `cp result.md ${q(inbox)}`,
+      `cp -r 묶음 ${q(inbox)}/`,
+      `mv result.md ${q(join(inbox, "moved.md"))}`,
+      `mkdir -p ${q(inbox)} && cp result.md ${q(join(inbox, "result.md"))}`,
+      `mkdir -p ${q(join(vault, "새 폴더/하위"))}`,
+      `echo 안녕 > ${q(join(inbox, "hello.md"))}`,
+      `cat result.md >> link-to-vault/appended-new.md`,
+      `printf x | tee ${q(join(vault, "t.md"))}`,
+      `cat ${q(join(inbox, "old.md"))}`,
+    ];
+    for (const command of allowed) expect(guardDecision("Bash", { command }, work, [vault], "add"), command).toBeNull();
+    const denied = [
+      `echo 덮어쓰기 > ${q(join(inbox, "old.md"))}`,
+      `cat x >> ${q(join(inbox, "old.md"))}`,
+      `cp result.md ${q(join(inbox, "old.md"))}`,
+      `cp ${q(join(work, "old.md"))} ${q(inbox)}/`,
+      `mv ${q(join(inbox, "old.md"))} ./old.md`,
+      `mv ${q(join(inbox, "old.md"))} ${q(join(inbox, "renamed.md"))}`,
+      `rm ${q(join(inbox, "old.md"))}`,
+      `rm -rf ${q(inbox)}`,
+      `sed -i 's/a/b/' ${q(join(inbox, "old.md"))}`,
+      `touch ${q(join(inbox, "old.md"))}`,
+      `rsync -a 묶음/ ${q(inbox)}/`,
+      `git -C ${q(vault)} commit -am x`,
+      `tar -xf a.tar -C ${q(inbox)}`,
+    ];
+    for (const command of denied) expect(guardDecision("Bash", { command }, work, [vault], "add"), command).toContain("이미 있는 노트");
+    // What the commands write, with how (the paths are the ones `shellWrites` gave before).
+    expect(shellWriteOps("echo a 2>/dev/null >out.txt && cp a b c/")).toEqual([{ target: "out.txt", kind: "create", program: ">" }, { target: "c/", kind: "create", program: "cp", sources: ["a", "b"] }]);
+    expect(shellWriteOps("mv a b")).toEqual([{ target: "a", kind: "change", program: "mv" }, { target: "b", kind: "create", program: "mv", sources: ["a"] }]);
+    expect(shellWrites("rm a && mkdir b && sed -i s/x/y/ c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("the card says what the vault setting lets an engine do", () => {
+    expect(vaultLines("/v", "none").join("\n")).toContain("읽기 전용");
+    expect(vaultLines("/v", "none")[1]).toContain("만들거나 고치거나 지우지 마세요");
+    expect(vaultLines("/v", "add")[1]).toContain("사람이 시키면 볼트에 새 파일을 넣을 수 있습니다");
+    expect(vaultLines("/v", "add")[1]).toContain("이미 있는 노트는 고치거나 지우거나 옮기지 마세요");
+    expect(vaultLines("/v", "all")[1]).toContain("사람이 시켰을 때만");
+    const card = contextCard({ title: "t", folders: [], cwd: "/w", vault: "/v", pinned: [], vaultWrite: "add" });
+    expect(card).toContain("새 파일을 넣을 수 있습니다");
+    expect(card).not.toContain("읽기 전용");
+  });
+
+  it("the hook follows the setting as it is now, not as it was when the conversation started", async () => {
+    const { vault, work } = place();
+    let policy: "none" | "add" | "all" = "none";
+    const hook = claudeWriteGuard([vault], () => policy).hooks[0]!;
+    const base = { session_id: "s", transcript_path: "/t", cwd: work, hook_event_name: "PreToolUse" as const, tool_use_id: "t1" };
+    const signal = new AbortController().signal;
+    const write = { ...base, tool_name: "Write", tool_input: { file_path: join(vault, "x.md"), content: "x" } } as never;
+    expect(await hook(write, "t1", { signal })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    policy = "add";
+    expect(await hook(write, "t1", { signal })).toEqual({});
   });
 
   it("answers as a PreToolUse hook: deny with the reason, nothing otherwise", async () => {

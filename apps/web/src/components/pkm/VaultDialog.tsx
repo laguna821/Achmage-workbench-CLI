@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { DEFAULT_VAULT_WRITE, VAULT_WRITES, VAULT_WRITE_HINT, VAULT_WRITE_LABEL } from "@workbench/contracts";
+import { Segmented } from "../ui/Hig.tsx";
 import { Icon } from "../Icon.tsx";
 import { usePkm } from "./PkmContext.tsx";
 import { PathDetail, SettingsRow } from "../SettingsSheet.tsx";
@@ -45,7 +47,7 @@ export function VaultDialog({ pickFolder }: { pickFolder: (() => Promise<string 
           </button>
         </header>
         <p className="sheet-hint">
-          볼트는 읽기 전용 거울로 붙습니다. 폴더 색·아이콘·고정은 Notebook Navigator 설정을, 묶음 테두리는 테두리 애드온 설정을 그대로 씁니다. Workbench는 볼트에 쓰지 않습니다.
+          볼트는 거울로 붙습니다. 폴더 색·아이콘·고정은 Notebook Navigator 설정을, 묶음 테두리는 테두리 애드온 설정을 그대로 씁니다. Workbench 자신은 볼트의 노트를 고치지 않습니다.
         </p>
         {status?.suggested && status.suggested !== status.path ? (
           <button type="button" className="pkm-suggest" disabled={busy} onClick={() => void connect(status.suggested!)}>
@@ -56,6 +58,11 @@ export function VaultDialog({ pickFolder }: { pickFolder: (() => Promise<string 
             </span>
             <span className="pkm-suggest-action">이 볼트 연결</span>
           </button>
+        ) : null}
+        {status?.path ? (
+          <SettingsRow className="pkm-vault-write" label="AI가 볼트에 쓰기" hint={VAULT_WRITE_HINT[status.write ?? DEFAULT_VAULT_WRITE]}
+            control={<Segmented label="AI가 볼트에 쓰기" value={status.write ?? DEFAULT_VAULT_WRITE} onChange={(next) => pkm.setVaultWrite(next)}
+              options={VAULT_WRITES.map((value) => ({ value, label: VAULT_WRITE_LABEL[value] }))} />} />
         ) : null}
         <form
           className="pkm-path-form"

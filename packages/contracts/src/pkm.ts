@@ -35,9 +35,26 @@ export type VaultBorders = {
   suppressNested: boolean;
 };
 
+/**
+ * What engines may write in the attached vault (0.6.4, the owner 2026-12-16): nothing; new files and folders only
+ * (the default — a note asked for can be put there, a note that is there is never changed, moved or removed); or anything.
+ */
+export type VaultWrite = "none" | "add" | "all";
+export const VAULT_WRITES: VaultWrite[] = ["none", "add", "all"];
+export const VAULT_WRITE_LABEL: Record<VaultWrite, string> = { none: "읽기만", add: "새 파일만", all: "모두" };
+export const VAULT_WRITE_HINT: Record<VaultWrite, string> = {
+  none: "AI는 볼트를 읽기만 합니다. 볼트에 넣어 달라는 요청은 거절됩니다.",
+  add: "AI가 볼트에 새 파일과 폴더를 넣을 수 있습니다. 이미 있는 노트는 고치거나 옮기거나 지우지 못합니다.",
+  all: "AI가 볼트의 노트를 고치고 지울 수도 있습니다. Workbench는 볼트를 지키지 않습니다.",
+};
+export const DEFAULT_VAULT_WRITE: VaultWrite = "add";
+export const isVaultWrite = (value: unknown): value is VaultWrite => value === "none" || value === "add" || value === "all";
+
 export type VaultStatus = {
   /** The attached vault folder, or null. */
   path: string | null;
+  /** What engines may write there (absent from a gateway before 0.6.4, which let them write nothing). */
+  write?: VaultWrite;
   name: string | null;
   /** Why the vault cannot be shown (missing folder…), or null. */
   problem: string | null;

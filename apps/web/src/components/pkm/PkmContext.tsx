@@ -33,6 +33,8 @@ export type PkmApi = {
   dialog: PkmDialog | null;
   setDialog: (dialog: PkmDialog | null) => void;
   attach: (path: string) => Promise<boolean>;
+  /** 0.6.4: what engines may write in the vault (읽기만 / 새 파일만 / 모두). */
+  setVaultWrite: (value: import("@workbench/contracts").VaultWrite) => void;
   detach: () => void;
   rescan: () => void;
   onToast: (message: string | PkmToast) => void;
@@ -190,6 +192,11 @@ export function PkmProvider({
         return false;
       }
     },
+    setVaultWrite: (value) =>
+      void client
+        .setVaultWrite(value)
+        .then(() => client.tree().then(setTree))
+        .catch(fail),
     detach: () =>
       void client
         .detach()

@@ -44,7 +44,15 @@ export async function handlePkm(pkm: Pkm, req: IncomingMessage, res: ServerRespo
   const query = (name: string) => url.searchParams.get(name) ?? "";
   if (method === "GET" && path === "/state") return (sendJson(res, 200, await pkm.state()), true);
   if (method === "GET" && path === "/tags") return (sendJson(res, 200, pkm.vaultTags()), true);
-  if (method === "GET" && path === "/vault/tree") return (sendJson(res, 200, pkm.vault.tree()), true);
+  if (method === "GET" && path === "/vault/tree") {
+    const tree = pkm.vault.tree();
+    return (sendJson(res, 200, { ...tree, status: { ...tree.status, write: pkm.vaultWrite() } }), true);
+  }
+  // 0.6.4: what engines may write in the vault (읽기만 / 새 파일만 / 모두).
+  if (method === "PUT" && path === "/vault/write") {
+    const body = await readJson(req);
+    return (sendJson(res, 200, pkm.setVaultWrite(body.value)), true);
+  }
   if (method === "PUT" && path === "/vault") {
     const body = await readJson(req);
     return (sendJson(res, 200, pkm.attachVault(typeof body.path === "string" ? body.path : null)), true);
@@ -52,7 +60,7 @@ export async function handlePkm(pkm: Pkm, req: IncomingMessage, res: ServerRespo
   if (method === "DELETE" && path === "/vault") return (sendJson(res, 200, pkm.attachVault(null)), true);
   if (method === "POST" && path === "/vault/rescan") {
     pkm.vault.rescan(true);
-    return (sendJson(res, 200, pkm.vault.status()), true);
+    return (sendJson(res, 200, pkm.vaultStatus()), true);
   }
   if (method === "GET" && path === "/cards") return (sendJson(res, 200, await pkm.cards(cardTarget(url))), true);
   if (method === "GET" && path === "/vault/note") return (sendJson(res, 200, pkm.note(query("path"))), true);

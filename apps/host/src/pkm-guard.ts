@@ -1,6 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { HookCallbackMatcher, HookInput } from "@anthropic-ai/claude-agent-sdk";
 import type { AccessMode } from "@workbench/contracts";
 
@@ -32,7 +32,7 @@ function clip(text: string, limit: number) {
  * notes pinned to the work. The general context (decisions, research) already comes from the
  * Achmage hooks.
  */
-export function contextCard(input: { title: string; folders: string[]; cwd: string; vault: string | null; pinned: string[]; project?: CardProject | null; hidden?: string[]; find?: string | null }) {
+export function contextCard(input: { title: string; folders: string[]; cwd: string; vault: string | null; pinned: string[]; project?: CardProject | null; hidden?: string[]; find?: string | null; vaultWrite?: VaultWritePolicy }) {
   const head = [
     "[Achmage Workbench 맥락 카드]",
     `작업: ${input.title}${input.folders.length ? ` · 분류: ${input.folders.join(" / ")}` : ""}`,
@@ -45,10 +45,7 @@ export function contextCard(input: { title: string; folders: string[]; cwd: stri
     if (facts.length) head.push(clip(facts.join(" · "), 240));
   }
   if (input.vault) {
-    head.push(
-      `옵시디언 볼트(사람 원본, 읽기 전용): ${input.vault}`,
-      "- 관련 노트는 볼트에서 찾아 읽어도 됩니다. 볼트 안에는 파일을 만들거나 고치거나 지우지 마세요(Workbench가 막습니다).",
-    );
+    head.push(...vaultLines(input.vault, input.vaultWrite ?? "none"));
     // The user hid these in Notebook Navigator: hidden from engines too (decision 2026-10-29).
     if (input.hidden?.length) head.push(clip(`- 사용자가 숨긴 폴더·파일(읽지도 찾지도 마세요): ${input.hidden.join(", ")}`, 360));
   }
@@ -84,6 +81,29 @@ export function contextCard(input: { title: string; folders: string[]; cwd: stri
   return card;
 }
 
+/**
+ * What engines may write in the vault (0.6.4, the owner 2026-12-16: "급할 때 쓰기가 안 되니까"): `none` — nothing, as
+ * before; `add` — new files and folders only (the default: a note asked for can be put there, a note that is there is
+ * never changed, moved or removed); `all` — the vault is not guarded.
+ */
+export type VaultWritePolicy = "none" | "add" | "all";
+
+/** The card's two lines about the vault, in the words of what Workbench enforces. */
+export function vaultLines(vault: string, policy: VaultWritePolicy): string[] {
+  if (policy === "add") return [
+    `옵시디언 볼트(사람 원본): ${vault}`,
+    "- 관련 노트는 볼트에서 찾아 읽어도 됩니다. 사람이 시키면 볼트에 새 파일을 넣을 수 있습니다. 이미 있는 노트는 고치거나 지우거나 옮기지 마세요(Workbench가 막습니다).",
+  ];
+  if (policy === "all") return [
+    `옵시디언 볼트(사람 원본): ${vault}`,
+    "- 관련 노트는 볼트에서 찾아 읽어도 됩니다. 볼트에 쓰는 일은 사람이 시켰을 때만 하고, 이미 있는 노트를 고치거나 지우기 전에는 무엇을 바꾸는지 먼저 말하세요.",
+  ];
+  return [
+    `옵시디언 볼트(사람 원본, 읽기 전용): ${vault}`,
+    "- 관련 노트는 볼트에서 찾아 읽어도 됩니다. 볼트 안에는 파일을 만들거나 고치거나 지우지 마세요(Workbench가 막습니다).",
+  ];
+}
+
 /** The real path of a file or of its nearest existing folder (a link cannot hide the vault). */
 function realish(path: string) {
   let at = path;
@@ -112,7 +132,7 @@ const WRITES_ALL = new Set(["rm", "rmdir", "mkdir", "touch", "truncate", "chmod"
 const WRITES_LAST = new Set(["cp", "rsync", "install", "scp"]);
 
 /** Shell words of one simple command: quotes keep spaces, adjacent pieces join (`"a b"/c`). */
-function shellWords(segment: string) {
+export function shellWords(segment: string) {
   const words: string[] = [];
   let current = "";
   let quote: string | null = null;
@@ -139,34 +159,52 @@ function shellWords(segment: string) {
   return words;
 }
 
+/** Commands that make their path arguments when they are not there (and leave what is there, or touch it). */
+const MAKES = new Set(["mkdir", "touch", "ln"]);
+/** Copy-like commands whose destination may be a folder the sources' names land in. */
+const INTO_FOLDER = new Set(["cp", "install", "mv"]);
+
 /**
- * The paths a shell command writes, as far as can be told from its text (best effort: a script
+ * One thing a shell command writes: `create` makes the path (replacing what is there); `change` alters or removes
+ * something that is there. `sources`: for cp / mv / install, what is copied or moved to the path.
+ */
+export type ShellWrite = { target: string; kind: "create" | "change"; program: string; sources?: string[] };
+
+/**
+ * What a shell command writes, as far as can be told from its text (best effort: a script
  * or an interpreter can always write more): redirections, `tee`, `dd of=`, `sed -i`, the
  * arguments of rm/mv/mkdir/touch…, the destination of cp/rsync, the targets of `git -C`.
  */
-export function shellWrites(command: string): string[] {
-  const targets: string[] = [];
+export function shellWriteOps(command: string): ShellWrite[] {
+  const ops: ShellWrite[] = [];
   for (const segment of command.split(/&&|\|\||[;|\n]/)) {
     const redirect = /(^|[^<0-9&])[0-9&]?>{1,2}\s*((?:"[^"]*"|'[^']*'|[^\s;&|"'])+)/g;
-    for (const match of segment.matchAll(redirect)) targets.push(shellWords(match[2]!)[0] ?? "");
+    for (const match of segment.matchAll(redirect)) ops.push({ target: shellWords(match[2]!)[0] ?? "", kind: "create", program: ">" });
     const words = shellWords(segment.replace(redirect, "$1 ")).filter((word) => !/^[A-Z_][A-Z0-9_]*=/.test(word));
     let at = 0;
     while (words[at] === "sudo" || words[at] === "env" || words[at] === "command" || words[at] === "nohup") at += 1;
     const name = (words[at] ?? "").split("/").pop() ?? "";
     const args = words.slice(at + 1).filter((word) => word && !word.startsWith("-"));
-    if (name === "tee" || WRITES_ALL.has(name)) targets.push(...args);
-    else if (WRITES_LAST.has(name) && args.length >= 2) targets.push(args.at(-1)!);
-    else if (name === "dd") targets.push(...words.filter((word) => word.startsWith("of=")).map((word) => word.slice(3)));
-    else if ((name === "sed" || name === "perl") && words.some((word) => /^-[a-zA-Z]*i/.test(word))) targets.push(...args.slice(1));
+    if (name === "tee") ops.push(...args.map((target) => ({ target, kind: "create" as const, program: name })));
+    else if (name === "mv" && args.length >= 2) ops.push(...args.slice(0, -1).map((target) => ({ target, kind: "change" as const, program: name })), { target: args.at(-1)!, kind: "create", program: name, sources: args.slice(0, -1) });
+    else if (WRITES_ALL.has(name)) ops.push(...args.map((target) => ({ target, kind: MAKES.has(name) ? ("create" as const) : ("change" as const), program: name })));
+    else if (WRITES_LAST.has(name) && args.length >= 2) ops.push({ target: args.at(-1)!, kind: "create", program: name, ...(INTO_FOLDER.has(name) ? { sources: args.slice(0, -1) } : {}) });
+    else if (name === "dd") ops.push(...words.filter((word) => word.startsWith("of=")).map((word) => ({ target: word.slice(3), kind: "create" as const, program: name })));
+    else if ((name === "sed" || name === "perl") && words.some((word) => /^-[a-zA-Z]*i/.test(word))) ops.push(...args.slice(1).map((target) => ({ target, kind: "change" as const, program: name })));
     else if (name === "git") {
       const dir = words[words.indexOf("-C") + 1];
-      if (words.includes("-C") && dir && /^(checkout|commit|apply|reset|restore|mv|rm|stash|pull|merge|clean|switch|add|init|clone)$/.test(args.find((word) => word !== dir) ?? "")) targets.push(dir);
+      if (words.includes("-C") && dir && /^(checkout|commit|apply|reset|restore|mv|rm|stash|pull|merge|clean|switch|add|init|clone)$/.test(args.find((word) => word !== dir) ?? "")) ops.push({ target: dir, kind: "change", program: name });
     } else if (name === "unzip" || name === "tar") {
       const flag = words.findIndex((word) => word === "-d" || word === "-C");
-      if (flag >= 0 && words[flag + 1]) targets.push(words[flag + 1]!);
+      if (flag >= 0 && words[flag + 1]) ops.push({ target: words[flag + 1]!, kind: "change", program: name });
     }
   }
-  return targets.filter((target) => target && target !== "/dev/null" && !target.startsWith("/dev/fd/") && !target.startsWith("&"));
+  return ops.filter((op) => op.target && op.target !== "/dev/null" && !op.target.startsWith("/dev/fd/") && !op.target.startsWith("&"));
+}
+
+/** The paths a shell command writes (`shellWriteOps`, the paths only). */
+export function shellWrites(command: string): string[] {
+  return shellWriteOps(command).map((op) => op.target);
 }
 
 /**
@@ -192,34 +230,65 @@ export function labelledHit(paths: string[], cwd: string, roots: GuardRoot[]): {
   return null;
 }
 
+/** The refusal lines for a write into the vault (the first is what 0.6.3 said). */
+const READ_ONLY_FILE = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}`;
+const READ_ONLY_SHELL = (target: string) => `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${target}`;
+export const VAULT_ADD_ONLY = "볼트에 이미 있는 노트는 고치거나 지우지 않습니다. 새 파일로는 넣을 수 있습니다";
+
+/**
+ * 새 파일만 (`add`): the command only makes something that is not there yet. Into a folder that is there, the names of
+ * what is copied or moved in must be new; `mkdir` of a folder that is there changes nothing and goes.
+ */
+function addsOnly(op: ShellWrite, at: (path: string) => string): boolean {
+  if (op.kind !== "create") return false;
+  const target = at(op.target);
+  if (!existsSync(target)) return true;
+  let folder = false;
+  try { folder = statSync(target).isDirectory(); } catch { return false; }
+  if (!folder) return false;
+  if (op.program === "mkdir") return true;
+  return Boolean(op.sources?.length) && op.sources!.every((source) => !existsSync(join(target, basename(source))));
+}
+
 /**
  * Why a tool use must not run (it writes under a protected root), or null. File tools are checked
  * by their target path; a shell command when it names a protected root and looks like a write.
+ * `policy` (0.6.4) is for the plain roots (the vault): `add` lets a new file or folder be made there, `all` does not
+ * guard them. A labelled root (an expert's own files) is refused whatever the policy.
  */
-export function guardDecision(toolName: string, toolInput: unknown, cwd: string, roots: ProtectedRoot[]): string | null {
+export function guardDecision(toolName: string, toolInput: unknown, cwd: string, roots: ProtectedRoot[], policy: VaultWritePolicy = "none"): string | null {
   if (!roots.length) return null;
   const input = (toolInput && typeof toolInput === "object" ? toolInput : {}) as Record<string, unknown>;
   const labelled = roots.filter((root): root is GuardRoot => typeof root !== "string");
-  const real = roots.filter((root): root is string => typeof root === "string").map((root) => realish(resolve(root)));
-  const hit = (path: string) => real.find((root) => inside(root, realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())))));
+  const real = policy === "all" ? [] : roots.filter((root): root is string => typeof root === "string").map((root) => realish(resolve(root)));
+  const at = (path: string) => realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())));
+  const hit = (path: string) => real.find((root) => inside(root, at(path)));
   const files = (FILE_TOOLS[toolName] ?? []).map((key) => input[key]).filter((target): target is string => typeof target === "string" && Boolean(target));
-  const shell = toolName === "Bash" && typeof input.command === "string" ? shellWrites(input.command) : [];
-  const own = labelledHit([...files, ...shell], cwd, labelled);
+  const shell = toolName === "Bash" && typeof input.command === "string" ? shellWriteOps(input.command) : [];
+  const own = labelledHit([...files, ...shell.map((op) => op.target)], cwd, labelled);
   if (own) return `${own.reason}: ${own.path}`;
-  for (const target of files) if (hit(target)) return `볼트(사람 원본)는 읽기 전용입니다. Workbench가 이 쓰기를 막았습니다: ${target}`;
-  const written = shell.find((target) => hit(target));
-  if (written) return `볼트(사람 원본)는 읽기 전용입니다. 볼트에 쓰는 명령은 Workbench가 막습니다(읽기는 됩니다): ${written}`;
+  for (const target of files) {
+    if (!hit(target)) continue;
+    // A new file made with the Write tool is the one thing 새 파일만 lets a file tool do there.
+    if (policy === "add" && toolName === "Write" && !existsSync(at(target))) continue;
+    return policy === "add" ? `${VAULT_ADD_ONLY}: ${target}` : READ_ONLY_FILE(target);
+  }
+  for (const op of shell) {
+    if (!hit(op.target)) continue;
+    if (policy === "add" && addsOnly(op, at)) continue;
+    return policy === "add" ? `${VAULT_ADD_ONLY}: ${op.target}` : READ_ONLY_SHELL(op.target);
+  }
   return null;
 }
 
 /** The PreToolUse hook Claude sessions get: writes under the vault are denied before they run (any access). */
-export function claudeWriteGuard(roots: ProtectedRoot[]): HookCallbackMatcher {
+export function claudeWriteGuard(roots: ProtectedRoot[], policy: () => VaultWritePolicy = () => "none"): HookCallbackMatcher {
   return {
     matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash",
     hooks: [
       async (input: HookInput) => {
         if (input.hook_event_name !== "PreToolUse") return {};
-        const reason = guardDecision(input.tool_name, input.tool_input, input.cwd, roots);
+        const reason = guardDecision(input.tool_name, input.tool_input, input.cwd, roots, policy());
         return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } } : {};
       },
     ],

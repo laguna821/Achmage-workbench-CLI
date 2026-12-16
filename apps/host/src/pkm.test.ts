@@ -233,6 +233,40 @@ describe("context card and write guard", () => {
   });
 });
 
+describe("what engines may write in the vault (0.6.4)", () => {
+  it("새 파일만 unless the person chose otherwise; the choice is kept, said on the card and followed by a conversation already open", async () => {
+    const { pkm, manager, vault } = setup();
+    const work = manager.createWork({ title: "갖다 놓기" });
+    const session = { ...manager.createSession(work.id, { provider: "claude" }), access: "full" as const };
+    expect(pkm.vaultWrite()).toBe("add");
+    expect((await pkm.state()).vault.write).toBe("add");
+    const launch = pkm.claudeLaunch(session, manager.view.works.get(work.id)!);
+    expect(launch.append).toContain("사람이 시키면 볼트에 새 파일을 넣을 수 있습니다");
+    const hook = launch.hooks!.PreToolUse![0]!.hooks[0]!;
+    const base = { session_id: "s", transcript_path: "/t", cwd: manager.view.works.get(work.id)!.cwd, hook_event_name: "PreToolUse" as const, tool_use_id: "t1" };
+    const signal = new AbortController().signal;
+    const use = (tool_name: string, file_path: string) => hook({ ...base, tool_name, tool_input: { file_path, content: "x" } } as never, "t1", { signal });
+    const fresh = join(vault, "방금 만든 것.md");
+    const old = join(vault, "20. Information (I)/수업 설계.md");
+    // A new file may be made; a note that is there may not be changed.
+    expect(await use("Write", fresh)).toEqual({});
+    expect(await use("Edit", old)).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect(await use("Write", old)).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    // 읽기만: as it was before 0.6.4 — the same hook, without a new conversation.
+    expect(pkm.setVaultWrite("none").write).toBe("none");
+    expect(await use("Write", fresh)).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect(pkm.claudeLaunch(session, manager.view.works.get(work.id)!).append).toContain("읽기 전용");
+    expect(pkm.protectedRoots().length).toBeGreaterThan(0);
+    // 모두: the vault is not guarded (the same hook lets a change through; Codex and Gemini are given no vault roots).
+    pkm.setVaultWrite("all");
+    expect(await use("Edit", old)).toEqual({});
+    expect(pkm.protectedRoots()).toEqual([]);
+    expect(pkm.codexLaunch({ ...session, provider: "codex", access: "auto" }, manager.view.works.get(work.id)!)).toMatchObject({ readOnly: false, excludeTmp: false });
+    expect(() => pkm.setVaultWrite("everything")).toThrow();
+    expect(pkm.vaultWrite()).toBe("all");
+  });
+});
+
 describe("notes the engines read by themselves", () => {
   it("counts the sessions whose engine read a vault note (apart from notes attached), never hidden ones, once per session", async () => {
     const { pkm, manager, vault, dir } = setup();

@@ -9,9 +9,10 @@ const ACCESS_ICON: Record<AccessMode, IconName> = { ask: "shield", auto: "bolt",
 function accessHelp(mode: AccessMode, provider: Provider) {
   if (mode === "ask") return "명령을 실행하거나 파일을 바꾸기 전에 매번 묻습니다.";
   if (mode === "full") return provider === "gemini"
-    ? "묻지 않고 진행합니다. Workbench가 확인 요청에 대신 답하고, 볼트 안의 파일 수정은 거절합니다."
+    ? "묻지 않고 진행합니다. 작업 폴더 밖의 파일과 인터넷까지 쓰며, Workbench가 확인 요청에 대신 답합니다."
     : "묻지 않고 진행합니다. 작업 폴더 밖의 파일과 인터넷까지 씁니다.";
-  if (provider === "gemini") return "작업 폴더 안의 파일 수정은 묻지 않고, 명령을 실행할 때는 묻습니다.";
+  // 0.6.4: with Gemini the gateway answers in the person's place where agy would ask about every command.
+  if (provider === "gemini") return "작업 폴더 안에서는 묻지 않고, 인터넷으로 나가거나 폴더 밖에 쓰거나 되돌리기 어려운 명령만 묻습니다.";
   return provider === "codex"
     ? "작업 폴더 안에서는 묻지 않고, 폴더 밖이나 인터넷을 쓸 때만 묻습니다."
     : "파일 수정은 묻지 않고, 명령을 실행할 때만 묻습니다.";
