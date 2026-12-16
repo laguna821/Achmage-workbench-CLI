@@ -15,8 +15,8 @@ import { DesignRecovery } from "./recovery";
 import { DooryCredit } from "./credit";
 import type { FontFamily } from "@/types/api";
 import type { EditorEngine } from "@/editor/engine/editor";
-// Panels that need a doory server (template and element catalogues, brand kits) are left out.
-for (const id of ["templates", "elements", "brand"]) panels.unregister(id);
+// Panels that need a doory server (template and element catalogues, brand kits, video clips) are left out.
+for (const id of ["templates", "elements", "brand", "videos"]) panels.unregister(id);
 
 export type DesignInit = { token: string; artifactId: string; revision: number | null; readOnly: boolean; access?: DocumentAccess; relay?: boolean };
 
