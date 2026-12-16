@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TranscriptItem } from "@workbench/contracts";
+import { STEER_REFUSAL_LINE, type Session, type TranscriptItem } from "@workbench/contracts";
 import { Composer } from "./Composer.tsx";
+import { QueuedList } from "./WorkView.tsx";
 import { toBlocks } from "./Transcript.tsx";
 
 // These scenarios exercise desktop keyboard behavior; JSDOM has no media-query API.
@@ -42,6 +43,48 @@ describe("Composer", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("끝나면", "queue"));
     expect(screen.getByRole("button", { name: "중단" })).toBeTruthy();
+  });
+
+  it("Ctrl/Cmd+Enter cuts in while a turn runs (it waited before); Alt+Enter always waits for the end (0.6.4 K2)", async () => {
+    const onSend = vi.fn(async () => true);
+    render(<Composer draftKey="busy-mod" placeholder="입력" busy steerable onSend={onSend} onStop={() => undefined} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "지금 바로" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("지금 바로", "auto"));
+    fireEvent.change(input, { target: { value: "맥에서도" } });
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("맥에서도", "auto"));
+    fireEvent.change(input, { target: { value: "끝나고" } });
+    fireEvent.keyDown(input, { key: "Enter", altKey: true, ctrlKey: true });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("끝나고", "queue"));
+  });
+
+  it("follows 작업 중 Enter: 멈추고 바로 보내기 or 끝나면 보내기 on Enter, with its key and status line (0.6.4 K3)", async () => {
+    const onSend = vi.fn(async () => true);
+    const { rerender } = render(<Composer draftKey="busy-enter" placeholder="입력" busy steerable enterWhileBusy="interrupt" onSend={onSend} onStop={() => undefined} />);
+    const input = screen.getByRole("textbox");
+    expect(document.querySelector(".composer-status")!.textContent).toContain("Enter 멈추고 바로 보내기");
+    fireEvent.change(input, { target: { value: "이것부터" } });
+    expect(screen.getByRole("button", { name: "멈추고 바로 보내기" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("이것부터", "interrupt"));
+    fireEvent.change(input, { target: { value: "끼워 넣기" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("끼워 넣기", "auto"));
+    rerender(<Composer draftKey="busy-enter" placeholder="입력" busy steerable enterWhileBusy="queue" onSend={onSend} onStop={() => undefined} />);
+    expect(document.querySelector(".composer-status")!.textContent).toContain("Enter 끝나면 보내기");
+    fireEvent.change(input, { target: { value: "나중에" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("나중에", "queue"));
+    fireEvent.change(input, { target: { value: "지금" } });
+    fireEvent.click(screen.getByRole("button", { name: "끼어들기" }));
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("지금", "auto"));
+    // Idle, Enter simply sends.
+    rerender(<Composer draftKey="busy-enter" placeholder="입력" busy={false} enterWhileBusy="interrupt" onSend={onSend} />);
+    fireEvent.change(input, { target: { value: "한가할 때" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(onSend).toHaveBeenLastCalledWith("한가할 때", "auto"));
   });
 
   it("keeps the draft per key", () => {
@@ -96,5 +139,31 @@ describe("toBlocks", () => {
     ];
     const blocks = toBlocks(items);
     expect(blocks.map((block) => block.type)).toEqual(["user", "assistant", "work", "assistant"]);
+  });
+});
+
+// 0.6.4 K2: the waiting list says why a cut-in waits, and offers to stop and send first.
+describe("the waiting list while the engine works", () => {
+  const session = { id: "s", archivedAt: null, status: "running", queued: [
+    { id: "q1", text: "카드 뒤에 보낼 말", refs: [], create: null, at: 1, after: "approval" },
+    { id: "q2", text: "끝나면 보낼 말", refs: [], create: null, at: 2 },
+  ] } as unknown as Session;
+
+  it("names the reason under the row, and offers 지금 끼어들기 and 멈추고 바로 보내기", () => {
+    const actions = { send: vi.fn(), interrupt: vi.fn(), cancel: vi.fn(), edit: vi.fn() };
+    render(<QueuedList session={session} busy actions={actions as never} />);
+    const [first, second] = screen.getAllByRole("listitem");
+    expect(first!.textContent).toContain(STEER_REFUSAL_LINE.approval);
+    expect(second!.textContent).not.toContain("끼어들 수 없습니다");
+    fireEvent.click(screen.getAllByRole("button", { name: "지금 끼어들기" })[1]!);
+    expect(actions.send).toHaveBeenCalledWith(session, "q2");
+    fireEvent.click(screen.getAllByRole("button", { name: "멈추고 바로 보내기" })[1]!);
+    expect(actions.interrupt).toHaveBeenCalledWith(session, "q2");
+  });
+
+  it("offers no stop while nothing runs", () => {
+    render(<QueuedList session={{ ...session, status: "idle" } as Session} busy={false} actions={{ send: vi.fn(), interrupt: vi.fn(), cancel: vi.fn(), edit: vi.fn() } as never} />);
+    expect(screen.queryByRole("button", { name: "멈추고 바로 보내기" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "지금 보내기" })).toHaveLength(2);
   });
 });

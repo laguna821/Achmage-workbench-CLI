@@ -979,7 +979,7 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
               parseRefs(body.refs),
               null,
               parseCreate(body.create),
-              body.mode === "steer" || body.mode === "queue" ? body.mode : "auto",
+              body.mode === "steer" || body.mode === "queue" || body.mode === "interrupt" ? body.mode : "auto",
               {
                 attachments: parseAttachments(body.attachments),
                 plan: body.plan === true,
@@ -1001,7 +1001,11 @@ export function createHttpServer(manager: SessionManager, bus: EventBus, options
             const body = await readJson(req);
             return sendJson(res, 200, manager.shown(manager.updateQueued(sessionId, queuedId, String(body.text ?? ""))));
           }
-          if (method === "POST" && parts[4] === "send") return sendJson(res, 202, await manager.sendQueued(sessionId, queuedId));
+          if (method === "POST" && parts[4] === "send") {
+            // 0.6.4 K1: `{ mode: "interrupt" }` is 「멈추고 바로 보내기」; no body is 「지금 끼어들기」 / 「지금 보내기」.
+            const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+            return sendJson(res, 202, await manager.sendQueued(sessionId, queuedId, body.mode === "interrupt" ? "interrupt" : "steer"));
+          }
         }
         if (method === "POST" && parts[2] === "interrupt") {
           await manager.interrupt(sessionId);

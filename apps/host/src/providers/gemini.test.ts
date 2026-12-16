@@ -22,6 +22,8 @@ let items: Map<string, TranscriptItem[]>;
 let sessions: Map<string, Partial<Session>>;
 let statuses: ProviderStatus[];
 let dropped: string[][];
+/** 0.6.4 K1: the dropped steers reported as "the engine turned it away, nobody stopped anything". */
+let endedDrops: string[][];
 let spawned: { args: string[]; env: NodeJS.ProcessEnv }[];
 let adapters: GeminiAdapter[];
 /** 0.6.3 G2: what the adapter told the picture cards, in order (with the turn ends, to see which came first). */
@@ -44,7 +46,7 @@ const sink = (): AdapterSink => ({
   },
   updateSession: (id, patch) => sessions.set(id, { ...sessions.get(id), ...patch }),
   providerStatus: (status) => statuses.push(status),
-  steerDropped: (_id, keys) => dropped.push(keys),
+  steerDropped: (_id, keys, _unsure, ended) => { dropped.push(keys); if (ended) endedDrops.push(keys); },
   toolImages: () => undefined,
 });
 
@@ -80,7 +82,7 @@ function make(settings: Partial<GeminiSettings> = {}, env: NodeJS.ProcessEnv = {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "wb-gemini-"));
   mkdirSync(join(dir, "project"), { recursive: true });
-  items = new Map(); sessions = new Map(); statuses = []; dropped = []; spawned = []; adapters = []; events = [];
+  items = new Map(); sessions = new Map(); statuses = []; dropped = []; endedDrops = []; spawned = []; adapters = []; events = [];
 });
 afterEach(async () => {
   for (const adapter of adapters) await adapter.shutdown();
@@ -395,6 +397,18 @@ describe("Gemini ACP client — against the stand-in agy", () => {
     const text = items.get("s1")!.filter((item) => item.kind === "assistant").map((item) => (item.kind === "assistant" ? item.text : "")).join("");
     expect(text).toContain("끼어든 요청을 받았습니다: 표도 넣어");
     expect(dropped).toEqual([]);
+  }, 60_000);
+
+  it("steering: a second prompt agy turns away does not fail the running turn; it goes as the next request (0.6.4 K1)", async () => {
+    const adapter = make();
+    expect(await adapter.steer(session(), work(), "아직", "k0")).toBe("starting");
+    await adapter.send(session(), work(), "길게 써 줘", "k1");
+    expect(await until(() => (items.get("s1") ?? []).some((item) => item.kind === "assistant"))).toBe(true);
+    expect(await adapter.steer(session(), work(), "거절해 볼 말", "k2")).toBe(true);
+    expect(await until(() => endedDrops.length === 1)).toBe(true);
+    expect(endedDrops).toEqual([["k2"]]);
+    expect(await until(() => ended().length === 1, 40_000)).toBe(true);
+    expect(ended()[0]).toMatchObject({ status: "completed" });
   }, 60_000);
 
   it("reopen: a new process loads the conversation with session/load and does not draw agy's replay again", async () => {

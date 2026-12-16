@@ -39,8 +39,10 @@ export type AdapterSink = {
   /**
    * Requests steered into a turn (by their turn keys) that the engine dropped when the turn stopped.
    * `unsure`: the engine died, so it cannot say which it had taken (they wait again, unmarked).
+   * `ended` (0.6.4 K1): nobody stopped anything — the turn ended by itself first, or the engine turned the request
+   * away while it worked: they go as the next turn at once.
    */
-  steerDropped(sessionId: string, turnKeys: string[], unsure?: boolean): void;
+  steerDropped(sessionId: string, turnKeys: string[], unsure?: boolean, ended?: boolean): void;
   /** Pictures a step produced or looked at (a file, or image data the engine returned), shown under it. */
   toolImages(sessionId: string, itemId: string, images: ToolImage[]): void;
 
@@ -118,9 +120,10 @@ export interface ProviderAdapter {
   send(session: Session & { access: AccessMode; plan?: boolean }, work: Work, text: string, turnKey: string, files?: AttachedFile[]): Promise<void>;
   /**
    * Put a request into the turn that is running (the engine reads it at its next step). False when
-   * no turn is running any more, so the caller can start one instead.
+   * no turn is running any more, so the caller can start one instead. "starting" (0.6.4 K1): the turn
+   * runs but the engine has not registered it yet (the caller asks again shortly).
    */
-  steer?(session: Session, work: Work, text: string, turnKey: string, files?: AttachedFile[]): Promise<boolean>;
+  steer?(session: Session, work: Work, text: string, turnKey: string, files?: AttachedFile[]): Promise<boolean | "starting">;
   interrupt(session: Session): Promise<void>;
   /**
    * The session's access changed (`session.access` is the new one): apply it to a running engine

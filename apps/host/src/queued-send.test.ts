@@ -276,8 +276,8 @@ describe("지금 보내기 while the engine works", () => {
     f.engine.canSteer = false;
     f.keep();
     expect((await f.manager.sendQueued(f.session.id, "q2")).delivery).toBe("queued");
-    // Same place, text and files; no longer kept back, since the user asked to send it.
-    expect(f.now().queued).toEqual([f.waiting[0], { ...f.waiting[1], held: false }]);
+    // Same place, text and files; no longer kept back, since the user asked to send it (0.6.4 K1: and why it waits).
+    expect(f.now().queued).toEqual([f.waiting[0], { ...f.waiting[1], held: false, after: "engine" }]);
     expect(f.userItems().map((item) => item.id)).toEqual(["user:r1"]);
     f.engine.finish();
     await tick();

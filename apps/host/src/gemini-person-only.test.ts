@@ -12,7 +12,7 @@ import { tempDir } from "./test-temp.ts";
 
 // Where Gemini may run (brief 0.5.6 point 4; study § G rule 6): only what a person sends — refused for schedules,
 // the automation API and hand-overs between conversations, with one line. Subscription login only (the owner,
-// 2026-11-21), so this holds for every Gemini sign-in. Document AI keeps its engines.
+// 2026-11-21), so this holds for every Gemini sign-in. A document AI is sent to by a person: it may be Gemini (0.6.4 D1).
 
 class Scripted implements ProviderAdapter {
   readonly provider: "claude" | "codex" | "gemini";
@@ -107,13 +107,15 @@ describe("Gemini is for a person only", () => {
     expect(manager.schedules.create({ sessionId: claude.id, text: "매일", when: { kind: "daily", time: "09:00" } as never }).sessionId).toBe(claude.id);
   });
 
-  it("document AI of a Gemini conversation's document keeps Claude / Codex", () => {
+  // 0.6.4 D1 (changed expectation): a document AI's requests are a person's, so a Gemini conversation's document gets a
+  // Gemini document AI (it kept Claude / Codex before); Claude and Codex stay pickable.
+  it("document AI of a Gemini conversation's document is Gemini, and another engine can still be picked", () => {
     const { manager, work, session } = setup();
     mkdirSync(work.cwd, { recursive: true });
     writeFileSync(join(work.cwd, "강의.md"), "# 강의\n");
     const doc = manager.openFile(work.id, join(work.cwd, "강의.md"));
     const agent = manager.documentSession(doc.id, session.id);
-    expect(agent.provider).not.toBe("gemini");
-    expect(() => manager.documentSession(doc.id, session.id, true, "gemini")).toThrow();
+    expect(agent.provider).toBe("gemini");
+    expect(manager.documentSession(doc.id, session.id, false, "codex").provider).toBe("codex");
   });
 });

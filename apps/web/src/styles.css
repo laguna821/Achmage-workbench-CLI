@@ -4549,6 +4549,14 @@ kbd {
   color: var(--text);
 }
 
+/* 0.6.4 K2: why a cut-in waits, under its row's text. */
+.queued-why {
+  display: block;
+  white-space: normal;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
 .queued-edit {
   flex: 1 1 auto;
   min-width: 0;

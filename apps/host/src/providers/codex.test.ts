@@ -114,3 +114,38 @@ it("refreshes an already populated model picker despite an unavailable usage end
   catalog = { data: [], nextCursor: null } as ModelListResponse;
   expect((await adapter.refreshStatus()).models).toEqual([]);
 });
+
+// 0.6.4 K1: a cut-in is never dropped silently.
+describe("Codex cut-ins", () => {
+  const harness = () => {
+    const dropped: { keys: string[]; ended: boolean }[] = [];
+    const sink = new Proxy({}, { get: (_target, name) => name === "steerDropped" ? (_id: string, keys: string[], _unsure?: boolean, ended?: boolean) => dropped.push({ keys, ended: ended === true }) : () => undefined }) as AdapterSink;
+    const request = vi.fn(async (method: string) => (method === "turn/steer" ? {} : {}));
+    const adapter = new CodexAdapter(sink);
+    Object.assign(adapter, { rpc: { running: true, request }, ready: Promise.resolve() });
+    const inner = adapter as unknown as { threads: Map<string, string>; activeTurns: Map<string, string>; onNotification(note: { method: string; params: unknown }): void };
+    inner.threads.set("t1", "s");
+    const session = { id: "s", nativeSessionId: "t1", access: "full", model: null, effort: null } as Session;
+    return { adapter, inner, dropped, session, work: { cwd: "/workspace" } as Work };
+  };
+
+  it("says 'starting' while its turn is not registered yet, then takes the cut-in", async () => {
+    const { adapter, inner, session, work } = harness();
+    expect(await adapter.steer(session, work, "덧붙임", "k2")).toBe("starting");
+    inner.activeTurns.set("t1", "turn1");
+    expect(await adapter.steer(session, work, "덧붙임", "k2")).toBe(true);
+  });
+
+  it("a cut-in Codex had not taken when the turn ended by itself is reported as ended; after a stop as dropped", async () => {
+    const { adapter, inner, dropped, session, work } = harness();
+    inner.activeTurns.set("t1", "turn1");
+    expect(await adapter.steer(session, work, "덧붙임", "k2")).toBe(true);
+    inner.onNotification({ method: "turn/completed", params: { threadId: "t1", turn: { id: "turn1", status: "completed", items: [] } } });
+    expect(dropped).toEqual([{ keys: ["k2"], ended: true }]);
+    inner.activeTurns.set("t1", "turn2");
+    expect(await adapter.steer(session, work, "또", "k3")).toBe(true);
+    await adapter.interrupt(session);
+    inner.onNotification({ method: "turn/completed", params: { threadId: "t1", turn: { id: "turn2", status: "interrupted", items: [] } } });
+    expect(dropped.at(-1)).toEqual({ keys: ["k3"], ended: false });
+  });
+});

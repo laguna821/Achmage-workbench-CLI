@@ -822,11 +822,14 @@ export class GeminiAdapter implements ProviderAdapter {
   private promptDone(runtime: Runtime, turn: Turn, key: string, stopReason: string, failure: string | null) {
     if (runtime.turn !== turn) return;
     turn.prompts--;
-    if (stopReason === "cancelled") turn.cancelled = true;
-    if (failure && !turn.interrupting) turn.failed = this.noteSuspension(failure) ? suspendedLine(this.suspended) : failure;
-    if (key !== turn.key && (stopReason === "cancelled" || failure)) {
+    // 0.6.4 K1: a steered prompt agy refuses or cancels while nobody stops anything leaves the running turn as it is
+    // (neither failed nor stopped); the request goes as the next turn.
+    const steered = key !== turn.key;
+    if (stopReason === "cancelled" && (!steered || turn.interrupting)) turn.cancelled = true;
+    if (failure && !turn.interrupting && !steered) turn.failed = this.noteSuspension(failure) ? suspendedLine(this.suspended) : failure;
+    if (steered && (stopReason === "cancelled" || failure)) {
       turn.steered = turn.steered.filter((entry) => entry !== key);
-      this.sink.steerDropped(runtime.sessionId, [key]);
+      this.sink.steerDropped(runtime.sessionId, [key], false, !turn.interrupting);
     }
     if (turn.prompts > 0) return;
     this.endTurn(runtime, turn);
@@ -918,10 +921,12 @@ export class GeminiAdapter implements ProviderAdapter {
    * agy 1.5.0 steers a running turn when another prompt is sent meanwhile; the request joins the turn
    * and is answered with it. False when no turn runs (the gateway then starts one).
    */
-  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []) {
+  async steer(session: Session, _work: Work, text: string, turnKey: string, files: AttachedFile[] = []): Promise<boolean | "starting"> {
     const runtime = this.runtimes.get(session.id);
     const turn = runtime?.turn;
-    if (!runtime || !turn || turn.interrupting || !runtime.conn.running) return false;
+    // 0.6.4 K1: agy is still being started or set up for this request (the turn is registered after `applySettings`).
+    if (!turn) return runtime && !runtime.conn.running ? false : "starting";
+    if (!runtime || turn.interrupting || !runtime.conn.running) return false;
     turn.steered.push(turnKey);
     this.prompt(runtime, promptBlocks(text, files, { images: runtime.init.agentCapabilities?.promptCapabilities?.image === true }), turnKey);
     return true;

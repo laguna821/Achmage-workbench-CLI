@@ -14,6 +14,7 @@ import { Segmented } from "./ui/Hig.tsx";
 import { MESSENGER_NEEDS } from "./phone-words.ts";
 import { EDITOR_POOL_HINT, EDITOR_POOL_LABEL, readEditorPool, writeEditorPool } from "../editor-pool.ts";
 import { useSearchStyle } from "../search-style.ts";
+import { ENTER_WHILE_BUSY_HINT, ENTER_WHILE_BUSY_LABEL, type EnterWhileBusy } from "../cut-in.ts";
 import { DOC_OPEN_CHOICES, DOC_OPEN_DEFAULT_MARK, DOC_OPEN_HINT, DOC_OPEN_LABEL, defaultDocOpen, useDocOpen } from "../doc-open.ts";
 
 // The rows of 설정 (release unit B). Each section is one component; App gives them the actions
@@ -39,8 +40,10 @@ const key = (label: string, onClick: () => void, extra: { primary?: boolean; dis
 
 // ── 일반 ─────────────────────────────────────────────────────────────────────────────────────
 
-export function GeneralSection({ startScreen, onStartScreen, notifications, onNotifications, sound, brandMotion, onBrandMotion, worksDir, background, bookmarks, onPropertyTemplate, shortcutSettings, onOnboarding }: {
+export function GeneralSection({ startScreen, onStartScreen, notifications, onNotifications, sound, brandMotion, onBrandMotion, worksDir, background, bookmarks, onPropertyTemplate, shortcutSettings, onOnboarding, enterWhileBusy, onEnterWhileBusy }: {
   startScreen: "home" | "last"; onStartScreen(next: "home" | "last"): void;
+  /** 0.6.4 K3 「작업 중 Enter」: what Enter does while the AI works. */
+  enterWhileBusy?: EnterWhileBusy; onEnterWhileBusy?(next: EnterWhileBusy): void;
   notifications: boolean; onNotifications(next: boolean): void;
   /** 완료 소리 (DoneSoundSettings): its rows right under 끝나면 알림 보내기. */
   sound?: ReactNode;
@@ -66,6 +69,11 @@ export function GeneralSection({ startScreen, onStartScreen, notifications, onNo
       {sound}
       {background}
     </SettingsGroup>
+    {enterWhileBusy && onEnterWhileBusy ? <SettingsGroup title="대화 입력">
+      <SettingsRow label="작업 중 Enter" hint={ENTER_WHILE_BUSY_HINT[enterWhileBusy]}
+        control={<Segmented label="작업 중 Enter" className="theme-choice" value={enterWhileBusy} onChange={onEnterWhileBusy}
+          options={(["steer", "interrupt", "queue"] as const).map((value) => ({ value, label: ENTER_WHILE_BUSY_LABEL[value] }))} />} />
+    </SettingsGroup> : null}
     <SearchStyleSettings />
     <SettingsGroup title="프로젝트">
       {worksDir}

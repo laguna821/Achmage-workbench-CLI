@@ -36,7 +36,13 @@ class HeldEngine implements ProviderAdapter {
     this.sink().updateSession(session.id, { status: "running", activity: "응답 중" });
   }
   steeredKeys: string[] = [];
-  async steer(_session: Session, _work: Work, text: string, turnKey: string) {
+  /** False: the turn runs but the engine has not registered it yet (as Claude / Codex / agy right after `send`). */
+  registered = true;
+  interrupts = 0;
+  accessSet: string[] = [];
+  async setAccess(session: Session & { access: string }) { this.accessSet.push(session.access); }
+  async steer(_session: Session, _work: Work, text: string, turnKey: string): Promise<boolean | "starting"> {
+    if (this.current && !this.registered) return "starting";
     if (!this.canSteer || !this.current) return false;
     this.steered.push(text);
     this.steeredKeys.push(turnKey);
@@ -49,7 +55,7 @@ class HeldEngine implements ProviderAdapter {
     this.sink().upsertItem(turn.sessionId, { kind: "turnEnd", id: `end:${turn.key}`, status, durationMs: 1, at: Date.now() });
     this.sink().updateSession(turn.sessionId, { status: "idle", activity: null });
   }
-  async interrupt() {}
+  async interrupt() { this.interrupts++; }
   async answerApproval(_session: Session, _itemId: string, _decision: ApprovalDecision) {
     return false;
   }
@@ -183,6 +189,110 @@ describe("writing while the engine works", () => {
     expect(engine.sent).toEqual(["첫 요청", "방향을 바꿔 줘"]);
     // Unknown keys (never steered, or from an earlier turn) are ignored.
     manager.sink.steerDropped(session.id, ["nope", "r2"]);
+    expect(sessionOf(manager, session.id).queued).toEqual([]);
+  });
+});
+
+// 0.6.4 K1: a press of 「지금 끼어들기」 is never dropped silently.
+describe("a cut-in is never dropped silently", () => {
+  it("a press while the engine is still starting its turn lands once the engine has registered it", async () => {
+    const { manager, engine, session } = setup();
+    engine.registered = false;
+    await manager.send(session.id, "r1", "첫 요청");
+    const pressing = manager.send(session.id, "r2", "덧붙임");
+    setTimeout(() => { engine.registered = true; }, 60);
+    expect(await pressing).toEqual({ duplicate: false, delivery: "steered" });
+    expect(engine.steered).toEqual(["덧붙임"]);
+  });
+
+  it("an engine that never registers its turn: queued with the reason, and sent by itself when the turn ends", async () => {
+    const { manager, engine, session } = setup();
+    manager.steerPatience = { everyMs: 5, withinMs: 40 };
+    engine.registered = false;
+    await manager.send(session.id, "r1", "첫 요청");
+    expect(await manager.send(session.id, "r2", "덧붙임")).toEqual({ duplicate: false, delivery: "queued", refusal: "starting" });
+    engine.finish();
+    await tick();
+    expect(engine.sent).toEqual(["첫 요청", "덧붙임"]);
+  });
+
+  it("a changed access still cuts in (and reaches the running engine); a changed model waits with the reason and goes by itself", async () => {
+    const { manager, engine, session } = setup();
+    await manager.send(session.id, "r1", "첫 요청");
+    manager.updateSession(session.id, { access: "ask" });
+    expect((await manager.send(session.id, "r2", "권한 바꾼 뒤")).delivery).toBe("steered");
+    expect(engine.accessSet).toContain("ask");
+    manager.updateSession(session.id, { model: "other-model" });
+    expect(await manager.send(session.id, "r3", "모델 바꾼 뒤")).toEqual({ duplicate: false, delivery: "queued", refusal: "settings" });
+    engine.finish();
+    await tick();
+    expect(engine.sent).toEqual(["첫 요청", "모델 바꾼 뒤"]);
+  });
+
+  it("지금 끼어들기 from the list says why it waits; a request that waited for a card goes once the card is answered", async () => {
+    const { manager, engine, session } = setup();
+    await manager.send(session.id, "r1", "첫 요청");
+    manager.sink.updateSession(session.id, { status: "awaitingApproval" });
+    await manager.send(session.id, "r2", "카드 뒤에", [], null, null, "queue");
+    expect(await manager.sendQueued(session.id, "r2")).toEqual({ duplicate: false, delivery: "queued", refusal: "approval" });
+    expect(await manager.send(session.id, "r3", "이것도")).toEqual({ duplicate: false, delivery: "queued", refusal: "approval" });
+    // The card is answered: the engine works again and both go into the turn, in order.
+    manager.sink.updateSession(session.id, { status: "running" });
+    await new Promise((done) => setTimeout(done, 30));
+    expect(engine.steered).toEqual(["카드 뒤에", "이것도"]);
+    expect(sessionOf(manager, session.id).queued).toEqual([]);
+  });
+
+  it("a press while stopping waits for the stop and then goes; what was queued on purpose stays kept", async () => {
+    const { manager, engine, session } = setup();
+    await manager.send(session.id, "r1", "첫 요청");
+    await manager.send(session.id, "r2", "끝나면", [], null, null, "queue");
+    manager.sink.updateSession(session.id, { status: "interrupting" });
+    expect(await manager.send(session.id, "r3", "멈춘 다음에")).toEqual({ duplicate: false, delivery: "queued", refusal: "stopping" });
+    engine.finish("interrupted");
+    await tick();
+    expect(engine.sent).toEqual(["첫 요청", "멈춘 다음에"]);
+    expect(sessionOf(manager, session.id).queued).toMatchObject([{ id: "r2", held: true }]);
+  });
+
+  it("멈추고 바로 보내기 (interrupt) stops the turn and sends the request first; idle it is a plain send", async () => {
+    const { manager, engine, session } = setup();
+    await manager.send(session.id, "r1", "첫 요청");
+    await manager.send(session.id, "r2", "끝나면", [], null, null, "queue");
+    expect(await manager.send(session.id, "r3", "이것부터", [], null, null, "interrupt")).toEqual({ duplicate: false, delivery: "queued" });
+    expect(engine.interrupts).toBe(1);
+    engine.finish("interrupted");
+    await tick();
+    expect(engine.sent).toEqual(["첫 요청", "이것부터"]);
+    expect(sessionOf(manager, session.id).queued).toMatchObject([{ id: "r2", held: true }]);
+    // From the list: the waiting r2 stops nothing while idle, it simply goes.
+    engine.finish();
+    await tick();
+    expect((await manager.sendQueued(session.id, "r2", "interrupt")).delivery).toBe("turn");
+    expect(engine.interrupts).toBe(1);
+    // While running, from the list: stops and goes first.
+    await manager.send(session.id, "r4", "또 끝나면", [], null, null, "queue");
+    expect((await manager.sendQueued(session.id, "r4", "interrupt")).delivery).toBe("queued");
+    expect(engine.interrupts).toBe(2);
+    engine.finish("interrupted");
+    await tick();
+    expect(engine.sent.at(-1)).toBe("또 끝나면");
+    engine.finish();
+    await tick();
+    expect(await manager.send(session.id, "r5", "한가할 때", [], null, null, "interrupt")).toEqual({ duplicate: false, delivery: "turn" });
+    expect(engine.interrupts).toBe(2);
+  });
+
+  it("a cut-in the engine had not taken when its turn ended by itself is sent as the next turn at once, not kept as undelivered", async () => {
+    const { manager, engine, session } = setup();
+    await manager.send(session.id, "r1", "첫 요청");
+    await manager.send(session.id, "r2", "덧붙임");
+    manager.sink.steerDropped(session.id, engine.steeredKeys, false, true);
+    engine.finish();
+    await tick();
+    expect(engine.sent).toEqual(["첫 요청", "덧붙임"]);
+    expect(manager.items(session.id).items.find((item) => item.id === "user:r2")).not.toMatchObject({ undelivered: true });
+    expect(manager.items(session.id).items.some((item) => item.kind === "notice" && item.text === "작업이 먼저 끝나, 덧붙인 말을 다음 요청으로 바로 보냈습니다.")).toBe(true);
     expect(sessionOf(manager, session.id).queued).toEqual([]);
   });
 });

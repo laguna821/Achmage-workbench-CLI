@@ -102,6 +102,20 @@ it("keeps a row, and the behaviour, for every control the old ⋯ menu held", ()
   expect(screen.getByRole("button", { name: "Codex 설치" })).toBeTruthy();
 });
 
+it("설정 › 일반 「작업 중 Enter」: three choices, the hint of the chosen one (0.6.4 K3)", () => {
+  const chosen: string[] = [];
+  const view = render(<GeneralSection startScreen="home" onStartScreen={() => {}} notifications onNotifications={() => {}} brandMotion onBrandMotion={() => {}} onOnboarding={() => {}}
+    enterWhileBusy="steer" onEnterWhileBusy={(next) => chosen.push(next)} />);
+  expect(screen.getByRole("radiogroup", { name: "작업 중 Enter" })).toBeTruthy();
+  expect(screen.getByText("AI가 일하는 중에 Enter를 누르면 하던 일에 바로 끼워 넣습니다.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: "멈추고 바로 보내기" }));
+  fireEvent.click(screen.getByRole("radio", { name: "끝나면 보내기" }));
+  expect(chosen).toEqual(["interrupt", "queue"]);
+  view.rerender(<GeneralSection startScreen="home" onStartScreen={() => {}} notifications onNotifications={() => {}} brandMotion onBrandMotion={() => {}} onOnboarding={() => {}}
+    enterWhileBusy="queue" onEnterWhileBusy={() => {}} />);
+  expect(screen.getByText("AI가 일하는 중에 Enter를 누르면 하던 일이 끝난 뒤에 보냅니다.")).toBeTruthy();
+});
+
 it("says engines and tools in a teacher's words: no developer words, no middle dots, and the path only behind 찾은 위치 보기", () => {
   render(<EnginesSection providers={{ claude: status({ origin: "override", billingVars: ["ANTHROPIC_API_KEY"] }) }} connected engineActions={engineActions} onRefresh={() => {}} browser={null} browserActions={{} as never} onIntegrations={() => {}} />);
   const text = document.body.textContent!;

@@ -8,7 +8,7 @@ import { obsidianComponents } from "../../markdown/obsidian.tsx";
 import { NotePreview } from "../../markdown/front-matter.tsx";
 
 const DRAWN = diagramComponents();
-import { PROVIDER_LABEL, isLegacyFormat, isOfficeFormat, type CreateTarget, type Artifact, type ArtifactRevision, type Attachment, type DocRef, type DocRefInput, type LegacyFormat, type Proposal, type Provider, type Session, type Work } from "@workbench/contracts";
+import { PROVIDER_LABEL, accessFor, type AccessMode, isLegacyFormat, isOfficeFormat, type CreateTarget, type Artifact, type ArtifactRevision, type Attachment, type DocRef, type DocRefInput, type LegacyFormat, type Proposal, type Provider, type Session, type Work } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../../api.ts";
 import { rowState } from "../../row-state.ts";
 import { StateMark } from "../StateMark.tsx";
@@ -39,6 +39,9 @@ import type { MentionItem } from "../../mention.ts";
 import { CreateChip, CreateTargetButton, stemOf } from "../CreateTarget.tsx";
 import { OfficeCompare } from "./OfficeCompare.tsx";
 import { QueuedList } from "../WorkView.tsx";
+import { engineChoices } from "../../engines.ts";
+import { canCutIn, enterWhileBusyOf } from "../../cut-in.ts";
+import { AccessPicker } from "../SessionControls.tsx";
 import { AgentColumn } from "../companion/AgentColumn.tsx";
 import { Beside, useStoredRatio } from "../companion/Beside.tsx";
 import { companionMinimum } from "../../companion.ts";
@@ -83,7 +86,8 @@ const TEXT_FORMATS = new Set(["markdown", "text", "html", "hwpx", "hwp", "xmind"
  */
 const AGENT_COLUMN_SHARE = 0.34;
 
-export type DocSend = (target: Session | null, text: string, refs: DocRef[], handoffTo: Session | null, create: CreateTarget | null, attachments: Attachment[]) => Promise<boolean>;
+/** `mode` (0.6.4 D2): how the composer sent it while the AI works — the mode its key showed is the one sent. */
+export type DocSend = (target: Session | null, text: string, refs: DocRef[], handoffTo: Session | null, create: CreateTarget | null, attachments: Attachment[], mode?: "auto" | "queue" | "interrupt") => Promise<boolean>;
 
 /**
  * A document in the central area (mockup 03). Saving makes a revision; requests carry the saved
@@ -118,6 +122,8 @@ export default function DocumentView({
   onMcpClose,
   onAnswer,
   queued,
+  onStop,
+  onAccess,
   onReview,
   onRead,
   hosted,
@@ -132,6 +138,10 @@ export default function DocumentView({
   onUiState?: (state: TabUiState) => void;
   /** The waiting requests of the document's AI: send now, edit, remove — as in a conversation. */
   queued?: import("../WorkView.tsx").WorkActions["queued"];
+  /** 0.6.4 D2: 중단 of the document AI's running turn (as the main chat's key). */
+  onStop?: (session: Session) => void;
+  /** 0.6.4 D2: the document AI's access (the main chat's picker and handler). */
+  onAccess?: (session: Session, mode: AccessMode) => void;
   /** The proposal the compare view shows ("검토"), null when it closes. */
   onReview?: (proposalId: string | null) => void;
   /** "읽기": the document filling the window, a page at a time. */
@@ -1560,6 +1570,13 @@ export default function DocumentView({
           placeholder={selection ? "이 부분에 요청하기" : "이 문서에 요청하기"}
           busy={Boolean(sendTarget && isBusy(sendTarget))}
           waiting={turnRunning(sendTarget)}
+          // 0.6.4 D2: the main chat's rule (cut-in.ts) — an edit of this document or a new one is a turn of its own.
+          steerable={!handoffTo && canCutIn(session, { edits: Boolean(create) || (includeDoc && effectiveMode === "edit") })}
+          enterWhileBusy={enterWhileBusyOf(state.prefs)}
+          onStop={session && onStop ? () => onStop(session) : undefined}
+          left={session && onAccess && !handoffTo
+            ? <AccessPicker provider={session.provider} value={accessFor(session.provider, session.access, state.prefs, state.providers[session.provider]?.configuredAccess)} allowFull={!session.expert && !session.ask} onChange={(mode) => onAccess(session, mode)} />
+            : undefined}
           header={
             <div className="doc-chips">
               <PendingFiles files={pending.files} onRetry={pending.retry} onRemove={(key) => pending.remove([key])} />
@@ -1608,7 +1625,7 @@ export default function DocumentView({
               {handoffTo ? <span className="muted">읽기 전용 판으로 보내고, 답은 이 작업으로 받습니다</span> : null}
             </div>
           }
-          onSend={async (message) => {
+          onSend={async (message, mode) => {
             const candidates: DocRefInput[] = includeDoc ? [{ artifactId, ...(selection ? { revision: base?.revision ?? artifact.revision } : {}), mode: effectiveMode, selection: selection && textual ? selection : selection ? { ...selection } : null }] : [];
             for (const id of others) {
               const other = state.artifacts[id];
@@ -1617,7 +1634,7 @@ export default function DocumentView({
             const refs = await references.resolve(candidates);
             if (!refs) return false;
             const { carried, done } = await pending.take();
-            const sent = await onSend(session, message, refs, handoffTo, handoffTo ? null : create, carried);
+            const sent = await onSend(session, message, refs, handoffTo, handoffTo ? null : create, carried, mode ?? "auto");
             if (sent) {
               setAgentNote(null);
               if (handoffTo) setHandoffTo(null);
@@ -1629,7 +1646,8 @@ export default function DocumentView({
             return sent;
           }}
           mentions={{ items: mentionItems, onPick: (item) => setOthers((current) => (current.includes(item.id) ? current : [...current, item.id])) }}
-          toolsOn={[...(effectiveMode === "review" && includeDoc && !handoffTo ? ["검토만"] : []), ...(others.length ? [`참조 ${others.length}`] : [])]}
+          toolsOn={[...(effectiveMode === "review" && includeDoc && !handoffTo ? ["검토만"] : []), ...(others.length ? [`참조 ${others.length}`] : []),
+            ...(session && !handoffTo && accessFor(session.provider, session.access, state.prefs, state.providers[session.provider]?.configuredAccess) === "full" ? ["전체 접근"] : [])]}
           target={session ? (
             <span className="composer-group" inert={agentChanging || Boolean(handoffTo)}>
               <ModelPicker key={session.id} models={state.providers[session.provider]?.models ?? []} value={{ model: session.model, effort: session.effort }} onChange={changeModel} status={state.providers[session.provider]} inherited={modelInheritance(null, session.modelDefault)} onSaveDefault={rootApi.isRemote ? undefined : choice => rootApi.setModelDefault(session.provider, choice)} onRefresh={live => rootApi.refreshProviders(session.provider, live)} />
@@ -1668,7 +1686,8 @@ export default function DocumentView({
               </button>
               <Popover open={targetOpen} onClose={() => setTargetOpen(false)} placement="above" align="right" role="menu" label="받는 곳">
                 <div className="menu-label">이 문서의 AI: 엔진마다 대화가 따로 있습니다</div>
-                {session ? (["codex", "claude"] as const).map((provider) => {
+                {/* 0.6.4 D1: the engines the main chat offers (Gemini once it is found on this PC). */}
+                {session ? engineChoices(state.providers).map((provider) => {
                   const current = !handoffTo && session.provider === provider;
                   return (
                     <MenuItem key={provider} active={current} disabled={!current && session.provider !== provider && (engineLocked || agentChanging)} disabledReason="응답과 대기 요청을 마치거나 멈춘 뒤 엔진을 바꿀 수 있습니다."

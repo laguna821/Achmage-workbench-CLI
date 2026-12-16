@@ -72,7 +72,8 @@ describe("SessionManager", () => {
     const work = manager.createWork({ title: "w" });
     const session = manager.createSession(work.id, { provider: "claude" });
     await manager.send(session.id, "r1", "first");
-    expect(await manager.send(session.id, "r2", "second")).toEqual({ duplicate: false, delivery: "queued" });
+    // 0.6.4 K1: it says why it waits (this engine has no way to cut in).
+    expect(await manager.send(session.id, "r2", "second")).toEqual({ duplicate: false, delivery: "queued", refusal: "engine" });
     expect(adapter.sent).toEqual(["first"]);
   });
 

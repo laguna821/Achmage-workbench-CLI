@@ -325,3 +325,35 @@ describe("scoped Office lifecycle HTTP", () => {
     }
   });
 });
+
+// 0.6.4 D4: the editor panel's confirm cards do not stop 전체 접근.
+describe("an editor question under each access", () => {
+  it("전체 접근: a question with a default is answered with it at once and said in one line; a free-form question is still asked", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const answer = f.manager.office.question(f.binding, { turnId: "run", id: "print_1", prompt: "인쇄 창을 열까요?" }, { line: "인쇄를 보냈습니다." });
+      expect(answer).toMatchObject({ decision: "accept" });
+      expect(f.manager.view.sessions.get(f.session.id)?.status).not.toBe("awaitingApproval");
+      expect(f.items().some((item) => item.kind === "approval" && item.decision === null)).toBe(false);
+      expect(f.items().some((item) => item.kind === "notice" && item.text === "인쇄를 보냈습니다.")).toBe(true);
+      // Asked again by the editor (it polls): the same answer, no second line.
+      expect(f.manager.office.question(f.binding, { turnId: "run", id: "print_1" }, { line: "인쇄를 보냈습니다." })).toMatchObject({ decision: "accept" });
+      expect(f.items().filter((item) => item.kind === "notice" && item.text === "인쇄를 보냈습니다.")).toHaveLength(1);
+      expect(f.manager.office.question(f.binding, { turnId: "run", id: "free", prompt: "작성한 부분을 유지할까요?" })).toMatchObject({ decision: null });
+      expect(f.manager.view.sessions.get(f.session.id)?.status).toBe("awaitingApproval");
+    } finally { await f.close(); }
+  });
+
+  it("자동 and 묻기: a question with a default is asked as before", async () => {
+    for (const access of ["auto", "ask"] as const) {
+      const f = fixture();
+      try {
+        f.manager.updateSession(f.session.id, { access });
+        await f.start();
+        expect(f.manager.office.question(f.binding, { turnId: "run", id: "print_1", prompt: "인쇄 창을 열까요?" }, { line: "인쇄를 보냈습니다." })).toMatchObject({ decision: null });
+        expect(f.manager.view.sessions.get(f.session.id)?.status).toBe("awaitingApproval");
+      } finally { await f.close(); }
+    }
+  });
+});

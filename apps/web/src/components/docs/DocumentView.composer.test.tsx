@@ -26,8 +26,10 @@ const artifact = { id: "doc", workId: "w", name: "메모.txt", path: "/w/메모.
 const A = { id: "a", workId: "w", provider: "codex", purpose: "메모.txt · 문서 AI", status: "idle", queued: [], archivedAt: null, model: null, effort: null, createdAt: 1, updatedAt: 1, documentAgent: { artifactId: "doc", parentSessionId: "main" } } as unknown as Session;
 const onClaude = { ...A, id: "a2", provider: "claude" } as Session;
 
-function setup() {
-  const documentSession = vi.fn(async (_artifactId: string, _parent: string | null, _fresh?: boolean, provider?: string) => (provider === "claude" ? onClaude : A));
+const onGemini = { ...A, id: "a3", provider: "gemini" } as Session;
+
+function setup(options: { gemini?: boolean; status?: Session["status"]; prefs?: Record<string, unknown> } = {}) {
+  const documentSession = vi.fn(async (_artifactId: string, _parent: string | null, _fresh?: boolean, provider?: string) => (provider === "claude" ? onClaude : provider === "gemini" ? onGemini : A));
   const registerDocument = vi.fn(async (artifactId: string, input: { viewId: string; windowId: string; sessionId?: string | null }) => {
     const view = { artifactId, viewId: input.viewId, windowId: input.windowId, sessionId: input.sessionId ?? null, revision: 1, dirty: false, label: "", mode: "write", expiresAt: Date.now() + 60_000 };
     return { view, writer: null, writeToken: "lease" };
@@ -41,20 +43,21 @@ function setup() {
     get: (target, key: string) => (key === "forDocument" ? () => api : key in target ? target[key] : key === "then" ? undefined : vi.fn(async () => ({}))),
   }) as unknown as Api;
   const models = [{ id: "fake", label: "Fake", description: null, efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: true }];
-  const state = { ...initialState, ready: true, works: { w: work }, artifacts: { doc: artifact }, sessions: { a: A, a2: onClaude }, providers: { codex: { models }, claude: { models } } } as unknown as State;
+  const state = { ...initialState, ready: true, works: { w: work }, artifacts: { doc: artifact }, sessions: { a: { ...A, status: options.status ?? "idle" }, a2: onClaude, a3: onGemini }, prefs: options.prefs ?? {}, providers: { codex: { models }, claude: { models }, ...(options.gemini ? { gemini: { models, installed: true } } : {}) } } as unknown as State;
   const onSend = vi.fn(async () => true);
+  const onStop = vi.fn(), onAccess = vi.fn();
   render(
     <AppearanceContext.Provider value={{ lookOf: (provider: "codex" | "claude") => DEFAULT_APPEARANCE[provider].light } as React.ContextType<typeof AppearanceContext>}>
     <ShownPanelsContext.Provider value={new ShownPanels()}>
     <DocContext.Provider value={{ state, actions: new Proxy({}, { get: () => vi.fn() }) } as never}>
       <DocumentView api={api} state={state} artifactId="doc" focusProposalId={null} work={work} session={A} onBack={() => undefined}
-        onSend={onSend as never} onPickTarget={async () => null} onAiSettings={() => undefined} onExternalSetup={() => undefined}
+        onSend={onSend as never} onStop={onStop} onAccess={onAccess} onPickTarget={async () => null} onAiSettings={() => undefined} onExternalSetup={() => undefined}
         onOpenArtifact={() => undefined} onToast={() => undefined} revealAgent={{ sessionId: "a" }} onRevealDone={() => undefined} />
     </DocContext.Provider>
     </ShownPanelsContext.Provider>
     </AppearanceContext.Provider>,
   );
-  return { onSend, documentSession };
+  return { onSend, documentSession, onStop, onAccess };
 }
 const bar = () => document.querySelector<HTMLElement>(".doc-composer .composer-bar")!;
 const send = async (text: string, onSend: ReturnType<typeof vi.fn>, nth: number) => {
@@ -106,5 +109,72 @@ describe("the document AI's input is the conversation's composer", () => {
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Claude/ }));
     await waitFor(() => expect(documentSession).toHaveBeenLastCalledWith("doc", "a", false, "claude"));
     await waitFor(() => expect(within(bar()).getByRole("button", { name: /Claude/ }).textContent).toBe("Claude"));
+  });
+
+  // 0.6.4 D1: the engines the main chat offers — Gemini once it is found on this PC.
+  it("offers Gemini in the target menu once it is installed, and picking it asks for Gemini's conversation of this document", async () => {
+    const { documentSession } = setup({ gemini: true });
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")?.disabled).toBe(false));
+    fireEvent.click(within(bar()).getByRole("button", { name: /Codex/ }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Gemini/ }));
+    await waitFor(() => expect(documentSession).toHaveBeenLastCalledWith("doc", "a", false, "gemini"));
+  });
+
+  it("does not offer Gemini where it is not installed", async () => {
+    setup();
+    await waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")?.disabled).toBe(false));
+    fireEvent.click(within(bar()).getByRole("button", { name: /Codex/ }));
+    await screen.findByRole("menuitemcheckbox", { name: /Claude/ });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Gemini/ })).toBeNull();
+  });
+});
+
+// 0.6.4 D2: the column has what the main chat's input has — the access picker, the stop key, and an honest 끼어들기.
+describe("the document AI's input has the main chat's controls", () => {
+  const ready = () => waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")?.disabled).toBe(false));
+
+  it("has the access picker, and a choice changes this conversation's access", async () => {
+    const { onAccess } = setup();
+    await ready();
+    const picker = bar().querySelector<HTMLButtonElement>(".access-select")!;
+    expect(picker.textContent).toContain("전체 접근");
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /묻기/ }));
+    expect(onAccess).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }), "ask");
+  });
+
+  it("a running turn shows the stop key", async () => {
+    const { onStop } = setup({ status: "running" });
+    await ready();
+    fireEvent.click(within(bar()).getByRole("button", { name: "중단" }));
+    expect(onStop).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }));
+  });
+
+  it("끼어들기 is offered only where the gateway will cut in (검토), and the mode the key shows is the mode sent", async () => {
+    const { onSend } = setup({ status: "running" });
+    await ready();
+    const input = document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")!;
+    // 수정 (an edit of this document) is a turn of its own: it waits for the end, and says so.
+    fireEvent.change(input, { target: { value: "표를 고쳐 줘" } });
+    expect(within(bar()).queryByRole("button", { name: "끼어들기" })).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect((onSend.mock.calls[0] as unknown[])[6]).toBe("queue");
+    fireEvent.click(within(within(bar()).getByRole("radiogroup", { name: "요청 종류" })).getByRole("radio", { name: "검토" }));
+    fireEvent.change(input, { target: { value: "읽고 말해 줘" } });
+    expect(within(bar()).getByRole("button", { name: "끼어들기" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect((onSend.mock.calls[1] as unknown[])[6]).toBe("auto");
+  });
+
+  it("follows 작업 중 Enter as the main chat does", async () => {
+    const { onSend } = setup({ status: "running", prefs: { enterWhileBusy: "interrupt" } });
+    await ready();
+    const input = document.querySelector<HTMLTextAreaElement>(".doc-composer textarea")!;
+    fireEvent.change(input, { target: { value: "멈추고 이것부터" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect((onSend.mock.calls[0] as unknown[])[6]).toBe("interrupt");
   });
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { DocRef, DocumentAccess, SendResult, Session, TranscriptItem } from "@workbench/contracts";
+import type { AccessMode, DocRef, DocumentAccess, SendResult, Session, TranscriptItem } from "@workbench/contracts";
 import type { OfficeTurnEvent, OfficeTurnEvents, OfficeTurnFinish, OfficeTurnReceipt, OfficeTurnStart } from "../../../packages/contracts/src/office-ai.ts";
 import type { Documents } from "./artifacts.ts";
 import type { Store } from "./store.ts";
@@ -22,6 +22,8 @@ type Hooks = {
   related?(id: string): Session[];
   /** 0.5.3: a slot of the resource manager; resolves with its release once there is one (the turn waits here until then). */
   admit?(sessionId: string, signal?: AbortSignal, request?: { artifactId: string; turnId: string; text: string }): (() => void) | Promise<() => void>;
+  /** 0.6.4 D4: the conversation's access as its engine gets it (an expert's or a granted conversation never full). */
+  access?(sessionId: string): AccessMode;
 };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value);
@@ -43,6 +45,14 @@ function eventOf(raw: unknown): OfficeTurnEvent {
     return { kind: raw.kind, id: raw.id, name: raw.name, summary: raw.summary, input: raw.input, output: raw.output as string | null, status: raw.status as "running" | "completed" | "failed" };
   }
   return invalid();
+}
+
+/**
+ * The line a document AI's finished turn leaves in its main conversation: the document, (0.6.4 D3) 수정 / 검토 for a
+ * column turn, how it ended, its revision and path, and what it said. Shared by the editor panel and the column.
+ */
+export function documentResultText(artifact: { name: string; revision: number; path: string }, status: "completed" | "interrupted" | "failed", detail: string, kind?: "수정" | "검토") {
+  return `문서 AI · ${artifact.name}${kind ? ` · ${kind}` : ""} · ${status === "completed" ? "완료" : status === "interrupted" ? "중단" : "오류"} · r${artifact.revision}\n${artifact.path}${detail ? `\n${detail}` : ""}`;
 }
 
 /** The existing Workbench transcript is authoritative. No Office project/chat database is created.
@@ -162,11 +172,23 @@ export class OfficeSessions {
     if (this.hooks.items(run.sessionId).some(item => item.id === id)) return;
     this.hooks.item(run.sessionId, { kind: "notice", id, level: "info", text: text.slice(0, 16_000), at: Date.now(), office: source(run) });
   }
-  question(binding: Binding, raw: unknown) {
+  /** 0.6.4 D4: the conversation runs in 전체 접근 (the editor's questions that have a default are answered with it). */
+  fullAccess(sessionId: string) { return this.hooks.access?.(sessionId) === "full"; }
+  /**
+   * A question of the editor, as a card in the conversation. `auto` (0.6.4 D4, the host's own questions only — never
+   * what the editor sends): its default answer; under 전체 접근 it is given at once and `line` says what was chosen (one
+   * notice, no card). A free-form question has no default and is asked at every access level.
+   */
+  question(binding: Binding, raw: unknown, auto?: { response?: Record<string, string>; line: string }) {
     if (!record(raw) || !id(raw.turnId) || !id(raw.id)) return invalid();
     const run = this.requireRun(binding, raw.turnId), itemId = `office-question:${run.turnId}:${raw.id}`;
     const prior = this.hooks.items(run.sessionId).find(item => item.id === itemId);
     if (prior?.kind === "approval") return { id: raw.id, decision: prior.decision, response: prior.officeInteraction?.response };
+    if (prior?.kind === "notice" && auto) return { id: raw.id, decision: "accept" as const, response: auto.response };
+    if (auto && this.fullAccess(run.sessionId)) {
+      this.hooks.item(run.sessionId, { kind: "notice", id: itemId, level: "info", text: auto.line, at: Date.now(), office: source(run) });
+      return { id: raw.id, decision: "accept" as const, response: auto.response };
+    }
     if (!text(raw.prompt, 8_000) || !raw.prompt.trim()) return invalid();
     if (this.hooks.items(run.sessionId).some(item => item.kind === "approval" && item.office?.turnId === run.turnId && item.decision === null))
       throw new HttpError(409, "office_question_pending", "앞선 문서 확인 요청에 먼저 답해 주세요.");
@@ -248,7 +270,7 @@ export class OfficeSessions {
       const artifact = this.documents.get(run.artifactId);
       const answer = this.hooks.items(run.sessionId).findLast((item) => item.kind === "assistant" && item.office?.turnId === turnId);
       const detail = answer?.kind === "assistant" ? answer.text.slice(0, 6_000) : error ?? "";
-      this.hooks.item(parentId, { kind: "notice", id: `document-result:${turnId}`, level: status === "failed" ? "error" : "info", text: `문서 AI · ${artifact.name} · ${status === "completed" ? "완료" : status === "interrupted" ? "중단" : "오류"} · r${artifact.revision}\n${artifact.path}${detail ? `\n${detail}` : ""}`, at: Date.now(), office: source(run) });
+      this.hooks.item(parentId, { kind: "notice", id: `document-result:${turnId}`, level: status === "failed" ? "error" : "info", text: documentResultText(artifact, status, detail), at: Date.now(), office: source(run) });
     }
   }
   busy(sessionId: string) { return [...this.runs.values()].some((run) => run.sessionId === sessionId); }
