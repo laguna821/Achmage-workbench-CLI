@@ -606,3 +606,36 @@ it("B2: pages stay on screen through one or two failed polls and are hidden only
   surface.remove();
 });
 
+// 0.6.4 B3: no redraw when nothing changed.
+it("B3: a poll that brings the same pages notifies nobody and keeps the same page objects", async () => {
+  const f = fixture(); await f.browser.poll();
+  const listener = vi.fn(); f.browser.subscribe(listener);
+  const before = f.browser.getState();
+  await f.browser.poll(); await f.browser.poll();
+  expect(listener).not.toHaveBeenCalled(); expect(f.browser.getState()).toBe(before);
+  f.setNatives([{ ...nativePage(), title: "바뀐 제목" }]);
+  await f.browser.poll();
+  expect(listener).toHaveBeenCalledOnce(); expect(f.browser.getState().pages[0]!.native?.title).toBe("바뀐 제목");
+});
+
+it("B3: with no web viewport mounted nothing is laid out, and streaming text does not ask for a layout", async () => {
+  const f = fixture();
+  const stop = f.browser.start();
+  await act(async () => { await settle(); await vi.advanceTimersByTimeAsync(40); });
+  // One presentation hides whatever a previous renderer left on screen; then no more while nothing is mounted.
+  const first = presented(f).length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+  expect(presented(f).length).toBe(first); expect(first).toBeLessThanOrEqual(1);
+  const surface = document.createElement("div"); document.body.append(surface);
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 300, 500));
+  const remove = f.browser.surface("slot", "page-a", surface, true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+  expect(presented(f).at(-1)!.pages[0]!.visible).toBe(true);
+  const scheduled = vi.spyOn(window, "requestAnimationFrame");
+  const log = document.createElement("p"); document.body.append(log);
+  for (let i = 0; i < 5; i++) { log.append(document.createTextNode(`토큰 ${i} `)); await Promise.resolve(); }
+  expect(scheduled).not.toHaveBeenCalled();
+  const menu = document.createElement("div"); menu.setAttribute("role", "menu"); document.body.append(menu); await Promise.resolve();
+  expect(scheduled).toHaveBeenCalled();
+  remove(); stop(); surface.remove(); log.remove(); menu.remove();
+});

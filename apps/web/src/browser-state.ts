@@ -34,6 +34,7 @@ export const PAGE_PRESSED = "browser:page-pressed";
 const pagePresses = new WeakSet<Event>();
 /** The pointer-down the app replays for a press inside a native page, so outside-press handlers close; not the person's own DOM press. */
 export const isPagePress = (event: Event) => pagePresses.has(event);
+const sameJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 export const sameBrowserControl = (a: BrowserControl, b: BrowserControl) => a.owner === b.owner && a.generation === b.generation;
 export function browserUrl(input: string): string {
   const value = input.trim();
@@ -98,6 +99,8 @@ export class SharedBrowser {
   private frame: number | null = null;
   /** Polls failed in a row (B2: pages are hidden for a lost gateway only after `LOST_AFTER`). */
   private failures = 0;
+  /** Whether the last presentation showed a page; with no viewport mounted and nothing shown, there is nothing to lay out (B3). */
+  private showing = true;
   constructor(api: Api["sharedBrowser"] | null, native: BrowserNative | null, driverId = driverIdentity()) {
     this.api = api; this.native = native; this.available = Boolean(api && native); this.driverId = driverId;
   }
@@ -120,7 +123,19 @@ export class SharedBrowser {
     });
   }
   getState = () => this.value;
-  private change(patch: Partial<BrowserState>) { this.value = { ...this.value, ...patch }; for (const listener of this.listeners) listener(); }
+  /**
+   * B3: subscribers (the whole App) hear only of a real change. A key whose new value is structurally the same keeps
+   * its old object, so a poll that brings the same pages redraws nothing.
+   */
+  private change(patch: Partial<BrowserState>) {
+    let changed = false; const next = { ...this.value };
+    for (const [key, value] of Object.entries(patch) as [keyof BrowserState, unknown][]) {
+      if (sameJson(this.value[key], value)) continue;
+      (next as Record<string, unknown>)[key] = value; changed = true;
+    }
+    if (!changed) return;
+    this.value = next; for (const listener of this.listeners) listener();
+  }
   /**
    * B2: a press inside a native page never reaches the app's DOM, so popovers and menus that close on an outside press
    * stayed open (and kept the page hidden). It is replayed here as the outside press it is: a pointer-down on that
@@ -147,8 +162,10 @@ export class SharedBrowser {
     this.running = true; const epoch = ++this.epoch;
     this.resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(this.schedulePresentation);
     for (const surface of this.surfaces.values()) this.resize?.observe(surface.element);
-    this.mutations = new MutationObserver(this.schedulePresentation);
-    this.mutations.observe(document.body, { subtree: true, attributes: true, childList: true, attributeFilter: ["class", "style", "hidden", "open", "aria-hidden"] });
+    // B3: streaming text and animations change the DOM all the time; only a change that can cover, show or hide a
+    // viewport (an overlay coming or going, an ancestor of a viewport hidden or moved) asks for a new layout.
+    this.mutations = new MutationObserver(records => { if (records.some(this.mattersForPages)) this.schedulePresentation(); });
+    this.mutations.observe(document.body, { subtree: true, attributes: true, childList: true, attributeFilter: ["class", "style", "hidden", "open", "aria-hidden", "aria-modal", "role"] });
     window.addEventListener("resize", this.schedulePresentation);
     window.addEventListener("scroll", this.schedulePresentation, true);
     document.addEventListener("visibilitychange", this.schedulePresentation);
@@ -481,8 +498,16 @@ export class SharedBrowser {
     this.surfaces.set(id, { pageId, element, visible }); this.resize?.observe(element); this.schedulePresentation();
     return () => { this.resize?.unobserve(element); this.surfaces.delete(id); this.schedulePresentation(); };
   }
+  private mattersForPages = (record: MutationRecord): boolean => {
+    const covers = (node: Node) => node instanceof Element && (node.matches(OVERLAYS) || node.querySelector(OVERLAYS) !== null);
+    const holdsViewport = (node: Node) => [...this.surfaces.values()].some(surface => node === surface.element || node.contains(surface.element));
+    if (record.type === "childList") return [...record.addedNodes, ...record.removedNodes].some(node => covers(node) || holdsViewport(node));
+    return covers(record.target) || holdsViewport(record.target);
+  };
   private schedulePresentation = () => {
     if (!this.native || this.frame !== null) return;
+    // B3: no viewport mounted and no page on screen: nothing to place or hide.
+    if (!this.surfaces.size && !this.showing) return;
     this.frame = requestAnimationFrame(() => { this.frame = null; void this.present(); });
   };
   /** Public for deterministic layout checks; native rectangles use logical CSS pixels. */
@@ -505,6 +530,7 @@ export class SharedBrowser {
       if (width > 1 && height > 1 && getComputedStyle(surface.element).visibility !== "hidden") placements.set(surface.pageId, { pageId: surface.pageId, x, y, width, height, visible: true });
     }
     const pages = [...placements.values()], serialized = JSON.stringify(pages);
+    this.showing = pages.some(placement => placement.visible);
     const intent = this.keyboardTarget;
     if (blocked || (intent && document.activeElement !== intent.source && document.activeElement !== document.body)) this.cancelPageFocus();
     const target = intent && placements.get(intent.pageId);
