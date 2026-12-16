@@ -649,13 +649,70 @@ describe("approval buttons of a conversation in a stricter mode", () => {
     expect(kit.engine.answered).toHaveLength(1);
   });
 
-  it("refuses a button older than a day", async () => {
+  // 0.6.4 E4 (changed deliberately): a button lives while the question it answers still waits — the 24 h limit applies
+  // only to a button whose question is gone (the morning press of an overnight question answers it).
+  it("answers with a button pressed days later while its question still waits", async () => {
     const { kit, strict, itemId } = await asking();
-    kit.clock.now += 24 * 60 * 60_000 + 1;
+    kit.clock.now += 3 * 24 * 60 * 60_000;
+    await tick(kit);
+    const event = await press(kit, "허용");
+    expect(kit.engine.answered).toEqual([{ sessionId: strict.id, itemId, decision: "accept" }]);
+    expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "허용함" });
+  });
+
+  it("says a question is gone when its button is pressed after the question went away", async () => {
+    const { kit } = await asking();
+    kit.clock.now += 2 * 24 * 60 * 60_000;
+    // The engine process that asked went away (a restart): its question can no longer be answered.
+    (kit.engine as unknown as { asking: Map<string, unknown> }).asking.clear();
     const event = await press(kit, "허용");
     expect(kit.engine.answered).toEqual([]);
-    expect(approvalOf(kit, strict.id, itemId)).toMatchObject({ decision: null });
-    expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "만료된 버튼입니다" });
+    expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "이미 처리되었거나 사라진 요청입니다." });
+  });
+
+  it("0.6.4 E4: a document editor's question comes with its choices as buttons; one field per row; the answer goes when every field is chosen", async () => {
+    const kit = await startKit();
+    const binding = await pair(kit);
+    const work = kit.manager.createWork({ title: "연구계획서" });
+    const doc = kit.manager.createSession(work.id, { provider: "claude", access: "ask", purpose: "보고서 문서 AI" });
+    kit.core.setPointer(binding.id, doc.id);
+    await say(kit, "표를 넣어 줘");
+    const answered: unknown[] = [];
+    kit.manager.answerApproval = async (sessionId, itemId, decision, response) => { answered.push({ sessionId, itemId, decision, response }); };
+    kit.manager.sink.upsertItem(doc.id, { kind: "approval", id: "office-question:t1:q1", title: "표를 어디에 넣을까요?", detail: null, reason: "원본 문서 편집기가 작업을 계속하기 전에 확인을 요청했습니다.", decision: null, at: Date.now(),
+      officeInteraction: { prompt: "표를 어디에 넣을까요?", fields: [
+        { id: "where", prompt: "위치", options: [{ id: "top", label: "맨 위" }, { id: "end", label: "맨 끝" }] },
+        { id: "style", prompt: "모양", options: [{ id: "plain", label: "선만" }, { id: "fill", label: "색 채움" }] },
+      ] } });
+    await settle(kit);
+    const question = kit.adapter.last()!;
+    expect(question.out.text).toContain("표를 어디에 넣을까요?");
+    expect(question.out.text).not.toContain("PC에서만");
+    expect(question.out.buttons!.map((row) => row.map((button) => button.label))).toEqual([["위치: 맨 위", "위치: 맨 끝"], ["모양: 선만", "모양: 색 채움"], ["취소"]]);
+    await press(kit, "위치: 맨 끝");
+    expect(answered).toEqual([]);
+    expect(kit.adapter.acks.at(-1)!.note).toBe("위치: 맨 끝 · 남은 것 1개");
+    await press(kit, "모양: 색 채움");
+    expect(answered).toEqual([{ sessionId: doc.id, itemId: "office-question:t1:q1", decision: "accept", response: { where: "end", style: "fill" } }]);
+  });
+
+  it("0.6.4 E4: a document editor's question that asks for written words is answered by the next line in the chat", async () => {
+    const kit = await startKit();
+    const binding = await pair(kit);
+    const work = kit.manager.createWork({ title: "연구계획서" });
+    const doc = kit.manager.createSession(work.id, { provider: "claude", access: "ask", purpose: "보고서 문서 AI" });
+    kit.core.setPointer(binding.id, doc.id);
+    await say(kit, "제목을 바꿔 줘");
+    const answered: unknown[] = [];
+    kit.manager.answerApproval = async (sessionId, itemId, decision, response) => { answered.push({ sessionId, itemId, decision, response }); };
+    kit.manager.sink.upsertItem(doc.id, { kind: "approval", id: "office-question:t1:q2", title: "새 제목은?", detail: null, reason: null, decision: null, at: Date.now(),
+      officeInteraction: { prompt: "새 제목은?", fields: [{ id: "title", prompt: "새 제목" }] } });
+    await settle(kit);
+    expect(kit.adapter.last()!.out.text).toContain("다음 줄에 적어 보내 주세요");
+    const before = kit.engine.sent.length;
+    await say(kit, "2027년 연구 계획");
+    expect(answered).toEqual([{ sessionId: doc.id, itemId: "office-question:t1:q2", decision: "accept", response: { title: "2027년 연구 계획" } }]);
+    expect(kit.engine.sent.length).toBe(before);
   });
 
   it("says it is already handled when the PC answered first, and changes nothing", async () => {
