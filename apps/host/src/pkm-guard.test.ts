@@ -226,3 +226,196 @@ describe("write guard", () => {
     expect(codexSandbox("auto", work, [])).toEqual({ mode: null, excludeTmp: false, protected: true });
   });
 });
+
+// 0.6.4 second security review: the guard is the last line of defence for the person's notes (a new conversation has
+// full access), and ordinary shell syntax went past it. The vault is under the (test) home folder as
+// ~/Dropbox/Vault; the work folder holds a link `v` to it, so `v/note.md` is the person's note.
+describe("write guard: what the shell does before the command runs", () => {
+  const saved = process.env.HOME;
+  afterEach(() => { process.env.HOME = saved; });
+  function home() {
+    const dir = mkdtempSync(join(tmpdir(), "wb-guard-home-"));
+    dirs.push(dir);
+    const vault = join(dir, "home", "Dropbox", "Vault");
+    const work = join(dir, "work");
+    mkdirSync(join(vault, "01. Inbox"), { recursive: true });
+    mkdirSync(join(work, "src"), { recursive: true });
+    writeFileSync(join(vault, "note.md"), "사람이 쓴 노트");
+    writeFileSync(join(vault, "01. Inbox", "old.md"), "사람이 쓴 노트");
+    symlinkSync(vault, join(work, "v"));
+    process.env.HOME = join(dir, "home");
+    return { vault, work };
+  }
+
+  it("refuses every way of writing to a note the review found, under 읽기만 and 새 파일만", () => {
+    const { vault, work } = home();
+    const bypasses = [
+      // `>|` is one redirection, not a pipe.
+      "echo x >| v/note.md",
+      // A destination written through a variable, `$HOME`, an earlier assignment or an ANSI-C quote.
+      'cat > "$HOME/Dropbox/Vault/note.md" <<EOF\nhello\nEOF',
+      'rm "${HOME}/Dropbox/Vault/note.md"',
+      `V=${vault}; echo x > $V/note.md`,
+      `V=${vault} && echo x > "$V/note.md"`,
+      `export V=${vault}; rm "$V/note.md"`,
+      `V=${vault}\nrm "$V/note.md"`,
+      `rm $'${vault}/note.md'`,
+      "rm $'v/note.md'",
+      "rm $'v/\\x6eote.md'",
+      // A folder given by a variable or by history.
+      `X=${vault}; cd "$X" && echo x > note.md`,
+      'cat v/note.md; cd "$X" && echo x > note.md',
+      `cd ${vault} && cd /tmp && cd - && rm note.md`,
+      `cd ${vault} && cd "$OLDPWD" && rm note.md`,
+      // Shell keywords in front of the command.
+      "if true; then rm v/note.md; fi",
+      "if true\nthen rm v/note.md\nfi",
+      "! rm v/note.md",
+      "for f in a; do rm v/note.md; done",
+      "while true; do rm v/note.md; break; done",
+      "until false; do rm v/note.md; done",
+      "{ rm v/note.md; }",
+      "time rm v/note.md",
+      "time -p rm v/note.md",
+      // Wrappers.
+      "env -i rm v/note.md",
+      "env -u PATH LANG=C rm v/note.md",
+      "time rm v/note.md",
+      "timeout 5 rm v/note.md",
+      "timeout -s KILL 5 rm v/note.md",
+      "nice -n 5 rm v/note.md",
+      "nice rm v/note.md",
+      "nohup rm v/note.md",
+      "command rm v/note.md",
+      "exec rm v/note.md",
+      "stdbuf -o0 rm v/note.md",
+      "ionice -c 3 rm v/note.md",
+      "sudo -u me rm v/note.md",
+      "echo v/note.md | xargs rm",
+      "ls v/note.md | xargs -I{} rm {}",
+      "find v -name '*.md' -print0 | xargs -0 rm",
+      "sh -c 'rm v/note.md'",
+      'bash -c "rm v/note.md"',
+      "bash -lc 'echo x > v/note.md'",
+      "zsh -c 'rm v/note.md'",
+      "dash -c 'rm v/note.md'",
+      "eval 'rm v/note.md'",
+      "eval rm v/note.md",
+      // A write inside a substitution.
+      "echo $(rm v/note.md)",
+      "echo `rm v/note.md`",
+      'echo "$(rm v/note.md)"',
+      // find.
+      "find v -delete",
+      "find v -name '*.md' -exec rm {} +",
+      "find v -name '*.md' -exec sed -i 's/a/b/' {} \\;",
+      `find ${vault} -type f -execdir rm {} \\;`,
+    ];
+    for (const policy of ["none", "add"] as const) {
+      for (const command of bypasses) expect(guardDecision("Bash", { command }, work, [vault], policy), `${policy}: ${JSON.stringify(command)}`).not.toBeNull();
+    }
+  });
+
+  it("lets ordinary commands with variables, wrappers and keywords go when they do not write to the vault", () => {
+    const { vault, work } = home();
+    const allowed = [
+      'rm "$BUILD_DIR/x.o"',
+      'echo x > "$TMPDIR/a"',
+      "for f in src/*.ts; do sed -i 's/a/b/' \"$f\"; done",
+      'cd "$X" && rm note.md',
+      "V=out; echo x > $V/a.txt",
+      "rm build/*.o",
+      "timeout 5 cat v/note.md",
+      "env LANG=C grep -r x v",
+      "nice -n 5 rg 수업 v > results.txt",
+      "find v -name '*.md'",
+      "find v -name '*.md' -exec cat {} \\;",
+      "bash -c 'cat v/note.md'",
+      "echo $(cat v/note.md) > out.txt",
+      "cat v/note.md | wc -l > count.txt",
+      "if test -f v/note.md; then cat v/note.md; fi",
+      "xargs -a list.txt cat",
+      // A here-document's body is text, not commands; a quoted one is not even expanded.
+      "cat > out.md <<EOF\nrm v/note.md\necho x > v/note.md\nEOF",
+      "cat <<'EOF' > out.md\n$(rm v/note.md)\nEOF",
+      // Quoted text and comments are not commands.
+      'echo "a > v/note.md"',
+      "echo 'rm v/note.md; echo x >| v/note.md'",
+      "git commit -m 'rm v/note.md'",
+      "echo x # > v/note.md",
+    ];
+    for (const policy of ["none", "add"] as const) {
+      for (const command of allowed) expect(guardDecision("Bash", { command }, work, [vault], policy), `${policy}: ${JSON.stringify(command)}`).toBeNull();
+    }
+    // 새 파일만: a new note through `$HOME`, a wrapper or a nested shell is still a new note.
+    for (const command of ['echo x > "$HOME/Dropbox/Vault/new.md"', "sh -c 'echo x > v/new.md'", "timeout 5 cp src/a.md v/", "if true; then touch v/brand-new.md; fi"]) {
+      expect(guardDecision("Bash", { command }, work, [vault], "add"), command).toBeNull();
+      expect(guardDecision("Bash", { command }, work, [vault], "none"), command).toContain("읽기 전용");
+    }
+    // 모두: nothing of the vault is guarded.
+    expect(guardDecision("Bash", { command: "find v -delete" }, work, [vault], "all")).toBeNull();
+  });
+
+  // Our own attempts to break the reader the way the review broke the last one.
+  it("holds against quoting, nesting, mixed wrappers and keywords, and every kind of separator", () => {
+    const { vault, work } = home();
+    const spaced = join(vault, "01. Inbox");
+    const refused = [
+      // Quoting and escapes.
+      `rm "v"/'note.md'`, "rm v\\/note.md", 'rm v/no"te".md', "rm $'v\\x2fnote.md'", "rm \\\n  v/note.md", "IFS=/; rm v${IFS}note.md",
+      `V="${spaced}"; rm "$V/old.md"`, "rm ~+/v/note.md", "rm v/../v/note.md",
+      // Nesting two levels and more.
+      `bash -c "sh -c 'rm v/note.md'"`, `eval "bash -c 'rm v/note.md'"`, "echo $(echo $(rm v/note.md))", "bash -c 'echo $(rm v/note.md)'",
+      'eval "$(echo rm v/note.md)"', "$(echo rm) v/note.md", '"$TOOL" v/note.md',
+      // Mixed wrappers and keywords.
+      "if true; then sudo -u me timeout 5 nice -n 1 env -i rm v/note.md; fi",
+      "while :; do command nohup stdbuf -oL ionice -c3 rm v/note.md; done",
+      "sudo -iu me rm v/note.md", "xargs -0n1 rm <<< v/note.md", "env -C v rm note.md", "env -S 'rm v/note.md'",
+      "su -c 'rm v/note.md' me", "watch -n 1 rm v/note.md", "flock /tmp/l rm v/note.md", "flock /tmp/l -c 'rm v/note.md'", "busybox rm v/note.md",
+      "case x in x) rm v/note.md;; esac", "f() { rm v/note.md; }; f", "xargs -I % sh -c 'rm %' < list.txt; ls v",
+      // `;`, `&&`, `||`, new lines, subshells, background.
+      "cd v\nrm note.md", "cd v; rm note.md", "cd v || exit; rm note.md", "(cd /tmp); rm v/note.md", "true & rm v/note.md", "cd v && pushd /tmp && popd && rm note.md",
+      // Redirection forms.
+      ": > v/note.md", "> v/note.md", "echo x 1>|v/note.md", "echo x &>>v/note.md", "exec 3<>v/note.md", "cat < v/note.md > v/note.md", "tee >(cat > v/note.md) < /dev/null",
+      // Here-documents: the body is text, but a shell reading it runs it, and what comes after it is a command.
+      "cat <<EOF > out.md\nbody\nEOF\nrm v/note.md", "bash <<'EOF'\nrm v/note.md\nEOF", "sh -s <<EOF\nrm v/note.md\nEOF", "bash <<< 'rm v/note.md'",
+      "echo x #\nrm v/note.md", "cat <<EOF\n$(rm v/note.md)\nEOF",
+      // Patterns.
+      "rm v/note.m?", "rm */note.md", "rm {v,x}/note.md", "sed -i 's/a/b/' */*.md",
+      // Programs that write.
+      "rsync --remove-source-files v/note.md out/", "find -L . -name '*.md' -delete", "find v -exec mv {} /tmp \\;", "find v -execdir sh -c 'echo > \"$1\"' _ {} \\;",
+      "gzip v/note.md", "git -C v checkout -- .", "cd v && git checkout -- .", "source <(echo rm v/note.md)",
+    ];
+    for (const policy of ["none", "add"] as const) {
+      for (const command of refused) expect(guardDecision("Bash", { command }, work, [vault], policy), `${policy}: ${JSON.stringify(command)}`).not.toBeNull();
+    }
+    const allowed = [
+      "(cd v && ls) && echo x > note.md",
+      "cd v && cd .. && rm note.md",
+      "pushd v && popd && rm note.md",
+      "find . -name '*.md' -delete",
+      "rm *.o",
+      "command -v rm",
+      "bash --version",
+      "cat <<'EOF' | bash -n\necho ok\nEOF",
+      "echo 'cd v; rm note.md'",
+      "printf '%s\\n' '> v/note.md' > out.txt",
+      "if [ -f v/note.md ]; then echo found > out.txt; fi",
+    ];
+    for (const policy of ["none", "add"] as const) {
+      for (const command of allowed) expect(guardDecision("Bash", { command }, work, [vault], policy), `${policy}: ${JSON.stringify(command)}`).toBeNull();
+    }
+  });
+
+  it("the reader's view of a line", () => {
+    home();
+    expect(shellWriteOps("echo x >| out.txt")).toEqual([{ target: "out.txt", kind: "create", program: ">" }]);
+    expect(shellWriteOps('cat > "$HOME/a.md" <<EOF\nrm b.md\nEOF')).toEqual([{ target: `${process.env.HOME}/a.md`, kind: "create", program: ">", expanded: true }]);
+    expect(shellWriteOps("V=x; rm $V/a")).toEqual([{ target: "x/a", kind: "change", program: "rm", expanded: true }]);
+    expect(shellWriteOps("V=x; V=y; rm $V/a")).toEqual([{ target: "$V/a", kind: "change", program: "rm" }]);
+    expect(shellWriteOps("cd a && rm b")).toEqual([{ target: "b", kind: "change", program: "rm", dir: "a" }]);
+    expect(shellWriteOps("cd a; rm b").map((op) => op.dir)).toEqual([undefined, "a"]);
+    expect(shellWriteOps("echo a | xargs rm")).toEqual([{ target: "$(stdin)", kind: "change", program: "rm" }]);
+    expect(shellWriteOps("find a b -delete").map((op) => op.target)).toEqual(["a", "b"]);
+  });
+});
