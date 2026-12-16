@@ -30,7 +30,8 @@
 :root[data-finish="hig"] .rail-key:active:where(:not(:disabled, [aria-disabled="true"])) { transform: none; }
 :root[data-finish="hig"] .rail-key:active:where(:not(:disabled, [aria-disabled="true"])) .rail-icon { background-color: color-mix(in oklab, var(--color-rail-mark) 14%, var(--color-rail)); }
 :root[data-finish="hig"] .rail-key:focus-visible { outline-offset: -3px; border-radius: 12px; }
-:root[data-finish="hig"] .sidebar .side-row:is(.current, .selected) :is(.side-row-label, .nav-project-title) { font-weight: 500; }
+:root[data-finish="hig"] .sidebar .side-row:is(.current, .selected) :is(.side-row-label, .nav-project-title) { font-weight: 600; }
+:root[data-finish="hig"] .sidebar .side-row:is(.current, .selected) svg { stroke-width: 2; }
 :root[data-finish="hig"] .sidebar :is(.row-more, .row-web-close, .row-add) { border-radius: var(--fin-r-cell); }
 /* Section heads: the quiet label, no extra weight (HIG sidebar headers). */
 :root[data-finish="hig"] .sidebar :is(.side-section-title, .side-section-label, .nav-folders-title) { color: var(--muted); }
@@ -168,7 +169,7 @@
   background-color: color-mix(in oklab, var(--fin-lit-1) 16%, transparent);
   box-shadow: inset 0 1px 0 var(--fin-lit-4), inset 0 0 0 0.5px var(--fin-lit-5);
 }
-:root[data-finish="hig"][data-finish="hig"] .rail-key.current .rail-icon svg { fill: color-mix(in oklab, currentColor 34%, transparent); }
+:root[data-finish="hig"][data-finish="hig"] .rail-key.current .rail-icon svg { fill: color-mix(in oklab, currentColor 22%, transparent); }
 /* Fewer hard lines. */
 :root[data-finish="hig"][data-finish="hig"] .sidebar .side-scroll > .side-section ~ :is(.side-section, .side-tree-section),
 :root[data-finish="hig"][data-finish="hig"] :is(.sidebar, .nav-column) .side-foot { border-top-color: transparent; }
