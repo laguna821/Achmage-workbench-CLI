@@ -260,3 +260,8 @@
 .search-left-out button:hover { background: var(--hover, var(--line)); }
 .palette-snippet.search-more-excerpt, .search-more-excerpt { display: block; margin-top: 2px; opacity: 0.85; }
 .palette-preview .search-more-excerpt { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+
+/* 0.6.4 W6: who said a hit — [data-role="user" | "assistant" | "log"] on the row, a short mark beside the conversation's
+   name, and the filters 전체 · 내 요청 · AI 답 · 문서 (W9 draws them). */
+.palette-role { flex: none; color: var(--muted); font: 500 var(--text-xs)/16px var(--font-ui); white-space: nowrap; }
+.search-who { display: flex; gap: var(--space-2xs); }

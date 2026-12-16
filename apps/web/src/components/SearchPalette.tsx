@@ -100,6 +100,20 @@ function rowKind(entry: Entry) {
   return MESSAGE.has(kind) ? "hit" : kind === "document" ? "doc" : kind === "session" || kind === "work" || kind === "note" ? kind : "record";
 }
 
+/** 0.6.4 W6: who said a hit inside a conversation (data-role), and the mark in words beside the conversation's name. */
+export type HitRole = "user" | "assistant" | "log";
+export function hitRole(hit: Pick<FoundHit, "kind">): HitRole | null {
+  if (hit.kind === "user") return "user";
+  if (hit.kind === "assistant") return "assistant";
+  if (hit.kind === "plan" || hit.kind === "event") return "log";
+  return null;
+}
+export const ROLE_MARK: Record<HitRole, string> = { user: "내 요청", assistant: "AI 답", log: "실행 기록" };
+/** The row of filters over what is already found: 전체 · 내 요청 · AI 답 · 문서. */
+type WhoFilter = "all" | "user" | "assistant" | "document";
+const WHO_FILTERS: { value: WhoFilter; label: string }[] = [{ value: "all", label: "전체" }, { value: "user", label: "내 요청" }, { value: "assistant", label: "AI 답" }, { value: "document", label: "문서" }];
+const passes = (hit: FoundHit, filter: WhoFilter) => filter === "all" || (filter === "document" ? hit.kind === "document" : hitRole(hit) === filter);
+
 function who(hit: FoundHit) {
   if (hit.kind === "user") return "내 요청";
   if (hit.kind === "assistant") return hit.provider ? PROVIDER_LABEL[hit.provider] : "답";
@@ -147,6 +161,7 @@ export function SearchPalette({
   const { appTheme } = useAppearance();
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<SearchScope>("all");
+  const [whoFilter, setWhoFilter] = useState<WhoFilter>("all");
   const [provider, setProvider] = useState<Provider | null>(null);
   const [archived, setArchived] = useState(false);
   const [filesOnly, setFilesOnly] = useState(false);
@@ -326,8 +341,15 @@ export function SearchPalette({
     return out;
   }, [state, commands, needle, lowerNeedle, commandMode, content, pages, group, groupHits, shownGroups, first, provider]);
 
-  const flat = sections.flatMap((section) => section.entries);
-  useEffect(() => setFocus(0), [needle, scope, provider, archived, workId, filesOnly, propertyFilter, group, style]);
+  // 0.6.4 W6: 내 요청 · AI 답 · 문서 narrow what is already found (no new search); a group left with no hit goes.
+  const shownSections = useMemo(() => whoFilter === "all" || !needle || commandMode ? sections : sections.flatMap((section) => {
+    const hasHits = section.entries.some((entry) => entry.kind === "hit");
+    if (!hasHits) return section.key === "more" ? [section] : [];
+    const entries = section.entries.filter((entry) => entry.kind !== "hit" || passes(entry.hit, whoFilter));
+    return entries.some((entry) => entry.kind === "hit") ? [{ ...section, entries }] : [];
+  }), [sections, whoFilter, needle, commandMode]);
+  const flat = shownSections.flatMap((section) => section.entries);
+  useEffect(() => setFocus(0), [needle, scope, provider, archived, workId, filesOnly, propertyFilter, group, style, whoFilter]);
   // A refreshed answer to the same search keeps the selected row (it does not jump on each refresh).
   useEffect(() => {
     if (!keepSelection.current) return;
@@ -481,13 +503,15 @@ export function SearchPalette({
     switch (entry.kind) {
       case "hit": {
         const hit = entry.hit;
-        const speaker = who(hit);
+        const role = hitRole(hit);
+        const speaker = role ? null : who(hit);
         return (
           <>
             {hitIcon(hit)}
             <span className="palette-title">
               <Marked text={hit.title} ranges={hit.titleRanges} />
             </span>
+            {role ? <span className="palette-role" data-role={role}>{ROLE_MARK[role]}</span> : null}
             <span className="palette-meta">{hitMeta(hit)}{hit.badge ? ` · ${{ Title: "제목", Alias: "별칭", H1: "제목줄", H2: "제목줄", H3: "제목줄", Body: "본문", Property: "속성", Tag: "태그", Path: "경로", Link: "링크" }[hit.badge] ?? hit.badge}` : ""}{hit.tier === 4 ? " · 부분 일치" : ""}</span>
             {hit.heading && <span className="search-heading">{displayHeading(hit.heading.text)}</span>}
             {hit.snippet && hit.snippet !== hit.title ? (
@@ -721,6 +745,12 @@ export function SearchPalette({
                 </button>
               ))}
             </div>
+            <div className="search-who" role="radiogroup" aria-label="누가 말했는지">
+              {WHO_FILTERS.map(({ value, label }) => (
+                <button key={value} type="button" role="radio" tabIndex={-1} aria-checked={whoFilter === value} className={`filter-chip${whoFilter === value ? " on" : ""}`}
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => { setWhoFilter(value); input.current?.focus(); }}>{label}</button>
+              ))}
+            </div>
             <span className="search-filters-gap" />
             {([null, "claude", "codex"] as const).map((value) => (
               <button key={value ?? "all"} type="button" tabIndex={-1} className={`filter-chip${provider === value ? " on" : ""}`} onMouseDown={(event) => event.preventDefault()} onClick={() => setProvider(value)}>
@@ -797,7 +827,7 @@ export function SearchPalette({
               {first.leftOut.archived ? <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => setArchived(true)}>보관한 것에 {first.leftOut.archived}건 더 · 보관 포함하여 찾기</button> : null}
               {first.leftOut.otherProjects ? <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => setWorkId(null)}>다른 프로젝트에 {first.leftOut.otherProjects}건 더 · 모든 프로젝트에서 찾기</button> : null}
             </div> : null}
-            {sections.map((section) => (
+            {shownSections.map((section) => (
               <div key={section.key} data-search-section={section.sourceSection} className={`palette-group${section.key.startsWith("g:") || section.key === "group" ? " search-group" : ""}`}>
                 {section.sourceSection && section.startSection ? <div className="search-section-label" role="heading" aria-level={3}>
                   {SECTION_LABEL[section.sourceSection]}
@@ -819,6 +849,7 @@ export function SearchPalette({
                       tabIndex={-1}
                       aria-selected={index === focus}
                       className={`palette-entry kind-${rowKind(entry)}${index === focus ? " focused" : ""}`}
+                      data-role={entry.kind === "hit" ? hitRole(entry.hit) ?? undefined : undefined}
                       onPointerMove={() => setFocus(index)}
                       // The input keeps the focus (a row that goes away would leave the keys nowhere).
                       onMouseDown={(event) => event.preventDefault()}
