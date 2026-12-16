@@ -186,22 +186,23 @@ async function requestConnection() {
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "연결 요청" })));
 }
 
-it("asks to remember this device only when the person ticks it: off by default", async () => {
+it("R7: 「이 기기 기억하기」 starts ticked where the browser can keep it, and says what it means", async () => {
   const f = fixture(false, { snapshot: { canRemember: true } });
   await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
   const remember = screen.getByLabelText("이 기기 기억하기") as HTMLInputElement;
-  expect(remember.checked).toBe(false);
-  await requestConnection();
-  expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: false });
-});
-
-it("passes the person's choice to remember with the connection request and says what it means", async () => {
-  const f = fixture(false, { snapshot: { canRemember: true } });
-  await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
-  fireEvent.click(screen.getByLabelText("이 기기 기억하기"));
+  expect(remember.checked).toBe(true);
   expect(screen.getByText(/함께 쓰는 기기에서는 켜지 마세요/)).toBeTruthy();
   await requestConnection();
   expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: true });
+});
+
+it("passes the person's choice not to remember with the connection request", async () => {
+  const f = fixture(false, { snapshot: { canRemember: true } });
+  await open(f, { localAvailable: false, initialOffer: "https://app.example/#offer=pasted" });
+  fireEvent.click(screen.getByLabelText("이 기기 기억하기"));
+  expect(screen.getByText(/탭이나 앱을 닫으면 PC에서 다시 승인받아야 합니다/)).toBeTruthy();
+  await requestConnection();
+  expect(f.controller.connectOffer).toHaveBeenLastCalledWith("https://app.example/#offer=pasted", "내 휴대폰", { remember: false });
 });
 
 it("does not offer remembering where it cannot be kept, or where the OS keychain already keeps it", async () => {

@@ -109,7 +109,8 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
   const [offer, setOffer] = useState<HostPairingOffer | null>(null);
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [link, setLink] = useState(initialOffer), [deviceName, setDeviceName] = useState("");
-  const [scanOpen, setScanOpen] = useState(false), [remember, setRemember] = useState(false);
+  // 이 기기 기억하기 starts ticked (0.6.4) where the browser can keep it; the person can untick it on a shared device.
+  const [scanOpen, setScanOpen] = useState(false), [remember, setRemember] = useState(() => snapshot.canRemember === true);
   const [otherOpen, setOtherOpen] = useState(false);
   const network = useRef<HTMLDetailsElement>(null), publicAddress = useRef<HTMLInputElement>(null), linkInput = useRef<HTMLTextAreaElement>(null);
   // 다시 승인 요청 (0.6.4): the PC ended this device's approval; a new one starts from a new link made on the PC.
