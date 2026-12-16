@@ -131,6 +131,60 @@ describe("write guard", () => {
     expect(shellWrites("rm a && mkdir b && sed -i s/x/y/ c")).toEqual(["a", "b", "c"]);
   });
 
+  // 0.6.4 security review, findings 1 and 2.
+  it("a command that changes into the vault first is read from there (cd, pushd, a subshell)", () => {
+    const { vault, work } = place();
+    const inbox = join(vault, "01. Inbox");
+    writeFileSync(join(inbox, "old.md"), "사람이 쓴 노트");
+    const q = (path: string) => `"${path}"`;
+    for (const policy of ["none", "add"] as const) {
+      const denied = [
+        `cd ${q(inbox)} && rm -f old.md`,
+        `cd ${q(vault)}; sed -i 's/a/b/' "01. Inbox/old.md"`,
+        `(cd link-to-vault && echo x > "01. Inbox/old.md")`,
+        `pushd ${q(vault)} && touch "01. Inbox/old.md"`,
+        `cd ${q(vault)} && cd "01. Inbox" && mv old.md gone.md`,
+      ];
+      for (const command of denied) expect(guardDecision("Bash", { command }, work, [vault], policy), `${policy}: ${command}`).not.toBeNull();
+    }
+    // Reading after a cd is still reading; back out of the vault is outside it; a new file after a cd is new.
+    expect(guardDecision("Bash", { command: `cd ${q(vault)} && cat "01. Inbox/old.md"` }, work, [vault], "none")).toBeNull();
+    expect(guardDecision("Bash", { command: `cd ${q(vault)} && cd .. && echo x > outside.md` }, work, [vault], "none")).toBeNull();
+    expect(guardDecision("Bash", { command: `cd ${q(inbox)} && echo x > brand-new.md` }, work, [vault], "add")).toBeNull();
+    expect(guardDecision("Bash", { command: `cd ${q(inbox)} && echo x > brand-new.md` }, work, [vault], "none")).toContain("읽기 전용");
+  });
+
+  it("새 파일만 refuses a destination the shell would expand, and sees a destination given by a flag", () => {
+    const { vault, work } = place();
+    const inbox = join(vault, "01. Inbox");
+    writeFileSync(join(inbox, "old.md"), "사람이 쓴 노트");
+    writeFileSync(join(work, "result.md"), "방금 만든 것");
+    writeFileSync(join(work, "old.md"), "같은 이름");
+    mkdirSync(join(work, "묶음"));
+    const q = (path: string) => `"${path}"`;
+    const denied = [
+      // What the shell expands is not known here: it may name a note that is there.
+      `echo x > ${inbox.replace(/ /g, "\\ ")}/ol*.md`,
+      `echo x > "${inbox}/$NAME"`,
+      `cp result.md ${inbox.replace(/ /g, "\\ ")}/{old,new}.md`,
+      `echo x > "${inbox}/$(ls | head -1)"`,
+      "echo x > " + q(inbox + "/`ls | head -1`"),
+      // Into the folder itself, not under it: what is there is merged over.
+      `cp -rT 묶음 ${q(inbox)}`,
+      `cp -r --no-target-directory 묶음 ${q(inbox)}`,
+      // The destination named by a flag, with a name that is there.
+      `cp -t ${q(inbox)} old.md`,
+      `mv --target-directory=${q(inbox)} old.md`,
+      `install -t ${q(inbox)} old.md`,
+    ];
+    for (const command of denied) expect(guardDecision("Bash", { command }, work, [vault], "add"), command).toContain("이미 있는 노트");
+    expect(guardDecision("Bash", { command: `cp -t ${q(inbox)} result.md` }, work, [vault], "add")).toBeNull();
+    expect(guardDecision("Bash", { command: `mv --target-directory ${q(inbox)} result.md` }, work, [vault], "add")).toBeNull();
+    // 읽기만: the flag's destination is a write into the vault like any other (it was not seen before 0.6.4).
+    expect(guardDecision("Bash", { command: `cp -t ${q(inbox)} result.md` }, work, [vault], "none")).toContain("읽기 전용");
+    expect(guardDecision("Bash", { command: `cp --target-directory=${q(inbox)} result.md` }, work, [vault], "none")).toContain("읽기 전용");
+  });
+
   it("the card says what the vault setting lets an engine do", () => {
     expect(vaultLines("/v", "none").join("\n")).toContain("읽기 전용");
     expect(vaultLines("/v", "none")[1]).toContain("만들거나 고치거나 지우지 마세요");

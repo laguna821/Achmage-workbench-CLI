@@ -101,6 +101,24 @@ describe("when a browser command waits for the user", () => {
     expect(browserDecision("full", "act", true, true)).toBe("run");
   });
 
+  // 0.6.4 security review, finding 3: what 자동 still asks about on a page.
+  it("자동 still asks before page code, a tool the page offers, a file from outside the project, and acting on a site not allowed", () => {
+    const auto = (command: string, extra: { outsideFile?: boolean; siteAllowed?: boolean } = {}) => browserDecision("auto", "act", false, false, { command, ...extra });
+    expect(auto("click")).toBe("run");
+    expect(auto("fill")).toBe("run");
+    expect(auto("eval")).toBe("ask");
+    expect(auto("webmcp-call")).toBe("ask");
+    expect(auto("upload", { outsideFile: true })).toBe("ask");
+    expect(auto("drop", { outsideFile: true })).toBe("ask");
+    expect(auto("upload", { outsideFile: false })).toBe("run");
+    // A click led to a site nobody allowed: acting there is asked about (reading what loaded is not).
+    expect(auto("click", { siteAllowed: false })).toBe("ask");
+    expect(browserDecision("auto", "read", false, false, { command: "snapshot", siteAllowed: false })).toBe("run");
+    // 전체 접근 asks nothing; 묻기 everything.
+    expect(browserDecision("full", "act", false, false, { command: "eval", siteAllowed: false })).toBe("run");
+    expect(browserDecision("ask", "act", false, false, { command: "click" })).toBe("ask");
+  });
+
   it("closing its own window never waits", () => {
     expect(browserDecision("ask", "window", false)).toBe("run");
   });

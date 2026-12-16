@@ -129,14 +129,17 @@ describe("Gemini ACP client — pure mapping", () => {
       commandReadsVault: { toolCallId: "cr", kind: "execute", rawInput: { command: `cat "${vault}/n.md"` } },
       commandWritesVault: { toolCallId: "cv", kind: "execute", rawInput: { command: `rm ${vault}/n.md` } },
       commandAddsVault: { toolCallId: "ca", kind: "execute", rawInput: { command: `cp result.md "${vault}/result.md"` } },
+      // 0.6.4 security review, finding 1: the place is the vault because the command went there first.
+      commandCdVault: { toolCallId: "cc", kind: "execute", rawInput: { command: `cd "${vault}" && rm -f n.md` } },
+      commandCdAddsVault: { toolCallId: "cca", kind: "execute", rawInput: { command: `cd "${vault}" && echo x > brand-new.md` } },
       fetch: { toolCallId: "f", kind: "fetch", title: "https://example.org" },
       read: { toolCallId: "r", kind: "read", locations: [{ path: join(vault, "n.md") }] },
       other: { toolCallId: "o", kind: "other", title: "some tool" },
     } satisfies Record<string, AcpToolCall>;
     type Call = keyof typeof calls;
     type Want = "allow" | "ask" | "vault" | "always";
-    const intoVault: Call[] = ["editVault", "editNewInVault", "deleteVault", "commandWritesVault", "commandAddsVault"];
-    const addsToVault: Call[] = ["editNewInVault", "commandAddsVault"];
+    const intoVault: Call[] = ["editVault", "editNewInVault", "deleteVault", "commandWritesVault", "commandAddsVault", "commandCdVault", "commandCdAddsVault"];
+    const addsToVault: Call[] = ["editNewInVault", "commandAddsVault", "commandCdAddsVault"];
     // `agyAuto`: agy's own auto mode is in effect, so what it still asks about is asked of the person.
     const want = (access: AccessMode, call: Call, withVault: boolean, planning: boolean, only: boolean, agyAuto: boolean, vaultWrite: "none" | "add"): Want => {
       // Writing into the vault is declined at every access, by an edit and by a command alike (0.6.4: the command too);
@@ -144,8 +147,9 @@ describe("Gemini ACP client — pure mapping", () => {
       if (withVault && intoVault.includes(call) && !(vaultWrite === "add" && addsToVault.includes(call))) return "vault";
       if (only) return "always";
       if (planning) return "ask";
-      // 전체 접근 asks nothing (0.6.4): reading the vault by a command and an edit that names no path go too.
-      if (access === "full") return "allow";
+      // 전체 접근 asks nothing (0.6.4): reading the vault by a command goes too. An edit that names no place is asked
+      // about while a vault is attached (security review, finding 1): it may be a note there.
+      if (access === "full") return withVault && call === "editNoPath" ? "ask" : "allow";
       if (access === "auto" && !agyAuto) {
         // 자동, answered by the gateway: inside the project folder it goes, the rest is asked (a new file in the vault too).
         if (call === "editIn" || call === "command" || call === "commandReadsVault" || call === "fetch" || call === "read") return "allow";

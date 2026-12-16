@@ -2376,7 +2376,8 @@ export class ChannelCore {
         await this.officeQuestion(adapter, binding, key, session, item);
         continue;
       }
-      const buttons: ButtonSpec[][] = item.plan ? [[{ label: "진행", kind: "approve", ttl: PENDING_TTL }]] : [[{ label: "허용", kind: "approve", ttl: PENDING_TTL }, { label: "거절", kind: "decline", ttl: PENDING_TTL }]];
+      const made = { at: item.at };
+      const buttons: ButtonSpec[][] = item.plan ? [[{ label: "진행", kind: "approve", data: made, ttl: PENDING_TTL }]] : [[{ label: "허용", kind: "approve", data: made, ttl: PENDING_TTL }, { label: "거절", kind: "decline", data: made, ttl: PENDING_TTL }]];
       // A conversation the remote handed work to: where the question is from, and the way in.
       const handed = this.handedIn(binding.id, sessionId);
       if (handed) buttons.push([this.enterButton(binding, sessionId)]);
@@ -2722,6 +2723,18 @@ export class ChannelCore {
     return reply?.kind === "assistant" ? takeChoices(reply.text).text.trim() : "답이 없습니다.";
   }
 
+  /**
+   * The question a button was made for, by that question's own time (0.6.4 security review, finding 6): an engine's
+   * request ids start again when it restarts, so a later question can come under an id an old button still names.
+   * A button made before 0.6.4 says nothing, and is taken by its id as before.
+   */
+  private madeFor(row: ButtonRow): number | null {
+    try {
+      const made = row.data ? (JSON.parse(row.data) as { at?: unknown }) : null;
+      return typeof made?.at === "number" ? made.at : null;
+    } catch { return null; }
+  }
+
   /** 허용 / 거절 / 진행 from the chat: the conversation's own gate answers (it refuses an archived conversation and a question already answered). */
   private async answer(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "button" }>, row: ButtonRow) {
     const session = row.sessionId ? this.manager.view.sessions.get(row.sessionId) : undefined;
@@ -2732,6 +2745,11 @@ export class ChannelCore {
       if (session && item?.kind === "approval" && row.messageId) await this.edit(adapter, binding.id, event.chat, row.messageId, this.questionWith(session, item, line));
     };
     if (!session || !row.itemId || item?.kind !== "approval") return this.ack(adapter, event.ackHandle, TEXT.gone);
+    const madeFor = this.madeFor(row);
+    if (madeFor !== null && item.at !== madeFor) {
+      this.audit(binding, binding.kind, "refused", { sessionId: session.id, target: row.itemId, result: "other_question" });
+      return this.ack(adapter, event.ackHandle, TEXT.gone);
+    }
     try {
       await this.manager.answerApproval(session.id, row.itemId, decision);
     } catch (error) {

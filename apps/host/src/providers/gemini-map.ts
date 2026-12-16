@@ -184,8 +184,9 @@ export type PermissionVerdict = { answer: "allow" } | { answer: "decline"; line:
  *    (`vaultWrite: "add"`) making a file or folder that is not there yet is not such a write; with 모두 the adapter
  *    hands no roots at all;
  * 2. when agy offers "always allow" and no "allow once", it is declined (lasting permission is Workbench's, not agy's);
- * 3. 전체 접근 (not while planning): allowed once — everything (0.6.4: a command that names the vault and an edit that
- *    names no path are no longer asked about; reading the vault is the person's everyday request);
+ * 3. 전체 접근 (not while planning): allowed once — everything (0.6.4: a command that only names the vault is no longer
+ *    asked about; reading the vault is the person's everyday request). The one exception, with a vault attached: an
+ *    edit that names no place, which the vault check cannot see;
  * 4. 자동 (not while planning) when the gateway is the one answering — agy is not in its own auto mode (`agyAuto`
  *    false: a vault attached, or an agy without that mode): an edit inside the project folder, reading, searching,
  *    thinking and fetching go; a command goes when it stays inside the project (auto-access.ts `autoCommand`);
@@ -218,6 +219,9 @@ export function permissionVerdict(input: { call: AcpToolCall | undefined; option
   if (!once) return { answer: "ask" };
   if (input.grant) return input.grant.decision === "allow" ? { answer: "allow" } : { answer: "ask" };
   if (planning) return { answer: "ask" };
+  // An edit that names no place cannot be checked against the vault: with one attached it is the person's to answer,
+  // at every access (0.6.4 security review; the real agy names the place of every edit).
+  if (edit && !targets.length && roots.length && policy !== "all") return { answer: "ask" };
   if (access === "full") return { answer: "allow" };
   if (access === "auto" && !input.agyAuto) {
     if (edit) return targets.length && targets.every((path) => insideAny(path, [cwd])) ? { answer: "allow" } : { answer: "ask" };

@@ -25,21 +25,7 @@ import {
   type BrowserJobResult,
 } from "@workbench/contracts";
 import { BrowserInstaller, browserPaths, installSteps, installedOnDisk, type BrowserPaths, type InstallStep } from "./browse-install.ts";
-import {
-  absoluteLinks,
-  browserCommandKind,
-  browserDecision,
-  browserGuide,
-  browserInstructions,
-  browserOffNote,
-  describeBrowserCommand,
-  describeRef,
-  isPlainBrowserCommand,
-  pageErrorKind,
-  parseCliArgs,
-  targetUrl,
-  webTabRules,
-} from "./browse-policy.ts";
+import { absoluteLinks, browserCommandKind, browserDecision, browserGuide, browserInstructions, browserOffNote, describeBrowserCommand, describeRef, isPlainBrowserCommand, pageErrorKind, parseCliArgs, targetUrl, webTabRules, type BrowserAct } from "./browse-policy.ts";
 import { projectPreviewControl, sameBrowserDocument, type BrowserDocument } from "./browse-policy.ts";
 import { BrowserSites, SEARCH_SITE } from "./browser-sites.ts";
 import { cmdLauncherSource, launcherSource, wrapperSource } from "./browse-wrapper.ts";
@@ -658,13 +644,23 @@ export class AgentBrowser {
     const member = Boolean(entry.session.teamMember) || Boolean(this.host?.governed?.(sessionId));
     const allowedBefore = (host: string) => sites.has(host) || (entry.access === "auto" && !member && this.allowedSites.has(host));
     const newSite = Boolean(site && !allowedBefore(site));
+    // 자동, an action on the page: which site the page is on now (a shared web tab says; the AI's own window is taken
+    // as where its last navigation went), and whether a file from outside the project is handed to the page.
+    const pageHost = (() => { try { const at = shared ? this.host?.pageUrl?.(sessionId) : undefined; return at ? new URL(at).host : null; } catch { return null; } })();
+    const act: BrowserAct = kind === "act" ? {
+      command: parsed.command,
+      outsideFile: (parsed.command === "upload" || parsed.command === "drop") && this.handsOutsideFile(parsed.command, parsed.args, request.cwd, entry.work.cwd),
+      siteAllowed: pageHost === null || allowedBefore(pageHost),
+    } : {};
     const approved = this.host?.takeApproval?.(sessionId, request.args, request.cwd);
-    if (!approved && browserDecision(entry.access, kind, newSite, member) === "ask") {
+    if (!approved && browserDecision(entry.access, kind, newSite, member, act) === "ask") {
       const ref = parsed.args.find((arg) => /^e\d+$/.test(arg));
       const element = ref ? describeRef(this.lastSnapshot(name), ref) : null;
       const view = describeBrowserCommand(parsed.command, parsed.args, element);
       const reason = entry.session.teamMember ? "현재 팀 권한으로 자동 처리할 수 없는 브라우저 동작입니다. 한 번 허용하거나 PC에서 팀 권한을 변경할 수 있습니다."
-        : entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다." : "권한 '자동'에서는 처음 가는 사이트만 확인합니다. 허용한 사이트는 기억합니다.";
+        : entry.access === "ask" ? "권한 '묻기'에서는 브라우저 동작마다 확인합니다."
+        : kind === "act" && (act.outsideFile || (act.command && ["eval", "webmcp-call"].includes(act.command))) ? "권한 '자동'에서도 페이지 안에서 코드를 실행하거나 프로젝트 밖의 파일을 페이지에 건네기 전에는 확인합니다."
+        : "권한 '자동'에서는 처음 가는 사이트만 확인합니다. 허용한 사이트는 기억합니다.";
       const turn = this.host?.requestId?.(sessionId);
       const recheck = () => {
         if (!turn || turn !== this.host?.requestId?.(sessionId) || this.paused.has(sessionId) || !this.waiting(name, request.id)) return false;
@@ -683,6 +679,11 @@ export class AgentBrowser {
       if (entry.access === "auto" && !member && site && kind === "navigate") {
         this.allowedSites.allow(site);
         this.sites.set(sessionId, sites.add(site));
+      }
+      // Acting on a page whose site was not allowed (a click led there), now allowed by the person: remembered the same way.
+      if (entry.access === "auto" && !member && kind === "act" && act.siteAllowed === false && pageHost && !act.outsideFile && !(act.command && ["eval", "webmcp-call"].includes(act.command))) {
+        this.allowedSites.allow(pageHost);
+        this.sites.set(sessionId, sites.add(pageHost));
       }
       // The window may have changed hands while the card waited, or the engine stopped waiting.
       if (!shared && !tabOpen && !listProjectTabs) this.blocker(sessionId);
@@ -870,6 +871,23 @@ export class AgentBrowser {
    * to the asked place (`moves`). Anywhere else, or through a link: refused before the CLI runs.
    * Files a command only reads (upload, drop's --path) are the engine's working folder's.
    */
+  /** `upload` / `drop --path`: a file that is not inside the project folder is handed to the page (자동 asks first). */
+  private handsOutsideFile(command: string, args: string[], cwd: string, work: string): boolean {
+    const files: string[] = [];
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index]!;
+      const flag = /^--([A-Za-z][\w-]*)(?:=([\s\S]*))?$/.exec(arg);
+      if (flag) {
+        if (/file|path/i.test(flag[1]!)) { const value = flag[2] ?? args[++index]; if (value) files.push(value); }
+        continue;
+      }
+      // upload <file>…; an element reference (e12) is not a file.
+      if (command === "upload" && !arg.startsWith("-") && !/^e\d+$/.test(arg)) files.push(arg);
+    }
+    const root = resolve(work);
+    return files.some((file) => { const way = relative(root, isAbsolute(file) ? file : resolve(cwd, file)); return way.startsWith("..") || isAbsolute(way); });
+  }
+
   private placedPaths(command: string, args: string[], cwd: string, work: string, moves: Move[]) {
     const absolute = (value: string) => (isAbsolute(value) ? value : resolve(cwd, value));
     const placed: string[] = [];

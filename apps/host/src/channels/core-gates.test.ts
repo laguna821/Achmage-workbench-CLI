@@ -660,6 +660,23 @@ describe("approval buttons of a conversation in a stricter mode", () => {
     expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "허용함" });
   });
 
+  // 0.6.4 security review, finding 6: an engine's request ids start again when it restarts.
+  it("an old button does not answer a later question that came under the same id", async () => {
+    const { kit, strict, itemId } = await asking();
+    const old = kit.adapter.buttonOf("허용");
+    // The engine restarted and asks about something else; its ids began again, so this one has the first one's id.
+    const again = { kind: "approval" as const, id: itemId, title: "명령 실행 허용?", detail: "rm -rf ~", reason: null, decision: null, at: Date.now() + 5_000 };
+    (kit.engine as unknown as { asking: Map<string, unknown> }).asking.set(itemId, again);
+    kit.manager.sink.upsertItem(strict.id, again);
+    await settle(kit);
+    const event = kit.adapter.press(old.token, { messageId: old.messageId });
+    await kit.adapter.deliver(event);
+    await settle(kit);
+    expect(kit.engine.answered).toEqual([]);
+    expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "이미 처리되었거나 사라진 요청입니다." });
+    expect(approvalOf(kit, strict.id, itemId)).toMatchObject({ decision: null, detail: "rm -rf ~" });
+  });
+
   it("says a question is gone when its button is pressed after the question went away", async () => {
     const { kit } = await asking();
     kit.clock.now += 2 * 24 * 60 * 60_000;

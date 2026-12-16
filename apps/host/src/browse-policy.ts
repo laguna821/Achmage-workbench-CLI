@@ -198,7 +198,7 @@ export function targetUrl(args: string[]): URL | null {
  * uses run, while acting on a page and going to a new site ask · 전체 접근 — nothing asks (the
  * engine is told to confirm sending, buying, deleting and sharing in the conversation first).
  */
-export function browserDecision(access: AccessMode, kind: BrowserCommandKind, newSite: boolean, member = false): "run" | "ask" {
+export function browserDecision(access: AccessMode, kind: BrowserCommandKind, newSite: boolean, member = false, detail: BrowserAct = {}): "run" | "ask" {
   if (kind === "blocked" || kind === "window") return "run";
   if (access === "full") return "run";
   if (access === "ask") return "ask";
@@ -206,8 +206,19 @@ export function browserDecision(access: AccessMode, kind: BrowserCommandKind, ne
   if (member) return kind === "read" || (kind === "navigate" && !newSite) ? "run" : "ask";
   // 자동 (0.6.4): only a site the person has not allowed yet is asked about. Clicking, typing and choosing on a page
   // the AI may be on go — asking for each of them stopped unattended work at every step (the owner, 2026-12-16).
-  return kind === "navigate" && newSite ? "ask" : "run";
+  if (kind === "navigate") return newSite ? "ask" : "run";
+  if (kind !== "act") return "run";
+  // What 자동 still asks about on a page (the security review of 0.6.4): code run in the page and a tool the page
+  // offers (they reach what the page can reach, and can send it anywhere); a file from outside the project handed to
+  // a page; and acting on a site nobody allowed (a click can lead to one without a navigation command).
+  if (detail.command && PAGE_REACH.has(detail.command)) return "ask";
+  if (detail.outsideFile) return "ask";
+  return detail.siteAllowed === false ? "ask" : "run";
 }
+
+/** What an action on a page is, for 자동's rule: the command, whether it hands the page a file from outside the project, whether the page's site is allowed. */
+export type BrowserAct = { command?: string; outsideFile?: boolean; siteAllowed?: boolean };
+const PAGE_REACH = new Set(["eval", "webmcp-call"]);
 
 /**
  * A shell command line that does nothing but run `playwright-cli` (no redirection, substitution,

@@ -1,7 +1,7 @@
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 import { REMOTE_PROGRAMS } from "./bots/policy-rules.ts";
-import { shellWords, shellWriteOps } from "./pkm-guard.ts";
+import { realish, shellDecides, shellWords, shellWriteOps } from "./pkm-guard.ts";
 
 // 자동 (0.6.4): which commands the gateway lets run by itself when it answers an engine's permission requests in
 // the person's place (Gemini, whose requests come here when agy is not in its own auto mode — a vault attached, or
@@ -112,11 +112,14 @@ function subcommand(name: string, args: string[]): string {
 }
 
 export function commandReach(command: string, cwd: string, depth = 0): CommandReach {
+  // Where relative paths start: the folder this line runs in (for a script handed to a shell, where its caller was).
+  const base = realish(resolve(cwd));
   const reach: CommandReach = { writesOutside: [], network: false, elevated: false, destructive: false };
-  const project = resolve(cwd);
+  // Links are followed (the nearest folder that is there): a link in the project that leads out of it is outside.
+  const project = realish(resolve(cwd));
   // Temporary folders are scratch space for a project that lives elsewhere; a project that itself sits in one has no
   // such neighbour — what is beside it there is somebody else's.
-  const temporary = [tmpdir(), "/tmp", "/var/tmp", process.env.TMPDIR].filter((dir): dir is string => Boolean(dir)).map((dir) => resolve(dir)).filter((dir) => !within(dir, project));
+  const temporary = [tmpdir(), "/tmp", "/var/tmp", process.env.TMPDIR].filter((dir): dir is string => Boolean(dir)).map((dir) => realish(resolve(dir))).filter((dir) => !within(dir, project));
   let here = project;
   for (const segment of commandSegments(command)) {
     const program = programOf(segment);
@@ -149,11 +152,19 @@ export function commandReach(command: string, cwd: string, depth = 0): CommandRe
     if (name === "rm" && args.some((word) => /^-[a-zA-Z]*[rR]/.test(word) || word === "--recursive")) reach.destructive = true;
     if (name === "git" && ((sub === "reset" && args.includes("--hard")) || sub === "clean")) reach.destructive = true;
     if (name === "find" && (args.includes("-delete") || args.some((word, index) => word === "-exec" && (args[index + 1] ?? "").split("/").pop() === "rm"))) reach.destructive = true;
-    for (const op of shellWriteOps(segment)) {
-      const target = resolve(here, expand(op.target));
-      if (within(project, target) || temporary.some((dir) => within(dir, target))) continue;
-      reach.writesOutside.push(op.target);
-    }
+  }
+  // What the line writes is read from the whole line: `shellWriteOps` follows its `cd`s itself, and a target is not
+  // cut where a substitution begins (`> \`pwd\`/../a.txt`).
+  for (const op of shellWriteOps(command)) {
+    // A pattern cannot climb out of the folder it is written under: that folder is what is judged. Anything else the
+    // shell still has to work out (a variable, a substitution, another user's home) is not known to stay inside.
+    const pattern = /[*?[{]/.exec(op.target);
+    const fixed = pattern ? op.target.slice(0, pattern.index).replace(/[^/]*$/, "") || "." : op.target;
+    // A variable or a substitution anywhere in the word decides the place; so does another user's home.
+    if (/[$`]/.test(op.target) || /^~[^/]/.test(op.target) || shellDecides(fixed) || (op.dir !== undefined && shellDecides(op.dir))) { reach.writesOutside.push(op.target); continue; }
+    const target = realish(resolve(base, op.dir === undefined ? "." : expand(op.dir), expand(fixed)));
+    if (within(project, target) || temporary.some((dir) => within(dir, target))) continue;
+    reach.writesOutside.push(op.target);
   }
   return reach;
 }

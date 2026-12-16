@@ -1,3 +1,4 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -63,6 +64,31 @@ describe("자동: which commands run without a card", () => {
     expect(commandReach("echo x > ~/elsewhere.txt", cwd).writesOutside).toEqual(homeIsTemporary ? [] : ["~/elsewhere.txt"]);
     expect(commandReach("cd /srv/other && echo x > note.txt", cwd).writesOutside).toEqual(["note.txt"]);
     expect(commandReach("cd sub && echo x > note.txt", cwd).writesOutside).toEqual([]);
+  });
+
+  // 0.6.4 security review, finding 4.
+  it("a write whose place the shell decides is not 'inside the project'; a pattern under a project folder is", () => {
+    for (const command of ["echo 'x' >> $HOME/.bashrc", 'echo x > "$TARGET"', "echo x > `pwd`/../a.txt", "echo x > ~root/a.txt", "cp a.txt ${DEST}/a.txt"]) {
+      expect(autoCommand(command, cwd), command).toBe("ask");
+      expect(commandReach(command, cwd).writesOutside.length, command).toBeGreaterThan(0);
+    }
+    // A pattern cannot climb out of the folder it is written under.
+    expect(autoCommand("rm build/*.o", cwd)).toBe("run");
+    expect(autoCommand("rm out/report-?.txt", cwd)).toBe("run");
+    expect(autoCommand("rm ../*.o", cwd)).toBe("ask");
+    expect(autoCommand("rm /etc/*.conf", cwd)).toBe("ask");
+  });
+
+  it("a link in the project that leads outside it is outside", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-auto-"));
+    try {
+      const project = join(dir, "project"), elsewhere = join(dir, "elsewhere");
+      mkdirSync(project); mkdirSync(elsewhere); mkdirSync(join(project, "real"));
+      symlinkSync(elsewhere, join(project, "link"));
+      expect(commandReach("echo x > link/a.txt", project).writesOutside).toEqual(["link/a.txt"]);
+      expect(commandReach("echo x > real/a.txt", project).writesOutside).toEqual([]);
+      expect(commandReach("echo x > new-folder/a.txt", project).writesOutside).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("a command it cannot read at all is asked about", () => {

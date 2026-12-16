@@ -105,11 +105,11 @@ export function vaultLines(vault: string, policy: VaultWritePolicy): string[] {
 }
 
 /** The real path of a file or of its nearest existing folder (a link cannot hide the vault). */
-function realish(path: string) {
+export function realish(path: string) {
   let at = path;
   const rest: string[] = [];
   while (!existsSync(at) && dirname(at) !== at) {
-    rest.unshift(at.slice(dirname(at).length + 1));
+    rest.unshift(basename(at));
     at = dirname(at);
   }
   try {
@@ -166,37 +166,93 @@ const INTO_FOLDER = new Set(["cp", "install", "mv"]);
 
 /**
  * One thing a shell command writes: `create` makes the path (replacing what is there); `change` alters or removes
- * something that is there. `sources`: for cp / mv / install, what is copied or moved to the path.
+ * something that is there. `sources`: for cp / mv / install, what is copied or moved to the path. `dir`: the folder the
+ * line changed into before (`cd`, `pushd`), as written — a relative path is read from there. `exact`: the destination is
+ * the path itself even where a folder of that name is there (`cp -T`).
  */
-export type ShellWrite = { target: string; kind: "create" | "change"; program: string; sources?: string[] };
+export type ShellWrite = { target: string; kind: "create" | "change"; program: string; sources?: string[]; dir?: string; exact?: boolean };
+
+/**
+ * The simple commands of a line: split at `&&`, `||`, `;`, `|` and new lines that are not inside quotes (a path or a
+ * `$(… | …)` inside quotes stays with its command).
+ */
+function shellSegments(command: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index]!;
+    if (quote) { current += character; if (character === quote) quote = null; else if (character === "\\" && quote === '"' && index + 1 < command.length) current += command[++index]!; continue; }
+    if (character === "\\" && index + 1 < command.length) { current += character + command[++index]!; continue; }
+    if (character === '"' || character === "'") { quote = character; current += character; continue; }
+    if (character === ";" || character === "\n" || character === "|" || (character === "&" && command[index + 1] === "&")) {
+      if (character === "&" || (character === "|" && command[index + 1] === "|")) index += 1;
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  out.push(current);
+  return out;
+}
 
 /**
  * What a shell command writes, as far as can be told from its text (best effort: a script
  * or an interpreter can always write more): redirections, `tee`, `dd of=`, `sed -i`, the
- * arguments of rm/mv/mkdir/touch…, the destination of cp/rsync, the targets of `git -C`.
+ * arguments of rm/mv/mkdir/touch…, the destination of cp/rsync (also given by `-t`), the targets of `git -C`.
+ * A `cd` or `pushd` earlier in the line is followed (0.6.4): what comes after is read from that folder.
  */
 export function shellWriteOps(command: string): ShellWrite[] {
   const ops: ShellWrite[] = [];
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
-    const redirect = /(^|[^<0-9&])[0-9&]?>{1,2}\s*((?:"[^"]*"|'[^']*'|[^\s;&|"'])+)/g;
-    for (const match of segment.matchAll(redirect)) ops.push({ target: shellWords(match[2]!)[0] ?? "", kind: "create", program: ">" });
+  let here: string | undefined;
+  const push = (op: ShellWrite) => ops.push(here === undefined ? op : { ...op, dir: here });
+  for (const whole of shellSegments(command)) {
+    // A subshell or a group opens with a bracket: the command is what follows it.
+    const segment = whole.replace(/^[\s({]+/, "");
+    const redirect = /(^|[^<0-9&])[0-9&]?>{1,2}\s*((?:"[^"]*"|'[^']*'|\\.|[^\s;&|"'()])+)/g;
+    for (const match of segment.matchAll(redirect)) push({ target: shellWords(match[2]!)[0] ?? "", kind: "create", program: ">" });
     const words = shellWords(segment.replace(redirect, "$1 ")).filter((word) => !/^[A-Z_][A-Z0-9_]*=/.test(word));
     let at = 0;
     while (words[at] === "sudo" || words[at] === "env" || words[at] === "command" || words[at] === "nohup") at += 1;
     const name = (words[at] ?? "").split("/").pop() ?? "";
-    const args = words.slice(at + 1).filter((word) => word && !word.startsWith("-"));
-    if (name === "tee") ops.push(...args.map((target) => ({ target, kind: "create" as const, program: name })));
-    else if (name === "mv" && args.length >= 2) ops.push(...args.slice(0, -1).map((target) => ({ target, kind: "change" as const, program: name })), { target: args.at(-1)!, kind: "create", program: name, sources: args.slice(0, -1) });
-    else if (WRITES_ALL.has(name)) ops.push(...args.map((target) => ({ target, kind: MAKES.has(name) ? ("create" as const) : ("change" as const), program: name })));
-    else if (WRITES_LAST.has(name) && args.length >= 2) ops.push({ target: args.at(-1)!, kind: "create", program: name, ...(INTO_FOLDER.has(name) ? { sources: args.slice(0, -1) } : {}) });
-    else if (name === "dd") ops.push(...words.filter((word) => word.startsWith("of=")).map((word) => ({ target: word.slice(3), kind: "create" as const, program: name })));
-    else if ((name === "sed" || name === "perl") && words.some((word) => /^-[a-zA-Z]*i/.test(word))) ops.push(...args.slice(1).map((target) => ({ target, kind: "change" as const, program: name })));
+    const rest = words.slice(at + 1);
+    if (name === "cd" || name === "pushd") {
+      const to = rest.find((word) => !word.startsWith("-"));
+      // Where it goes from here; `cd` alone is the home folder, an absolute or home path starts over.
+      here = to === undefined ? "~" : isAbsolute(to) || to.startsWith("~") || here === undefined ? to : join(here, to);
+      continue;
+    }
+    // A destination named by a flag (`cp -t DIR a b`, `--target-directory=DIR`): the other paths are its sources.
+    let targetDir: string | undefined;
+    const exact = INTO_FOLDER.has(name) && rest.some((word) => word === "--no-target-directory" || /^-[a-zA-Z]*T[a-zA-Z]*$/.test(word));
+    const plain: string[] = [];
+    for (let index = 0; index < rest.length; index += 1) {
+      const word = rest[index]!;
+      if (INTO_FOLDER.has(name) || name === "ln") {
+        const long = /^--target-directory(?:=(.*))?$/.exec(word);
+        if (long) { targetDir = long[1] ?? rest[++index]; continue; }
+        if (/^-[a-zA-Z]*t$/.test(word)) { targetDir = rest[++index]; continue; }
+      }
+      if (word && !word.startsWith("-")) plain.push(word);
+    }
+    const args = plain;
+    if (targetDir !== undefined && targetDir !== "") {
+      if (name === "mv") for (const target of args) push({ target, kind: "change", program: name });
+      push({ target: targetDir, kind: "create", program: name, sources: args });
+    }
+    else if (name === "tee") for (const target of args) push({ target, kind: "create", program: name });
+    else if (name === "mv" && args.length >= 2) { for (const target of args.slice(0, -1)) push({ target, kind: "change", program: name }); push({ target: args.at(-1)!, kind: "create", program: name, sources: args.slice(0, -1), ...(exact ? { exact } : {}) }); }
+    else if (WRITES_ALL.has(name)) for (const target of args) push({ target, kind: MAKES.has(name) ? "create" : "change", program: name });
+    else if (WRITES_LAST.has(name) && args.length >= 2) push({ target: args.at(-1)!, kind: "create", program: name, ...(INTO_FOLDER.has(name) ? { sources: args.slice(0, -1) } : {}), ...(exact ? { exact } : {}) });
+    else if (name === "dd") for (const word of words.filter((entry) => entry.startsWith("of="))) push({ target: word.slice(3), kind: "create", program: name });
+    else if ((name === "sed" || name === "perl") && words.some((word) => /^-[a-zA-Z]*i/.test(word))) for (const target of args.slice(1)) push({ target, kind: "change", program: name });
     else if (name === "git") {
       const dir = words[words.indexOf("-C") + 1];
-      if (words.includes("-C") && dir && /^(checkout|commit|apply|reset|restore|mv|rm|stash|pull|merge|clean|switch|add|init|clone)$/.test(args.find((word) => word !== dir) ?? "")) ops.push({ target: dir, kind: "change", program: name });
+      if (words.includes("-C") && dir && /^(checkout|commit|apply|reset|restore|mv|rm|stash|pull|merge|clean|switch|add|init|clone)$/.test(args.find((word) => word !== dir) ?? "")) push({ target: dir, kind: "change", program: name });
     } else if (name === "unzip" || name === "tar") {
       const flag = words.findIndex((word) => word === "-d" || word === "-C");
-      if (flag >= 0 && words[flag + 1]) ops.push({ target: words[flag + 1]!, kind: "change", program: name });
+      if (flag >= 0 && words[flag + 1]) push({ target: words[flag + 1]!, kind: "change", program: name });
     }
   }
   return ops.filter((op) => op.target && op.target !== "/dev/null" && !op.target.startsWith("/dev/fd/") && !op.target.startsWith("&"));
@@ -239,16 +295,23 @@ export const VAULT_ADD_ONLY = "볼트에 이미 있는 노트는 고치거나 �
  * 새 파일만 (`add`): the command only makes something that is not there yet. Into a folder that is there, the names of
  * what is copied or moved in must be new; `mkdir` of a folder that is there changes nothing and goes.
  */
-function addsOnly(op: ShellWrite, at: (path: string) => string): boolean {
+function addsOnly(op: ShellWrite, at: (path: string, dir?: string) => string): boolean {
   if (op.kind !== "create") return false;
-  const target = at(op.target);
+  // A destination the shell still has to work out (a pattern, a variable, a substitution, another user's home) may
+  // name a note that is there: it is not known to be new (0.6.4 security review).
+  if (shellDecides(op.target)) return false;
+  const target = at(op.target, op.dir);
   if (!existsSync(target)) return true;
+  if (op.exact) return false;
   let folder = false;
   try { folder = statSync(target).isDirectory(); } catch { return false; }
   if (!folder) return false;
   if (op.program === "mkdir") return true;
-  return Boolean(op.sources?.length) && op.sources!.every((source) => !existsSync(join(target, basename(source))));
+  return Boolean(op.sources?.length) && op.sources!.every((source) => !shellDecides(source) && !existsSync(join(target, basename(source))));
 }
+
+/** The shell expands this word before the command sees it: what it names cannot be told from the text. */
+export const shellDecides = (word: string) => /[*?[\]{}$`]/.test(word) || /^~[^/]/.test(word);
 
 /**
  * Why a tool use must not run (it writes under a protected root), or null. File tools are checked
@@ -261,11 +324,13 @@ export function guardDecision(toolName: string, toolInput: unknown, cwd: string,
   const input = (toolInput && typeof toolInput === "object" ? toolInput : {}) as Record<string, unknown>;
   const labelled = roots.filter((root): root is GuardRoot => typeof root !== "string");
   const real = policy === "all" ? [] : roots.filter((root): root is string => typeof root === "string").map((root) => realish(resolve(root)));
-  const at = (path: string) => realish(resolve(cwd, path.replace(/^~(?=\/|$)/, homedir())));
-  const hit = (path: string) => real.find((root) => inside(root, at(path)));
+  const home = (path: string) => path.replace(/^~(?=\/|$)/, homedir());
+  // A relative path is read from where the line changed into (`cd`), else from the conversation's folder.
+  const at = (path: string, dir?: string) => realish(resolve(cwd, dir === undefined ? "." : home(dir), home(path)));
+  const hit = (path: string, dir?: string) => real.find((root) => inside(root, at(path, dir)));
   const files = (FILE_TOOLS[toolName] ?? []).map((key) => input[key]).filter((target): target is string => typeof target === "string" && Boolean(target));
   const shell = toolName === "Bash" && typeof input.command === "string" ? shellWriteOps(input.command) : [];
-  const own = labelledHit([...files, ...shell.map((op) => op.target)], cwd, labelled);
+  const own = labelledHit([...files, ...shell.map((op) => (op.dir === undefined ? op.target : resolve(cwd, home(op.dir), home(op.target))))], cwd, labelled);
   if (own) return `${own.reason}: ${own.path}`;
   for (const target of files) {
     if (!hit(target)) continue;
@@ -274,7 +339,7 @@ export function guardDecision(toolName: string, toolInput: unknown, cwd: string,
     return policy === "add" ? `${VAULT_ADD_ONLY}: ${target}` : READ_ONLY_FILE(target);
   }
   for (const op of shell) {
-    if (!hit(op.target)) continue;
+    if (!hit(op.target, op.dir)) continue;
     if (policy === "add" && addsOnly(op, at)) continue;
     return policy === "add" ? `${VAULT_ADD_ONLY}: ${op.target}` : READ_ONLY_SHELL(op.target);
   }
