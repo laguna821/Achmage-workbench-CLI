@@ -639,3 +639,27 @@ it("B3: with no web viewport mounted nothing is laid out, and streaming text doe
   expect(scheduled).toHaveBeenCalled();
   remove(); stop(); surface.remove(); log.remove(); menu.remove();
 });
+
+// 0.6.4 B1: pop-ups open (in the shell); a new-tab link opens a tab; only a refused address is listed, and the list can be emptied.
+it("B1: a new-tab link the shell hands over opens once as a web tab of the same page; nothing of it goes to the gateway", async () => {
+  const f = fixture(); await f.browser.poll();
+  const opened = vi.fn(); const off = f.browser.onOpenTab(opened);
+  f.setNatives([{ ...nativePage(), openTabs: ["https://accounts.example.com/next", "javascript:alert(1)", 7] } as unknown as NativeBrowserPage]);
+  await f.browser.poll();
+  expect(opened.mock.calls).toEqual([["page-a", "https://accounts.example.com/next"]]);
+  expect(f.endpoint.poll.mock.calls.at(-1)![0].pages[0]).not.toHaveProperty("openTabs");
+  f.setNatives([nativePage()]); await f.browser.poll();
+  expect(opened).toHaveBeenCalledOnce(); off();
+});
+
+it("B1: the 차단된 새 창 strip lists only what the shell refused and 닫기 empties it", async () => {
+  const blocked = { ...nativePage(), popups: [{ id: "p1", url: "file:///etc/passwd" }] };
+  const f = fixture([{ ...page(), native: blocked }]); f.setNatives([blocked]); await f.browser.poll();
+  await act(async () => render(<BrowserView browser={f.browser} api={f.api} state={f.state} pageId="page-a" visible parentSessionId="main" actions={f.actions} onNew={() => {}} onClosed={() => {}} onTranscript={() => {}} onOpenSession={() => {}} focusItem={null} onFocusDone={() => {}} />));
+  expect(screen.getByText("차단된 새 창")).toBeTruthy(); expect(screen.getByText("file:///etc/passwd")).toBeTruthy();
+  expect(screen.queryByText(/새 탭으로 열기/)).toBeNull();
+  f.native.mockImplementationOnce(async command => { expect(command).toEqual({ kind: "popups-clear", pageId: "page-a" }); f.setNatives([nativePage()]); return null; });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "닫기" })));
+  expect(f.native).toHaveBeenCalledWith({ kind: "popups-clear", pageId: "page-a" });
+  expect(screen.queryByText("차단된 새 창")).toBeNull();
+});

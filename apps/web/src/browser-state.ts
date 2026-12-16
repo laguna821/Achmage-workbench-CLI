@@ -11,6 +11,7 @@ export type BrowserNativeCommand =
   | { kind: "download-cancel"; pageId: string; downloadId: string }
   | { kind: "permission-decision"; pageId: string; requestId: string; allow: boolean; remember?: boolean }
   | { kind: "site-permission-forget"; pageId: string; ruleId: string }
+  | { kind: "popups-clear"; pageId: string }
   | { kind: "execute"; job: BrowserJob };
 export type BrowserNative = <T>(command: BrowserNativeCommand) => Promise<T>;
 type Pending = { id: string; status: "waiting" | "unknown" };
@@ -85,6 +86,7 @@ export class SharedBrowser {
   private readonly creationErrors = new Map<string, string>();
   private nativePages: NativeBrowserPage[] = [];
   private readonly pageKeys = new Map<string, Set<(key: PageKey) => void>>();
+  private readonly tabOpeners = new Set<(pageId: string, url: string) => void>();
   private running = false;
   private epoch = 0;
   private version = 0;
@@ -111,12 +113,20 @@ export class SharedBrowser {
     return () => { set.delete(listener); if (!set.size) this.pageKeys.delete(pageId); };
   };
   /**
+   * B1: a link the page opens in a new tab (`target=_blank`, no opener needed) — where the platform can tell it from a
+   * pop-up — comes here to open as a Workbench web tab in the page's pane. The shell checked the address already.
+   */
+  onOpenTab = (listener: (pageId: string, url: string) => void) => {
+    this.tabOpeners.add(listener); return () => { this.tabOpeners.delete(listener); };
+  };
+  /**
    * The native page list. A page's `keys` (pressed in it since the last listing) are handed to its views here
    * and taken off the record: they are this window's, not the gateway's.
    */
   private async listNative(): Promise<NativeBrowserPage[]> {
-    const listed = await this.native!<(NativeBrowserPage & { keys?: unknown; pressed?: unknown })[]>({ kind: "list" });
-    return listed.map(({ keys, pressed, ...page }) => {
+    const listed = await this.native!<(NativeBrowserPage & { keys?: unknown; pressed?: unknown; openTabs?: unknown })[]>({ kind: "list" });
+    return listed.map(({ keys, pressed, openTabs, ...page }) => {
+      if (Array.isArray(openTabs)) for (const url of openTabs.slice(0, 20)) if (typeof url === "string" && /^https?:\/\//i.test(url)) for (const listener of [...this.tabOpeners]) listener(page.pageId, url);
       if (Array.isArray(keys)) for (const key of keys) if (typeof key === "string" && PAGE_KEYS.has(key)) for (const listener of [...this.pageKeys.get(page.pageId) ?? []]) listener(key as PageKey);
       if (pressed === true) this.pagePressed(page.pageId);
       return page;
@@ -432,6 +442,11 @@ export class SharedBrowser {
     if (!page || page.status !== "ready" || page.driverId !== this.driverId) throw new Error("연결된 웹 탭에서 다시 시도해 주세요.");
     if (page.control.owner !== "human" || !page.native || !sameBrowserControl(page.control, page.native.control)) await this.control(page.pageId, "human");
     await this.native<NativeBrowserPage>(command); await this.poll();
+  }
+  /** B1: the 「차단된 새 창」 strip is emptied when the person dismisses it (a listed window no longer keeps the page awake). */
+  async dismissPopups(pageId: string) {
+    if (!this.native) return;
+    await this.native({ kind: "popups-clear", pageId }); await this.poll();
   }
   downloadDirectory(pageId: string, directory: string | null) { return this.nativeSetting({ kind: "download-directory", pageId, directory }); }
   cancelDownload(pageId: string, downloadId: string) { return this.nativeSetting({ kind: "download-cancel", pageId, downloadId }); }

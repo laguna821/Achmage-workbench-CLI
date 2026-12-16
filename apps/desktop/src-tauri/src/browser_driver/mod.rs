@@ -156,6 +156,20 @@ pub fn attach(view: &Webview, pages: Arc<Mutex<HashMap<String, Page>>>, page_id:
     { let _ = (view, pages, page_id); Ok(()) }
 }
 
+/// B1, Linux: a target=_blank link (WebKit's new-window policy for a clicked link) is handed to `open` as a web tab
+/// instead of a window; `window.open` still reaches the new-window handler and opens a related pop-up.
+#[cfg(target_os = "linux")]
+pub fn route_link_tabs(view: &Webview, open: impl Fn(&str) + Send + 'static) -> Result<(), String> { webkitgtk::route_link_tabs(view, open) }
+
+/// B1: a pop-up window that was just made — on Linux it follows the size the page asked for and closes itself on
+/// `window.close()` (wry only destroys the view). Elsewhere the platform sizes it from the request and closes it.
+pub fn popup_opened(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    webkitgtk::popup_opened(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+}
+
 pub fn invalidate(page_id: &str) {
     #[cfg(target_os = "linux")]
     webkitgtk::invalidate(page_id);

@@ -2173,6 +2173,17 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     } catch (error) { fail(error); return false; }
     finally { browserOpening.current = false; }
   };
+  // B1: a link a web page opens in a new tab (target=_blank) opens as a web tab in that page's pane, one after another.
+  useEffect(() => {
+    let queue: Promise<unknown> = Promise.resolve();
+    return sharedBrowser.onOpenTab((pageId, url) => {
+      queue = queue.then(() => {
+        const page = sharedBrowser.getState().pages.find(entry => entry.pageId === pageId);
+        const paneId = findTab(layoutRef.current, `browser:${pageId}`)?.pane.id ?? layoutRef.current.focus;
+        return openBrowserRef.current(paneId, { workspaceId: page?.workspaceId, profileId: page?.profileId, url, ...(page?.workId ? { workId: page.workId } : {}) });
+      }).catch(() => {});
+    });
+  }, [sharedBrowser]);
   /**
    * "새 프로젝트…" makes the project at once (it used to lead to home's input, where nothing visibly happened; the owner,
    * 2026-11-15): it opens, and its row in the list waits for its name. In a folder (a folder's "이 폴더에 새 프로젝트",
