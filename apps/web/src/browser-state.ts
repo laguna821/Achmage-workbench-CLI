@@ -1,4 +1,4 @@
-import type { BrowserAction, BrowserControl, BrowserJob, BrowserJobResult, BrowserList, BrowserPage, BrowserPageCreate, NativeBrowserPage } from "@workbench/contracts";
+import type { BrowserAction, BrowserControl, CookieMark, BrowserJob, BrowserJobResult, BrowserList, BrowserPage, BrowserPageCreate, NativeBrowserPage } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "./api.ts";
 
 export type BrowserPlacement = { pageId: string; x: number; y: number; width: number; height: number; visible: boolean; focus?: boolean };
@@ -12,6 +12,7 @@ export type BrowserNativeCommand =
   | { kind: "permission-decision"; pageId: string; requestId: string; allow: boolean; remember?: boolean }
   | { kind: "site-permission-forget"; pageId: string; ruleId: string }
   | { kind: "popups-clear"; pageId: string }
+  | { kind: "sign-ins"; profileId: string }
   | { kind: "execute"; job: BrowserJob };
 export type BrowserNative = <T>(command: BrowserNativeCommand) => Promise<T>;
 type Pending = { id: string; status: "waiting" | "unknown" };
@@ -442,6 +443,17 @@ export class SharedBrowser {
     if (!page || page.status !== "ready" || page.driverId !== this.driverId) throw new Error("연결된 웹 탭에서 다시 시도해 주세요.");
     if (page.control.owner !== "human" || !page.native || !sameBrowserControl(page.control, page.native.control)) await this.control(page.pageId, "human");
     await this.native<NativeBrowserPage>(command); await this.poll();
+  }
+  /**
+   * B4: the sign-in cookies (domain and name only — the shell never hands over a value) of a web-tab profile, for
+   * 설정 › 연결 › 웹 탭 로그인. `null`: this window cannot tell (no desktop shell, or no tab of the profile open where
+   * the platform needs one).
+   */
+  async signIns(profileId = "default"): Promise<CookieMark[] | null> {
+    if (!this.native) return null;
+    const reply = await this.native<{ cookies: unknown }>({ kind: "sign-ins", profileId });
+    if (!Array.isArray(reply?.cookies)) return null;
+    return reply.cookies.flatMap(entry => entry && typeof entry.domain === "string" && typeof entry.name === "string" ? [{ domain: entry.domain, name: entry.name }] : []);
   }
   /** B1: the 「차단된 새 창」 strip is emptied when the person dismisses it (a listed window no longer keeps the page awake). */
   async dismissPopups(pageId: string) {

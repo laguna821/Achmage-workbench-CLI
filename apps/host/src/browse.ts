@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import {
   LOGIN_SITES,
   SHARED_BROWSER_HELP,
+  signedInSites as sharedSignedIn,
   browserOn,
   browserSessionName,
   type AccessMode,
@@ -76,12 +77,6 @@ const TEXT_PIECE = 128 * 1024;
 /** How long another session's recent browser use counts as "in use" while that session works. */
 const IN_USE_MS = 120_000;
 
-/** Sites shown as signed in, recognised by the name and domain of their sign-in cookie (values are never read). */
-const SIGN_IN_MARKS: { label: string; host: RegExp; names: string[] }[] = [
-  { label: "Google", host: /(^|\.)google\.com$/, names: ["SID", "__Secure-1PSID", "__Secure-3PSID"] },
-  { label: "네이버", host: /(^|\.)naver\.com$/, names: ["NID_AUT"] },
-  { label: "GitHub", host: /(^|\.)github\.com$/, names: ["user_session"] },
-];
 
 /**
  * The environment of the browser's launches: without a desktop identity inherited from whatever
@@ -132,9 +127,12 @@ export function noPasswordManager(profile: string) {
   writeFileSync(file, JSON.stringify(next));
 }
 
-/** Signed-in sites from cookie (domain, name) pairs. */
+/**
+ * Signed-in sites from cookie (domain, name) pairs (values are never read). The rule table is shared with the web tabs'
+ * 웹 탭 로그인 (`@workbench/contracts` sign-in-sites).
+ */
 export function signedInSites(cookies: { host_key: string; name: string }[]): string[] {
-  return SIGN_IN_MARKS.filter((mark) => cookies.some((cookie) => mark.host.test(cookie.host_key) && mark.names.includes(cookie.name))).map((mark) => mark.label);
+  return sharedSignedIn(cookies.map((cookie) => ({ domain: cookie.host_key, name: cookie.name }))).map((site) => site.label);
 }
 
 /** Read which sites a Chromium profile is signed in to: cookie domains and names only. */

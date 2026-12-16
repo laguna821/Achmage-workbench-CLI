@@ -3398,6 +3398,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const closeSettings = () => { setSettingsAt(null); setSheet(null); setSettingsListFirst(false); setMessengerKind(null); setConnectionsNew(false); };
   /** A setting that opens its own dialog: 설정 closes first (no dialog on top of a dialog); it reopens on the same section. */
   const fromSettings = (open: () => void) => () => { closeSettings(); open(); };
+  // 설정 › 연결 › 웹 탭 로그인 (B4): the default web-tab profile's sign-ins; 「로그인」 opens the site in a web tab.
+  const webTabSignIns = { read: () => sharedBrowser.signIns("default"), open: (url: string) => fromSettings(() => { void openBrowserRef.current(layoutRef.current.focus, { url, profileId: "default" }); })() };
   // 설정 › AI 엔진 › Gemini: 설치 and 로그인 open a terminal tab the person sees (Google's installer, agy's own sign-in).
   const geminiActions: GeminiActions = {
     settings: (patch) => void api?.setGemini(patch).catch(fail),
@@ -3456,7 +3458,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         gemini={geminiActions} browser={state.browser} browserActions={browserActions} startNew={connectionsNew}
         copyMcp={async (name, to) => { await api.copyMcp(name, to); setToast(`${to === "claude" ? "Claude" : "Codex"}에 ${name}을(를) 추가했습니다. 새 대화부터 쓸 수 있습니다.`); }}
         pc={{ onMessenger: () => showSettingsSection("messenger"), onDevices: () => showSettingsSection("devices"), onDropbox: fromSettings(() => setDropboxOpen(true)),
-          onImageUpload: fromSettings(() => setImageUploadOpen(true)), onEngines: () => showSettingsSection("engines") }} />
+          onImageUpload: fromSettings(() => setImageUploadOpen(true)), onEngines: () => showSettingsSection("engines") }}
+        webTabs={sharedBrowser.available ? webTabSignIns : undefined} />
         : <p className="settings-lead">이 기기에서는 연결을 바꿀 수 없습니다. 작업하는 PC의 앱에서 설정하세요.</p>;
       case "devices": return <DevicesSection local={!api.isRemote} panel={devicePanel?.()} onConnections={onConnections ? fromSettings(onConnections) : undefined}
         onPush={fromSettings(() => setPushSettingsOpen(true))} onMessenger={api.isRemote ? undefined : () => showSettingsSection("messenger")} />;

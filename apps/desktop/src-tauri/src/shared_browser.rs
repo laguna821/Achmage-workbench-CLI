@@ -92,6 +92,64 @@ fn open_popup(app: &tauri::AppHandle, root: &str, url: &url::Url, features: NewW
         }
     }
 }
+/// B4: the only domains whose cookie NAMES leave the shell (the sites of packages/contracts/src/sign-in-sites.ts).
+/// A cookie's value never leaves this module.
+const SIGN_IN_DOMAINS: [&str; 9] = ["google.com", "naver.com", "github.com", "dropbox.com", "notion.so", "notion.com", "slack.com", "microsoftonline.com", "live.com"];
+fn sign_in_domain(domain: &str) -> Option<String> {
+    let host = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    SIGN_IN_DOMAINS.iter().any(|site| host == *site || host.ends_with(&format!(".{site}"))).then_some(host)
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cookie_mark(seen: &mut HashSet<(String, String)>, marks: &mut Vec<Value>, domain: &str, name: &str) {
+    let Some(domain) = sign_in_domain(domain) else { return };
+    if name.is_empty() || name.len() > 128 || marks.len() >= 400 { return; }
+    if seen.insert((domain.clone(), name.to_string())) { marks.push(json!({"domain":domain,"name":name})); }
+}
+/// WebKitGTK keeps a profile's cookies in a Mozilla cookies.txt ("cookies", wry's Text storage): domain, subdomains,
+/// path, secure, expiry, name, value. Only the domain and name of the sign-in sites' unexpired cookies are taken.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cookie_marks(text: &str, now_secs: i64) -> Vec<Value> {
+    let (mut seen, mut marks) = (HashSet::new(), Vec::new());
+    for line in text.lines() {
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 7 { continue; }
+        if fields[4].trim().parse::<i64>().is_ok_and(|at| at != 0 && at < now_secs) { continue; }
+        cookie_mark(&mut seen, &mut marks, fields[0], fields[5]);
+    }
+    marks
+}
+/// B4: which sign-in cookies (domain and name only) a web-tab profile holds. Linux reads the profile's cookie file, so
+/// this works with no tab open; Windows/macOS ask a live tab of that profile (`null` when none is open).
+async fn sign_ins(app: &tauri::AppHandle, profile: &str) -> Result<Value, String> {
+    if !identifier(profile) || profile.len() > 80 { return Err("웹 탭 프로필이 올바르지 않습니다.".into()); }
+    #[cfg(target_os = "linux")]
+    {
+        let file = app.path().app_local_data_dir().map_err(|error| error.to_string())?.join("browser-profiles").join(profile).join("cookies");
+        let text = match std::fs::read_to_string(&file) { Ok(text) => text, Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(), Err(error) => return Err(error.to_string()) };
+        Ok(json!({"profileId":profile,"cookies":cookie_marks(&text, (now() / 1000) as i64),"checkedAt":now()}))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        const SITES: [&str; 10] = ["https://accounts.google.com/", "https://mail.google.com/", "https://nid.naver.com/", "https://github.com/", "https://www.dropbox.com/", "https://www.notion.so/", "https://www.notion.com/", "https://app.slack.com/", "https://login.microsoftonline.com/", "https://login.live.com/"];
+        let open = app.state::<SharedBrowser>().pages.lock().unwrap().values().find(|page| page.profile_id == profile).map(|page| label(&page.page_id));
+        let Some(view) = open.and_then(|label| app.get_webview(&label)) else { return Ok(json!({"profileId":profile,"cookies":null,"checkedAt":now()})); };
+        // WebView2 deadlocks if cookies are read on the UI thread; this runs on a blocking worker.
+        let marks = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<Value>, String> {
+            let (mut seen, mut marks) = (HashSet::new(), Vec::new());
+            for site in SITES {
+                let url = url::Url::parse(site).map_err(|error| error.to_string())?;
+                for cookie in view.cookies_for_url(url.clone()).map_err(|error| error.to_string())? {
+                    let domain = cookie.domain().map(str::to_string).unwrap_or_else(|| url.host_str().unwrap_or_default().to_string());
+                    cookie_mark(&mut seen, &mut marks, &domain, cookie.name());
+                }
+            }
+            Ok(marks)
+        }).await.map_err(|error| error.to_string())??;
+        Ok(json!({"profileId":profile,"cookies":marks,"checkedAt":now()}))
+    }
+}
 /// The pop-up windows a tab opened close with the tab.
 fn close_popups(app: &tauri::AppHandle, page_id: &str) {
     for (label, window) in app.webview_windows() { if popup_of(&label, page_id) { let _ = window.destroy(); } }
@@ -471,6 +529,7 @@ pub async fn shared_browser(app: tauri::AppHandle, webview: Webview, command: Va
             } }
             Ok(json!(current(&app, id)?))
         }
+        "sign-ins" => sign_ins(&app, field(&command, "profileId")?).await,
         // B1: the person dismissed the 「차단된 새 창」 strip; it no longer keeps the tab awake.
         "popups-clear" => {
             let id = field(&command, "pageId")?;
@@ -550,6 +609,23 @@ mod tests {
         assert_eq!(forwarded_keys(&json!({"keys":["bookmark","bookmark","bookmark","bookmark","bookmark","bookmark"]})).len(), 4);
         assert!(forwarded_keys(&json!({"keys":"bookmark"})).is_empty());
         assert!(forwarded_keys(&json!({"url":"https://a.example/"})).is_empty());
+    }
+
+    #[test]
+    fn only_sign_in_cookie_names_and_domains_are_taken_never_values() {
+        let file = "# Netscape HTTP Cookie File\n\
+#HttpOnly_.google.com\tTRUE\t/\tTRUE\t4102444800\tSID\tsecret-google-value\n\
+github.com\tFALSE\t/\tTRUE\t4102444800\tuser_session\tsecret-github-value\n\
+.evilgoogle.com\tTRUE\t/\tTRUE\t4102444800\tSID\tx\n\
+.example.com\tTRUE\t/\tFALSE\t4102444800\ttrack\ty\n\
+.dropbox.com\tTRUE\t/\tTRUE\t1000\tjar\texpired\n\
+.slack.com\tTRUE\t/\tTRUE\t0\td\tsession\n\
+broken line\n";
+        let marks = cookie_marks(file, 2_000_000_000);
+        assert_eq!(marks, vec![json!({"domain":"google.com","name":"SID"}), json!({"domain":"github.com","name":"user_session"}), json!({"domain":"slack.com","name":"d"})]);
+        assert!(!serde_json::to_string(&marks).unwrap().contains("secret"));
+        assert_eq!(sign_in_domain(".Accounts.Google.com").as_deref(), Some("accounts.google.com"));
+        assert_eq!(sign_in_domain("google.com.evil.example"), None);
     }
 
     #[test]
