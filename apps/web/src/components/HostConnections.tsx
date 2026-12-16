@@ -15,6 +15,7 @@ import { PathDetail } from "./SettingsSheet.tsx";
 import { Segmented } from "./ui/Hig.tsx";
 import { MESSENGER_NEEDS, PHONE_PAGE_SETUP } from "./phone-words.ts";
 import { parseRemoteOffer } from "@workbench/client";
+import webPackage from "../../package.json";
 import "../styles/host-connections.css";
 
 export type HostConnectionsProps = {
@@ -47,6 +48,14 @@ const FAILED: Record<string, string> = {
   remove: "목록에서 지우지 못했습니다.", select: "그 PC로 바꾸지 못했습니다.", scope: "프로젝트 범위를 바꾸지 못했습니다.",
 };
 const EVERY_PROJECT = "모든 프로젝트 (앞으로 만드는 것 포함)";
+/**
+ * 0.6.4 R6: one line when the chosen PC runs another version than this app (no block). A gateway from 0.5.6 to 0.6.3
+ * always said "0.5.6", so that number means only "0.6.3 or older".
+ */
+export function versionLine(hostVersion: string | undefined, mine: string = webPackage.version): string | null {
+  if (!hostVersion || hostVersion === mine) return null;
+  return `이 PC는 ${hostVersion === "0.5.6" ? "0.6.3 이하" : hostVersion}입니다. 판이 달라 일부 목록·기능이 안 보일 수 있습니다.`;
+}
 type Scope = { allProjects: boolean; workIds: string[] };
 /**
  * 접근할 프로젝트 (0.6.4): every project, now and later, or the picked ones. Ticking a project means picking;
@@ -186,6 +195,7 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
         {snapshot.hosts.map(host => <li key={host.hostId} className="host-connection-row">
           <div className="host-connection-main"><strong>{host.label}</strong><span>{snapshot.activeHostId === host.hostId ? PHASE_LABELS[snapshot.phase] : host.lastConnectedAt ? `마지막 연결 ${time(host.lastConnectedAt)}` : "저장해 둔 PC"}</span>
             {host.remembered ? <small>이 브라우저에 기억됨: 탭을 닫아도 다시 승인받지 않습니다</small> : null}
+            {snapshot.activeHostId === host.hostId && versionLine(snapshot.hostVersion) ? <small>{versionLine(snapshot.hostVersion)}</small> : null}
             <PathDetail value={host.endpoint} label="주소 보기" /></div>
           <div className="host-connection-actions">
             <button type="button" className="button small" disabled={!!busy || (snapshot.activeHostId === host.hostId && snapshot.phase === "connected")} onClick={() => void perform(`select:${host.hostId}`, () => controller.selectHost(host.hostId))}>사용하기</button>

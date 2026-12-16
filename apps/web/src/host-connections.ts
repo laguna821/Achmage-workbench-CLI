@@ -23,6 +23,8 @@ export type HostConnectionsSnapshot = {
   /** 0.6.4: the PC ended this device's approval (it ran out, or was taken back): 「다시 승인 요청」 is offered. */
   ended?: "expired" | "revoked";
   verificationCode?: string;
+  /** The chosen PC's version as it reported it (0.6.4): the host row says when it differs from this app's. */
+  hostVersion?: string;
   credentialStorage: "native" | "session";
   /** A browser can keep a credential after its tab closes when the person asks for it. */
   canRemember?: boolean;

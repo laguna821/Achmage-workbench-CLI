@@ -10,6 +10,7 @@ import { checkReferences, newWorkRequest, scopedEvent, scopedRoute, scopedSnapsh
 import type { ProtectedSocket as PaseoProtectedSocket } from "./transport.ts";
 import { sendProtectedServerInfo } from "./transport.ts";
 import { RemoteMediaAccess } from "./media.ts";
+import { installedVersion } from "../app-update/service.ts";
 
 export interface ProtectedSocket {
   send(data: string | Uint8Array | ArrayBuffer): void | Promise<void>;
@@ -363,6 +364,6 @@ export class DeviceGateway {
       }).catch(() => { socket.close(1011, "connection failure"); stop(); });
     });
     socket.on("close", stop); socket.on("error", stop);
-    await sendProtectedServerInfo(socket as PaseoProtectedSocket, { serverId: manager.snapshot().hostId, hostname: manager.snapshot().hostLabel, version: "0.5.6" });
+    await sendProtectedServerInfo(socket as PaseoProtectedSocket, { serverId: manager.snapshot().hostId, hostname: manager.snapshot().hostLabel, version: installedVersion() });
   };
 }

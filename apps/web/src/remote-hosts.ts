@@ -58,7 +58,8 @@ export class WorkbenchHostConnections implements HostConnectionsController {
       else if (status.status === "disconnected" || status.status === "closed") this.publish({ phase: "offline", message: viaTailscale(host.endpoint) ? ROAD_GONE : status.reason || "연결이 끊겼습니다. 작업은 해당 PC에서 계속됩니다." });
     });
     remembered.set(host.hostId);
-    this.publish({ activeHostId: host.hostId, phase: "connected", verificationCode: undefined, message: undefined, ended: undefined });
+    const version = (peer as { serverVersion?: () => string | null }).serverVersion?.() ?? undefined;
+    this.publish({ activeHostId: host.hostId, phase: "connected", verificationCode: undefined, message: undefined, ended: undefined, hostVersion: version ?? undefined });
   }
   connectOffer = async (text: string, label: string, options: { remember?: boolean } = {}) => {
     const offer = parseRemoteOffer(text);
@@ -171,7 +172,7 @@ export class WorkbenchHostConnections implements HostConnectionsController {
   };
   disconnect = async () => {
     await this.gate?.(); ++this.operation; remembered.set(null); this.pairing?.close(); this.pairing = null; this.active?.close(); this.active = null;
-    this.publish({ activeHostId: null, phase: "local", verificationCode: undefined, message: undefined, ended: undefined });
+    this.publish({ activeHostId: null, phase: "local", verificationCode: undefined, message: undefined, ended: undefined, hostVersion: undefined });
   };
   remove = async (hostId: string) => {
     if (this.value.activeHostId === hostId) await this.disconnect();

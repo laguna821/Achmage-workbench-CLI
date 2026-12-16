@@ -1044,3 +1044,11 @@ test("R4: the PC says why it ended the link — a changed approval reconnects by
   await expect(device.peer.connect(device.claim.credential)).rejects.toMatchObject({ status: 401, code: "DEVICE_REVOKED" });
   watch.release();
 }, 30_000);
+
+test("R6: the PC reports its real version to a device (not a fixed number)", async () => {
+  const { installedVersion } = await import("../app-update/service.ts");
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id);
+  expect(device.peer.serverVersion()).toBe(installedVersion());
+  expect(installedVersion()).not.toBe("0.5.6");
+}, 20_000);

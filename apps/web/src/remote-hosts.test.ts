@@ -336,3 +336,14 @@ it("R5: nothing is tried for a PC no longer saved or without a credential, and a
   expect(await ended.resumeActive()).toBe("desk");
   expect(localStorage.getItem("workbench.activeHost")).toBeNull();
 });
+
+// ── 0.6.4 track R6: say when the two PCs run different versions ──
+
+it("R6: the chosen PC's version is known once connected", async () => {
+  const peer = Object.assign(pc({ rememberedAt: 1_000 }), { serverVersion: () => "0.6.1" });
+  const connections = tab(peer);
+  await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+  expect(connections.getSnapshot().hostVersion).toBe("0.6.1");
+  await connections.disconnect();
+  expect(connections.getSnapshot().hostVersion).toBeUndefined();
+});

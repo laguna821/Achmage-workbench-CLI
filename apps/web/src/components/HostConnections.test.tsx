@@ -8,6 +8,8 @@ import {
   type HostPairingOffer, type LocalDeviceApi, type SavedHostConnection,
 } from "../host-connections.ts";
 import type { DeviceGrant } from "../../../../packages/contracts/src/devices.ts";
+import webPackage from "../../package.json";
+const hostVersionForTest = () => webPackage.version;
 
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -155,6 +157,23 @@ it("R4: the approval says an unused device's approval ends after 30 days", async
   const f = fixture();
   await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
   expect(screen.getByText("30일 동안 연결하지 않으면 승인이 끝납니다. 쓰는 동안에는 끝나지 않습니다.")).toBeTruthy();
+});
+
+it("R6: the chosen PC's row says in one line when it runs another version; the same version says nothing", async () => {
+  const f = fixture(true, { snapshot: { hostVersion: "0.6.1" } });
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} localAvailable={false} onClose={() => {}} />); });
+  const row = screen.getByText("PC a").closest("li")!;
+  expect(within(row).getByText("이 PC는 0.6.1입니다. 판이 달라 일부 목록·기능이 안 보일 수 있습니다.")).toBeTruthy();
+  expect(within(screen.getByText("PC b").closest("li")!).queryByText(/판이 달라/)).toBeNull();
+  cleanup();
+  const same = fixture(true, { snapshot: { hostVersion: hostVersionForTest() } });
+  await act(async () => { render(<HostConnections open api={same.api} controller={same.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.queryByText(/판이 달라/)).toBeNull();
+  cleanup();
+  // A PC from 0.5.6 to 0.6.3 always reported "0.5.6": its real version is not known, only that it is older.
+  const old = fixture(true, { snapshot: { hostVersion: "0.5.6" } });
+  await act(async () => { render(<HostConnections open api={old.api} controller={old.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.getByText("이 PC는 0.6.3 이하입니다. 판이 달라 일부 목록·기능이 안 보일 수 있습니다.")).toBeTruthy();
 });
 
 // ── M01: the phone stays approved, the same phone registers again, no address a phone can reach ──

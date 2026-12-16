@@ -109,3 +109,11 @@ it("R2: check() pings at once; an answer of any kind (also an older PC's refusal
   expect(await refused).toBe(true);
   expect(pc.sockets[0]!.closed).toBe(false);
 });
+
+it("R6: keeps the version the PC reports in its protected server_info", async () => {
+  pc.version = "0.6.1";
+  const peer = open();
+  expect(peer.serverVersion()).toBeNull();
+  await peer.connect(CREDENTIAL);
+  expect(peer.serverVersion()).toBe("0.6.1");
+});

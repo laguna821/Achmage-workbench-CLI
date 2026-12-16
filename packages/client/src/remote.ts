@@ -106,6 +106,7 @@ export class RemotePeer {
   private transport: DaemonTransport | null = null;
   private opening: Opening | null = null;
   private serverId: string | null = null;
+  private version: string | null = null;
   private expectedServerId: string | null;
   private credential: string | null = null;
   private authentication: RemoteAuthentication | null = null;
@@ -125,6 +126,9 @@ export class RemotePeer {
     this.options = options;
     this.expectedServerId = options.serverId ?? null;
   }
+
+  /** The version the PC reported in its protected server_info (0.6.4), or null before it answered. */
+  serverVersion(): string | null { return this.version; }
 
   onStatus(listener: (status: RemotePeerStatus) => void): () => void {
     this.statusListeners.add(listener);
@@ -410,6 +414,7 @@ export class RemotePeer {
         }
         this.serverId = info.serverId;
         this.expectedServerId ??= info.serverId;
+        this.version = typeof info.version === "string" && info.version.length <= 40 ? info.version : null;
         const opening = this.opening;
         this.opening = null;
         if (opening) { clearTimeout(opening.timer); opening.resolve(); }
