@@ -3190,13 +3190,16 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         onAiSettings={() => setOfficeSettingsOpen(true)}
         onExternalSetup={() => setIeumAppOpen(true)}
         onAnswer={(answered, itemId, decision, response) => actions.answer(answered, itemId, decision, response)}
-        onSend={async (target, text, refs, handoffTo, create, attachments) => {
+        onSend={async (target, text, refs, handoffTo, create, attachments, mode = "auto") => {
           let source = target;
           if (!source) source = await actions.newSession(project, engine);
           if (!source) return false;
           if (handoffTo) return actions.handoff(source, handoffTo, text, refs, attachments);
-          return actions.send(source, text, refs, create, "auto", attachments);
+          // 0.6.4 D2: the mode the column's key showed is the one sent (it was always "auto").
+          return actions.send(source, text, refs, create, mode, attachments);
         }}
+        onStop={(agent) => actions.interrupt(agent)}
+        onAccess={(agent, mode) => actions.setAccess(agent, agent.provider, mode)}
       />
     );
     if (at.kind === "document" && owner) return <Suspense fallback={<LoadingView label="문서를 여는 중…" shape="document" />}>{documentView(owner, at.artifactId, at.proposalId, session ?? null)}</Suspense>;
