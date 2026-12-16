@@ -92,16 +92,38 @@ describe("packaged native Hangul operations", () => {
     expect(readFileSync(path)).toEqual(original);
   });
 
-  it("bundles the IeumOffice v0.13.6 headless catalog without requiring Electron", async () => {
+  // IeumOffice 0.14.2 added two picture operations. They run on Workbench's own Hangul engine (0.9.1 with its patches),
+  // which was not rebuilt for 0.14.2: this is the proof that they are offered because they work.
+  it("moves a picture to another paragraph and removes it (the operations 0.14.2 added)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-hwp-tool-")); dirs.push(dir);
+    const doc = HwpDocument.createEmpty(); doc.createBlankDocument();
+    doc.insertText(0, 0, 0, "그림 위 문단"); doc.splitParagraph(0, 0, doc.getParagraphLength(0, 0)); doc.insertText(0, 1, 0, "그림 아래 문단");
+    doc.pasteHtml(0, 1, 0, '<p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVQI12P8z8DAwMDAxMDAwMAAAA0GAQGq0mVbAAAAAElFTkSuQmCC" width="40" height="40"></p>');
+    const path = join(dir, "그림.hwpx"); writeFileSync(path, Buffer.from(doc.exportHwpx())); doc.free();
+    const run = async (op: Record<string, unknown>) => {
+      const target = join(dir, "ops.json"); writeFileSync(target, JSON.stringify([op]));
+      return (await runHwpTool(["apply", path, "--ops", target])) as { status: string; written: boolean; results: { output: string }[] };
+    };
+    expect((await run({ op: "list_pictures" })).results[0]!.output).toContain("Pictures in the document (1)");
+    const moved = await run({ op: "move_picture", picture: 1, section: 1, paragraph: 1 });
+    expect(moved).toMatchObject({ status: "ok", written: true });
+    expect((await run({ op: "list_pictures" })).results[0]!.output).toContain("그림 위 문단");
+    expect(await run({ op: "delete_picture", picture: 1 })).toMatchObject({ status: "ok", written: true });
+    expect((await run({ op: "list_pictures" })).results[0]!.output).toContain("no pictures");
+  }, 40_000);
+
+  it("bundles the IeumOffice v0.14.2 headless catalog without requiring Electron", async () => {
     // CI already built this exact source. Exercise that shipped entry without building it twice.
     // A standalone invocation still constructs the real bundle instead of a Vitest-only graph.
     if (process.env.WORKBENCH_HOST_BUNDLE_READY !== "1") execFileSync(process.execPath, [resolve("scripts/build-host.mjs")]);
     const result = JSON.parse(execFileSync(process.execPath, [resolve("apps/host/dist/hwp-cli.mjs"), "catalog"], { encoding: "utf8" }));
-    // v0.13.6 has 74 headless operations. Workbench omits analyze_picture because it needs a picture reader.
-    expect(result.catalog.ops).toHaveLength(73);
+    // v0.14.2 has 76 headless operations (0.13.6 had 74; delete_picture and move_picture are new). Workbench omits
+    // analyze_picture because it needs a picture reader.
+    expect(result.catalog.ops).toHaveLength(75);
     const names = result.catalog.ops.map((op: { op: string }) => op.op);
     expect(names).toContain("fill_cells");
     // the new Hangul tools (H14): page setup, 다단, page numbers, equations, title box, page border, header / footer, layout check
+    expect(names).toEqual(expect.arrayContaining(["delete_picture", "move_picture"]));
     expect(names).toEqual(expect.arrayContaining(["set_page_setup", "set_columns", "set_page_number", "insert_equations", "edit_equation", "insert_title_box", "set_page_border", "set_header_footer", "check_layout", "read_page_layout"]));
     for (const name of ["analyze_picture", "web_search", "import_attachment"]) expect(names).not.toContain(name);
     expect(result.catalog.groups.flatMap((group: { ops: string[] }) => group.ops)).not.toContain("analyze_picture");
