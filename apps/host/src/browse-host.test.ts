@@ -53,7 +53,7 @@ async function standInDaemon(name: string, profile: string, answer: (args: Recor
   });
   servers.push(server);
   await new Promise<void>((done) => server.listen(socketPath, done));
-  writeFileSync(join(root, "daemon", "0123456789abcdef", `${name}.session`), JSON.stringify({ name, version: "0.1.22", socketPath, browser: { userDataDir: profile } }));
+  writeFileSync(join(root, "daemon", "0123456789abcdef", `${name}.session`), JSON.stringify({ name, version: "0.1.26", socketPath, browser: { userDataDir: profile } }));
   return { socketPath, received };
 }
 

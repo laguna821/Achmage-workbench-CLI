@@ -115,7 +115,7 @@ describe("round 3, ruling C: a picture the AI saves reaches the phone", () => {
     });
     servers.push(server);
     await new Promise<void>((done) => server.listen(socketPath, done));
-    writeFileSync(join(root, "daemon", "0123456789abcdef", `${name}.session`), JSON.stringify({ name, version: "0.1.22", socketPath, browser: { userDataDir: browser.paths.profile } }));
+    writeFileSync(join(root, "daemon", "0123456789abcdef", `${name}.session`), JSON.stringify({ name, version: "0.1.26", socketPath, browser: { userDataDir: browser.paths.profile } }));
     const page = browser.hostPage(sessionId);
     if (typeof page === "string") throw new Error(page);
     page.typed("포털", ["zz7f09"]);
