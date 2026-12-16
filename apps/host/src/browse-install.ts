@@ -14,45 +14,45 @@ const run = promisify(execFile);
 // checked against a pinned SHA-256 of its executable. Nothing is installed system-wide.
 
 export const PLAYWRIGHT_CLI = {
-  version: "0.1.22",
+  version: "0.1.26",
   packages: [
     {
       name: "@playwright/cli",
-      version: "0.1.22",
-      tarball: "https://registry.npmjs.org/@playwright/cli/-/cli-0.1.22.tgz",
-      integrity: "sha512-6WMkQNM4VEzqMkdr/l60X9Cr7i+tI/arK87IWz2K7pB6j8I2ZJ8KN+1JfhJDLnK+SXnab6Op8xGt4adcGLsyfA==",
+      version: "0.1.26",
+      tarball: "https://registry.npmjs.org/@playwright/cli/-/cli-0.1.26.tgz",
+      integrity: "sha512-8MtcuWmPapsavTuDiT1Es1f4IQmxKPUoUIhyutUjVNfz2hSoB6xti9PV8TLqV8qw2QH0STv+4MbS75AF4shBCA==",
     },
     {
       name: "playwright",
-      version: "1.64.0-alpha-1790635538000",
-      tarball: "https://registry.npmjs.org/playwright/-/playwright-1.64.0-alpha-1790635538000.tgz",
-      integrity: "sha512-/5XDUMxpOd/9AojJtWDFIRV3EJZNQ0AwvK69wgt3CPzy8wTgiBG9pX45VfxtqtvIRGwfWzMhrvawNKreG69Snw==",
+      version: "1.66.0-alpha-2026-12-10",
+      tarball: "https://registry.npmjs.org/playwright/-/playwright-1.66.0-alpha-2026-12-10.tgz",
+      integrity: "sha512-J//mXAazQEU+R/cloHKRHp+a+mSvwJ8NhLu27kVqi2ZIxsZhBCyqRA6zRZanecqC3jV5BMhjAkYrRA6U6V+BtQ==",
     },
     {
       name: "playwright-core",
-      version: "1.64.0-alpha-1790635538000",
-      tarball: "https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.0-alpha-1790635538000.tgz",
-      integrity: "sha512-pNwaXirhXMRLaRQs4NQ18EpTdtDoFwyPH9FOaaDC7YXG4hpwE2xmwCic/1srbuExVQC7zT9LJSJpDBAru+Vo9A==",
+      version: "1.66.0-alpha-2026-12-10",
+      tarball: "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0-alpha-2026-12-10.tgz",
+      integrity: "sha512-JnQGegGauejK4UDCnAP1R9VtT9Mh5Rwl9g9G1DSyAk9Q/s+eAu9I2H70NHFZJBc8Hrhy+LbDcjjJcCI97FqJEg==",
     },
   ],
   /**
    * The Chromium of playwright-core's browsers.json for this version: Chrome for Testing, whose
    * executable for each platform is checked against its SHA-256 (taken from the same builds on
-   * cdn.playwright.dev, builds/cft/155.0.8059.12/<platform>/chrome-<platform>.zip).
+   * cdn.playwright.dev, builds/cft/160.0.8195.19/<platform>/chrome-<platform>.zip).
    */
   browser: {
-    version: "155.0.8059.12",
-    folder: "chromium-1247",
+    version: "160.0.8195.19",
+    folder: "chromium-1259",
     executables: {
-      "linux-x64": { path: "chrome-linux64/chrome", sha256: "adf078f8f80eb9e980a07b4418af23b0f4008a83bc5756d5588055bc4d76c5a0" },
-      "win32-x64": { path: "chrome-win64/chrome.exe", sha256: "74222067d9e6a3ab417a6b1ba00688baded1c7807bb6ef8d1fdf8b6e74d725b8" },
+      "linux-x64": { path: "chrome-linux64/chrome", sha256: "eee6647fcd39aee31cbc3e343fc9bf36193baf72d7d984bd6cbf4d131711fcf9" },
+      "win32-x64": { path: "chrome-win64/chrome.exe", sha256: "3afe8d8c797bff8a5de8135086d3380504c6846c64ed61664289d4b0f1e373d1" },
       "darwin-arm64": {
         path: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        sha256: "48620458518eae4e6a4dc19dd7ca38285d7fe822bf2589efcbcced4a40d6fc71",
+        sha256: "8ea845f35af88a28249d24ec69fd0822a9d1cba79a6f351ae4e26d16dab7e7cb",
       },
       "darwin-x64": {
         path: "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        sha256: "417d0692fe65c13602258d78f6c819595e02b18554db240556268f95c8b06775",
+        sha256: "47e542ff35730439ed20200920de0253950e9fb5c171c6c696485a9def718edb",
       },
     } as Record<string, { path: string; sha256: string }>,
   },

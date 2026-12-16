@@ -48,7 +48,7 @@ const titleOf = (url) => {
 };
 
 if (argv.includes("--version")) {
-  console.log("0.1.22");
+  console.log("0.1.26");
   process.exit(0);
 }
 if (!command || argv.includes("--help")) {
