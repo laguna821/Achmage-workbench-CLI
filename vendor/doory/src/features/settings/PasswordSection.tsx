@@ -1,3 +1,4 @@
+import { msg } from '@/i18n/catalog'
 import { useState, type FormEvent } from 'react'
 import { useAuth } from '@/features/auth/AuthProvider'
 import { describeFormError } from '@/features/auth/errors'
@@ -44,15 +45,15 @@ export function PasswordSection() {
   }
 
   return (
-    <SettingsCard id="password" title={hasPassword ? 'Change password' : 'Set a password'} description={hasPassword ? 'Use a long, unique password.' : 'You signed in with Google. Add a password to also log in with your email.'}>
+    <SettingsCard id="password" title={hasPassword ? 'Change password' : 'Set a password'} description={hasPassword ? 'Use a long, unique password.' : user.google_linked ? 'You signed in with Google. Add a password to also log in with your email.' : 'Add a password to also log in with your email.'}>
       <form className={styles.form} onSubmit={submit} noValidate>
         {formError ? (
           <p className={styles.error} role="alert">
             {formError}
           </p>
         ) : null}
-        {hasPassword ? <PasswordInput label="Current password" name="current-password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} error={errors.old_password} /> : null}
-        <PasswordInput label="New password" name="new-password" autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} error={errors.new_password} showStrength />
+        {hasPassword ? <PasswordInput label={msg("Current password")} name="current-password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} error={errors.old_password} /> : null}
+        <PasswordInput label={msg("New password")} name="new-password" autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} error={errors.new_password} showStrength />
         <div>
           <Button type="submit" loading={busy}>
             {hasPassword ? 'Change password' : 'Set password'}

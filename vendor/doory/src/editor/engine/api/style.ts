@@ -1,6 +1,6 @@
 /**
  * Property edits on the current selection: fill, stroke, opacity, text styling, effects, shape parameters,
- * image adjustments, masks, recolouring, links and QR content. Continuous controls (sliders, colour
+ * image adjustments, masks, upscaling, recolouring, links and QR content. Continuous controls (sliders, colour
  * scrubbing) pass a `key` so their steps coalesce into one undo step.
  */
 import { type FabricImage, type FabricObject, IText, Point, Polygon, Rect, Shadow, util } from 'fabric'
@@ -8,9 +8,11 @@ import type { ArrowHead, DocField, DocTextFit, ImageFilterSpec, MaskShape, Objec
 import type { AssetRef } from '@/types/adapter'
 import type { EditorEngine } from '../editor'
 import { BACKGROUND_REMOVAL_TASK, BackgroundRemovalError, DEVICE_OPTION, removeBackground as runRemoval, type BgRemovalPhase } from '../bgRemoval'
+import { UpscaleError, fitsOutput, maxOutputPixels, targetSize, upscaleImage as runUpscale, type CropRect, type UpscaleMethod, type UpscaleProgress } from '../upscale'
+import { MAX_UPLOAD_BYTES } from '../assets'
 import { DoryLine } from '../objects/DoryLine'
 import { asDory } from '../objects/dory'
-import { SVG_EDIT_LIMITS, applyColorMap, elementColors, isSvgSource, parseSvgElement, shapeCount, svgEditProblem } from '../objects/elements'
+import { SVG_EDIT_LIMITS, applyColorMap, elementColors, isSvgSource, parseSvgElement, shapeCount, svgEditProblem, type ElementColorMap } from '../objects/elements'
 import { applyEffects } from '../objects/effects'
 import { readField } from '../fields'
 import { type FillSpec, buildFill } from '../objects/fills'
@@ -26,6 +28,7 @@ import { normalizeColor } from '../colors'
 import type { ImageFilterType } from '@/types/document'
 import { coverFrame } from './insert'
 import { t } from '../../strings'
+import { isLiveClip } from './videos'
 
 /** The normalised URL when `raw` is an absolute http(s) address, otherwise null. */
 export function safeLinkUrl(raw: string): string | null {
@@ -55,6 +58,32 @@ export function dashArray(style: DashStyle, width: number): number[] | null {
 export function dashStyleOf(arr: readonly number[] | null | undefined): DashStyle {
   if (!arr || arr.length === 0) return 'solid'
   return arr[0] < 0.5 ? 'dotted' : 'dashed'
+}
+
+/**
+ * The same visible crop in the pixels of an image enlarged by `scale` (clamped to its new size). Not
+ * rounded: a crop can sit between pixels, and rounding it would move the picture.
+ */
+export function scaledCrop(crop: CropRect, width: number, height: number, scale: number): CropRect {
+  const targetWidth = Math.max(1, Math.round(width * scale))
+  const targetHeight = Math.max(1, Math.round(height * scale))
+  const x = Math.min(targetWidth - 1, Math.max(0, crop.x * scale))
+  const y = Math.min(targetHeight - 1, Math.max(0, crop.y * scale))
+  return {
+    x,
+    y,
+    width: Math.min(targetWidth - x, Math.max(1, crop.width * scale)),
+    height: Math.min(targetHeight - y, Math.max(1, crop.height * scale)),
+  }
+}
+
+function isEditableSvgChild(object: FabricObject): boolean {
+  let group = object.group
+  while (group) {
+    if (asDory(group).elementId?.startsWith('upload:')) return true
+    group = group.group
+  }
+  return false
 }
 
 export class StyleApi {
@@ -98,6 +127,9 @@ export class StyleApi {
         return
       }
       o.set('fill', buildFill(spec))
+      if (isEditableSvgChild(o)) {
+        asDory(o).origFill = spec.type === 'solid' && spec.color !== 'transparent' ? normalizeColor(spec.color) : undefined
+      }
     }, t.history.changeFill, key)
   }
 
@@ -112,6 +144,9 @@ export class StyleApi {
         else {
           this.engine.rememberColor(normalizeColor(patch.color))
           o.set({ stroke: patch.color, strokeWidth: currentWidth > 0 ? currentWidth : Math.max(2, patch.width ?? 2) })
+        }
+        if (isEditableSvgChild(o)) {
+          asDory(o).origStroke = patch.color === null ? undefined : normalizeColor(patch.color)
         }
       }
       if (patch.width !== undefined) {
@@ -169,10 +204,17 @@ export class StyleApi {
       this.finish(label, key)
     }
     if (needsFont) {
-      const first = objs[0]
-      void this.engine.fonts
-        .load(patch.fontFamily ?? first.fontFamily, patch.fontWeight ?? first.fontWeight ?? 400, patch.fontStyle ?? first.fontStyle ?? 'normal')
-        .then(run)
+      // Each face the selection ends up with, with the text set in it: a font is loaded for the letters it has to
+      // show, so letters outside Latin (č, ř, ž, Cyrillic…) get their files too, not only the Latin one.
+      const faces = new Map<string, { family: string; weight: string | number; style: string; text: string }>()
+      for (const o of objs) {
+        const face = { family: patch.fontFamily ?? o.fontFamily, weight: patch.fontWeight ?? o.fontWeight ?? 400, style: patch.fontStyle ?? o.fontStyle ?? 'normal' }
+        const key = `${face.family}|${face.weight}|${face.style}`
+        const seen = faces.get(key)
+        if (seen) seen.text += o.text
+        else faces.set(key, { ...face, text: o.text })
+      }
+      void Promise.all([...faces.values()].map((f) => this.engine.fonts.load(f.family, f.weight, f.style, f.text))).then(run)
     } else run()
   }
 
@@ -275,13 +317,38 @@ export class StyleApi {
 
   /* ----------------------------------------------------------------- images */
 
+  /** The selected pictures; video clips are left out (a cut-out or a new picture would only change their poster). */
   private images(): FabricImage[] {
+    return this.targets().filter((o): o is FabricImage => o.type === 'image' && !isLiveClip(o))
+  }
+
+  /** The selected pictures and video clips: what adjustments (filters, presets) apply to. */
+  private adjustable(): FabricImage[] {
     return this.targets().filter((o): o is FabricImage => o.type === 'image')
+  }
+
+  /** The selected photo's full source size and the crop it currently shows, if any (in source pixels, not rounded). */
+  selectedImageSource(): { width: number; height: number; crop: CropRect | null } | null {
+    const img = this.images()[0]
+    if (!img) return null
+    const natural = img.getOriginalSize()
+    const width = Math.max(1, Math.round(natural.width || img.width || 1))
+    const height = Math.max(1, Math.round(natural.height || img.height || 1))
+    const rawX = Number.isFinite(img.cropX) ? img.cropX : 0
+    const rawY = Number.isFinite(img.cropY) ? img.cropY : 0
+    const rawWidth = Number.isFinite(img.width) && img.width > 0 ? img.width : width
+    const rawHeight = Number.isFinite(img.height) && img.height > 0 ? img.height : height
+    const x = Math.min(width - 1, Math.max(0, rawX))
+    const y = Math.min(height - 1, Math.max(0, rawY))
+    const cropWidth = Math.min(width - x, Math.max(1, rawWidth))
+    const cropHeight = Math.min(height - y, Math.max(1, rawHeight))
+    const cropped = x > 0 || y > 0 || cropWidth < width || cropHeight < height
+    return { width, height, crop: cropped ? { x, y, width: cropWidth, height: cropHeight } : null }
   }
 
   setFilters(specs: readonly ImageFilterSpec[], key = 'filters'): void {
     const list = normalizeSpecs(specs)
-    const imgs = this.images()
+    const imgs = this.adjustable()
     if (imgs.length === 0) return
     for (const img of imgs) {
       asDory(img).filterSpecs = list
@@ -291,7 +358,7 @@ export class StyleApi {
   }
 
   setFilter(type: ImageFilterType, value: number): void {
-    const imgs = this.images()
+    const imgs = this.adjustable()
     const current = asDory(imgs[0] ?? ({} as FabricObject)).filterSpecs
     this.setFilters(withSpec(current, type, value), `filter:${type}`)
   }
@@ -320,7 +387,7 @@ export class StyleApi {
    * fills it with the placeholder's own shape as the frame) or clears the mark. Lines cannot be placeholders.
    */
   setPlaceholder(on: boolean): void {
-    const objs = this.targets().filter((o) => !(o instanceof DoryLine))
+    const objs = this.targets().filter((o) => !(o instanceof DoryLine) && !isLiveClip(o))
     if (objs.length === 0) return
     for (const o of objs) {
       asDory(o).isPlaceholder = on ? true : undefined
@@ -418,12 +485,56 @@ export class StyleApi {
     return true
   }
 
+  /**
+   * Whether the selected picture can be upscaled: a raster picture, not an SVG (the worker cannot
+   * decode one, and a vector has no pixels to add). Video clips are never among `images()`.
+   */
+  canUpscale(): boolean {
+    const img = this.images()[0]
+    return img !== undefined && !isSvgSource(asDory(img).docSrc ?? img.getSrc())
+  }
+
+  /**
+   * Increases the resolution of the whole selected photo with the pure-code upscaler and swaps the
+   * result in, keeping the frame and the visible crop. Resolves `false` when cancelled, when the
+   * selection moved while it ran, or when the selection is an SVG or a video clip.
+   */
+  async upscale(options: { scale: number; method?: UpscaleMethod; detail?: number }, onProgress?: UpscaleProgress, signal?: AbortSignal): Promise<boolean> {
+    const img = this.images()[0]
+    if (!img || !this.canUpscale() || this.engine.readOnly || asDory(img).locked || signal?.aborted) return false
+    const source = this.selectedImageSource()
+    if (!source) return false
+    const target = targetSize(source.width, source.height, options.scale)
+    // Refuse up front what this device cannot hold, rather than failing after the work.
+    if (!fitsOutput(target, maxOutputPixels())) throw new UpscaleError(t.dialog.upscaleTooLarge)
+    const stale = (): boolean => signal?.aborted === true || this.images()[0] !== img
+    let result: Blob
+    try {
+      const blob = await (await fetch(img.getSrc(), { signal })).blob()
+      result = await runUpscale(blob, { ...options, maxBytes: MAX_UPLOAD_BYTES }, onProgress, signal)
+    } catch (error) {
+      // Cancel is not a failure: the engine has stopped its work and the design stays as it was.
+      if (signal?.aborted) return false
+      throw error
+    }
+    if (stale()) return false
+    const ext = result.type === 'image/webp' ? 'webp' : 'png'
+    const ref = await this.engine.assets.upload(result, `upscaled-${target.width}x${target.height}.${ext}`)
+    if (stale()) return false
+    const crop = source.crop ? scaledCrop(source.crop, source.width, source.height, options.scale) : null
+    await this.engine.insert.replaceSelectedImage(ref, t.history.upscale, crop ?? undefined)
+    return true
+  }
+
   /* --------------------------------------------------------- elements, links, QR */
 
   /** Whether the selected picture is an uploaded SVG that "Edit colors" can turn into shapes. */
   canEditSvgColors(): boolean {
     const img = this.images()[0]
-    return this.targets().length === 1 && img !== undefined && isSvgSource(asDory(img).docSrc ?? img.getSrc())
+    if (this.targets().length !== 1 || !img) return false
+    const d = asDory(img)
+    // Guest uploads use an idb:// URL, so the saved filename is the SVG clue.
+    return isSvgSource(d.docSrc ?? img.getSrc()) || isSvgSource(d.name)
   }
 
   /**
@@ -504,12 +615,18 @@ export class StyleApi {
   }
 
   recolor(from: string, to: string): void {
+    this.recolorFill(from, { type: 'solid', color: to })
+  }
+
+  recolorFill(from: string, fill: FillSpec): void {
+    const source = normalizeColor(from)
+    const replacement = fill.type === 'solid' ? normalizeColor(fill.color) : fill
     this.each((o) => {
-      const map = { ...(asDory(o).colorMap ?? {}) }
-      map[normalizeColor(from)] = normalizeColor(to)
+      const map: ElementColorMap = { ...(asDory(o).colorMap ?? {}) }
+      map[source] = replacement
       applyColorMap(o, map)
-    }, t.history.recolor, `recolor:${from}`)
-    this.engine.rememberColor(normalizeColor(to))
+    }, t.history.recolor, `recolor:${source}`)
+    if (typeof replacement === 'string') this.engine.rememberColor(replacement)
   }
 
   resetColors(): void {

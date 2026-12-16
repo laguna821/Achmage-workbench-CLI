@@ -7,6 +7,7 @@ import type {
   AiTaskOptions,
   Asset,
   AssetQuery,
+  AssetStatus,
   BrandKit,
   BulkFillInput,
   BulkFillResult,
@@ -37,6 +38,12 @@ import type {
   UserFontUploadInput,
   UserFontUploadOptions,
   VersionSummary,
+  StockVideo,
+  StockVideoPage,
+  VideoFilmstrip,
+  VideoInfo,
+  VideoLength,
+  VideoOrientation,
 } from './api'
 import type { DoryDocument } from './document'
 
@@ -67,7 +74,23 @@ export interface AssetRef {
   width: number
   height: number
   name: string
-  kind: 'image' | 'svg' | 'audio'
+  kind: 'image' | 'svg' | 'audio' | 'video'
+  /** Video clips only. */
+  video?: VideoAssetInfo
+}
+
+/** What the editor knows of a video clip asset: enough to place it, play it and draw it on the timeline. */
+export interface VideoAssetInfo {
+  status: AssetStatus
+  /** Why the conversion failed (`status: 'failed'`). */
+  error: string
+  /** The still: what the clip object shows wherever it can't play (its `src`). */
+  posterUrl: string
+  /** The clip's sound on its own; empty for a silent clip. */
+  audioUrl: string
+  durationMs: number
+  fps: number
+  filmstrip: VideoFilmstrip | null
 }
 
 export interface SaveInput {
@@ -81,7 +104,7 @@ export interface SaveResult {
   revision?: number
 }
 
-export type AccountReason = 'save' | 'share' | 'brand-kit' | 'version-history' | 'comment'
+export type AccountReason = 'save' | 'share' | 'brand-kit' | 'version-history' | 'comment' | 'video'
 
 export type SaveState =
   | { status: 'idle' }
@@ -156,7 +179,7 @@ export interface EditorServices {
     remove(id: string): Promise<void>
   }
   /** null when unavailable (e.g. guests). The editor then shows a "sign up to use this" prompt. */
-  brand: { list(): Promise<BrandKit[]>; save(kit: BrandKit): Promise<BrandKit> } | null
+  brand: { list(): Promise<BrandKit[]>; save(kit: BrandKit): Promise<BrandKit>; remove(id: string): Promise<void> } | null
   stock: {
     providers(): Promise<StockProviders>
     /** `page` is a page number, or the cursor an `all` search returned; `provider` is a name or `all`. */
@@ -165,6 +188,11 @@ export interface EditorServices {
   } | null
   /** Remote AI image tasks; `null` or absent: only the in-browser model (guests, shared links). */
   ai?: AiService | null
+  /**
+   * Video clips: uploads and stock videos, converted on the server. Optional: absent or null (guests, shared links,
+   * adapters without it) turns the Videos tool into a sign-up prompt, and so does `info()` answering `enabled: false`.
+   */
+  video?: VideoService | null
   /**
    * Freesound sounds for the Audio tool, through the server. Optional: absent or null (guests, adapters without it)
    * hides the Freesound tab, and so does `info()` answering `configured: false`.
@@ -257,6 +285,8 @@ export interface EditorAdapter {
   uploadAsset(file: File | Blob, opts?: { name?: string }): Promise<AssetRef>
   /** Turn a stored `src` (`idb://…`, `/media/…`, `https://…`) into a URL Fabric can load. */
   resolveSrc(src: string): Promise<string>
+  /** Guest-only portable backup of the editable project and its browser-owned files. */
+  exportProject?: () => Promise<{ blob: Blob; filename: string }>
   services: EditorServices
   /** The design's live room; absent or `null` when real-time editing is not available (the editor saves over REST). */
   realtime?: RealtimeConnection | null
@@ -283,6 +313,60 @@ export interface EditorAdapter {
     /** Called while the request body goes out (0..1). */
     onUploadProgress?: (fraction: number) => void
   }) => Promise<Blob>
+  /** What the server converts and optimizes downloads into (`/config/` `features.image_optimize`). Absent: browser only. */
+  imageOptimize?: ImageOptimizeInfo
+  /** Converts a page the browser drew (PNG) to `format` and optimizes it on the server. Present with `imageOptimize`. */
+  optimizeImage?: (input: OptimizeImageInput) => Promise<OptimizedImage>
+}
+
+export type OptimizeFormat = 'png' | 'jpg' | 'webp' | 'avif'
+
+export interface ImageOptimizerInfo {
+  id: string
+  name: string
+  /** The formats it makes smaller; the others pass through as the conversion made them. */
+  formats: OptimizeFormat[]
+  /** The image leaves the server for an outside service. */
+  sendsOffsite: boolean
+}
+
+export interface ImageOptimizeInfo {
+  /** What the server converts a PNG to (AVIF only where the server has it). */
+  formats: OptimizeFormat[]
+  /** In the admin's order; may be empty (conversion only). */
+  optimizers: ImageOptimizerInfo[]
+  default: string | null
+}
+
+export interface OptimizeImageInput {
+  /** The page as the browser drew it, as a PNG. */
+  file: Blob
+  format: OptimizeFormat
+  /** 1..100. */
+  quality?: number
+  maxBytes?: number
+  pngColors?: 'full' | number
+  transparent?: boolean
+  stripMetadata?: boolean
+  progressive?: boolean
+  /** An optimizer id, `true` for the instance's default, `false` to convert only. */
+  optimize: boolean | string
+  signal?: AbortSignal
+}
+
+export interface OptimizedImage {
+  blob: Blob
+  format: OptimizeFormat
+  width: number
+  height: number
+  /** The quality used, after a `maxBytes` search (lossy formats). */
+  quality: number | null
+  /** The converted file's size before optimizing. */
+  bytesBefore: number
+  /** The optimizer asked ('' for none) and whether its smaller file was kept. */
+  optimizer: string
+  optimized: boolean
+  warnings: string[]
 }
 
 export interface EditorHandle {
@@ -306,4 +390,22 @@ export interface EditorAppProps {
   /** Slots in the editor's top bar. */
   topBarStart?: ReactNode
   topBarEnd?: ReactNode
+}
+
+export interface VideoUploadOptions {
+  signal?: AbortSignal
+  /** Called while the file goes up (0..1). */
+  onProgress?: (fraction: number) => void
+}
+
+export interface VideoService {
+  info(): Promise<VideoInfo>
+  /** The user's clips, newest first. */
+  list(page: number): Promise<Page<AssetRef>>
+  /** One clip again: how the editor follows a clip the server is still converting. */
+  get(id: string): Promise<AssetRef>
+  upload(file: File, options?: VideoUploadOptions): Promise<AssetRef>
+  /** `page` is a page number, or the cursor an `all` search returned; `provider` is a name or `all`. */
+  search(q: string, page: number | string, options: { provider?: string; orientation?: VideoOrientation; length?: VideoLength; signal?: AbortSignal }): Promise<StockVideoPage>
+  importVideo(video: StockVideo): Promise<AssetRef>
 }
