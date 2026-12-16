@@ -30,7 +30,7 @@ export const expertsApi = (api: Api) => ({
   missions: (expertId: string) => api.request<{ missions: Mission[] }>("GET", `/api/experts/${id(expertId)}/missions`).then((answer) => answer.missions),
   mission: (expertId: string, missionId: string) => api.request<MissionView>("GET", `/api/experts/${id(expertId)}/missions/${id(missionId)}`),
   missionState: (expertId: string, missionId: string, action: "pause" | "resume" | "end", expectedRevision: number) => api.request<Mission>("POST", `/api/experts/${id(expertId)}/missions/${id(missionId)}/${action}`, { expectedRevision }),
-  editMission: (expertId: string, missionId: string, patch: Partial<Pick<Mission, "purpose" | "notifyWhen" | "reviewAt">>, expectedRevision: number) => api.request<Mission>("PATCH", `/api/experts/${id(expertId)}/missions/${id(missionId)}`, { ...patch, expectedRevision }),
+  editMission: (expertId: string, missionId: string, patch: Partial<Pick<Mission, "purpose" | "notifyWhen" | "reviewAt" | "sources">>, expectedRevision: number) => api.request<Mission>("PATCH", `/api/experts/${id(expertId)}/missions/${id(missionId)}`, { ...patch, expectedRevision }),
   lookNow: (expertId: string, missionId: string) => api.request<{ run: MissionRun }>("POST", `/api/experts/${id(expertId)}/missions/${id(missionId)}/run`, {}),
   setSchedule: (scheduleId: string, enabled: boolean) => api.request<Schedule>("PATCH", `/api/schedules/${id(scheduleId)}`, { enabled }),
   cases: (all = false) => api.request<{ cases: Case[] }>("GET", `/api/bots/cases${all ? "?all=1" : ""}`).then((answer) => answer.cases),

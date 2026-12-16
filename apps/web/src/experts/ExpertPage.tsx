@@ -3,7 +3,7 @@ import { usePhoneCommand } from "../phone/phone-command.ts";
 
 /** Review F3: a phone that does not hold every project reads the role note only. */
 export const ROLE_NOT_HERE = "이 전문가는 이 휴대폰에 없는 프로젝트에서도 일합니다. 역할 노트는 PC에서 고쳐 주세요.";
-import { PROVIDER_LABEL, type AgentProfile, type FolderWatchState, type MissionLimits, type ApprovalGrant, type Case, type CaseView, type EvidenceRef, type Expert, type ExpertView, type MemoryCandidate, type MemoryChange, type MissionView, type ProposalSummary, type Session, type Work } from "@workbench/contracts";
+import { PROVIDER_LABEL, type AgentProfile, type FolderWatchState, type MissionLimits, type ApprovalGrant, type Case, type CaseView, type EvidenceRef, type Expert, type ExpertView, type MemoryCandidate, type MemoryChange, type MissionView, type ProposalSummary, type Session, type Watch, type Work } from "@workbench/contracts";
 import { ApiRequestError, type Api } from "../api.ts";
 import type { State } from "../state.ts";
 import { caseRowState, expertRowState, grantRowState, missionRowState, missionRunRowState, stepRowState } from "../row-state.ts";
@@ -155,7 +155,7 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
             onOpenNote={(path) => api.openFile(expert.homeWorkId, path).then((artifact) => artifact.id)} onOpenDocument={onOpenDocument} />
           {/* 0.5.8 54a: 원탁 — 「원탁 열기」 and the rooms this expert sat at. */}
           <ExpertTables api={api} state={state} expert={expert} phone={phone} onOpenRoom={setTableId} />
-          <Missions api={api} state={state} expert={expert} missions={data.missions} phone={phone} onChanged={onChanged} onOpenSession={onOpenSession} onAdd={onAddMission} onToast={onToast} />
+          <Missions api={api} state={state} expert={expert} missions={data.missions} phone={phone} onChanged={onChanged} onOpenSession={onOpenSession} onAdd={onAddMission} onToast={onToast} pickFolder={pickFolder} />
           <Cases api={api} state={state} cases={data.cases} phone={phone} onChanged={onChanged} onOpenProject={onOpenProject} onOpenSession={onOpenSession} onToast={onToast} />
           {data.proposals.length ? (
             <section className="expert-section" aria-label="제안">
@@ -383,30 +383,33 @@ function CandidateLine({ candidate, names, busy, onEvidence, onTake, onDrop }: {
 
 // ── 상시 임무 ─────────────────────────────────────────────────────────────────────────────────
 
-function Missions({ api, state, expert, missions, phone, onChanged, onOpenSession, onAdd, onToast }: {
+function Missions({ api, state, expert, missions, phone, onChanged, onOpenSession, onAdd, onToast, pickFolder = null }: {
   api: Api; state: State; expert: Expert; missions: MissionView[]; phone: boolean; onChanged: () => void;
   onOpenSession: (session: Session) => void; onAdd?: (expert: Expert) => void; onToast?: (text: string) => void;
+  pickFolder?: ((title: string) => Promise<string | null>) | null;
 }) {
   const shown = missions.filter((entry) => entry.mission.state !== "ended");
   const ended = missions.filter((entry) => entry.mission.state === "ended");
   return (
     <section className="expert-section" aria-label="상시 임무">
       <SectionLabel count={shown.length} action={!phone && onAdd && expert.state !== "retired" ? <button type="button" className="text-button small" onClick={() => onAdd(expert)}><Icon name="plus" size={13} /> 상시 임무</button> : null}>상시 임무</SectionLabel>
-      {shown.length ? <div className="expert-missions">{shown.map((entry) => <MissionCard key={entry.mission.id} api={api} state={state} expert={expert} entry={entry} phone={phone} onChanged={onChanged} onOpenSession={onOpenSession} onToast={onToast} />)}</div>
+      {shown.length ? <div className="expert-missions">{shown.map((entry) => <MissionCard key={entry.mission.id} api={api} state={state} expert={expert} entry={entry} phone={phone} onChanged={onChanged} onOpenSession={onOpenSession} onToast={onToast} pickFolder={pickFolder} />)}</div>
         : <p className="team-muted expert-empty">상시 임무가 없습니다.</p>}
       {ended.length ? <details className="expert-past"><summary>끝낸 임무 {ended.length}</summary><ul className="expert-rows">{ended.map((entry) => <li key={entry.mission.id}>{entry.mission.purpose}</li>)}</ul></details> : null}
     </section>
   );
 }
 
-function MissionCard({ api, state, expert, entry, phone, onChanged, onOpenSession, onToast }: {
+function MissionCard({ api, state, expert, entry, phone, onChanged, onOpenSession, onToast, pickFolder = null }: {
   api: Api; state: State; expert: Expert; entry: MissionView; phone: boolean; onChanged: () => void; onOpenSession: (session: Session) => void; onToast?: (text: string) => void;
+  /** 0.6.4 E2: the PC's folder chooser for 지켜보는 폴더; absent: the path is typed. */
+  pickFolder?: ((title: string) => Promise<string | null>) | null;
 }) {
   const { mission, schedules, runs, limits } = entry;
   const calls = expertsApi(api);
   const [busy, setBusy] = useState<string | null>(null);
   const [line, setLine] = useState<string | null>(null);
-  const [form, setForm] = useState<{ purpose: string; minImpact: "medium" | "high"; note: string } | null>(null);
+  const [form, setForm] = useState<{ purpose: string; minImpact: "medium" | "high"; note: string; sources: Watch[]; folder: string; url: string } | null>(null);
   const [ending, setEnding] = useState(false);
   const mark = missionRowState(mission.state);
   const act = (key: string, action: () => Promise<unknown>, said?: string) => {
@@ -420,12 +423,26 @@ function MissionCard({ api, state, expert, entry, phone, onChanged, onOpenSessio
     <article className="ui-card expert-mission" data-mission={mission.id} data-state-word={mark.word}>
       <span className="ui-card-tags"><StateMark state={mark} size={14} /> <span className={`row-state tone-${mark.tone}`}>{mark.word}</span> <span>{AUTONOMY_WORD[mission.autonomy]}</span></span>
       {form ? (
-        <form className="expert-mission-form" onSubmit={(event) => { event.preventDefault(); act("edit", () => calls.editMission(expert.id, mission.id, { purpose: form.purpose, notifyWhen: { minImpact: form.minImpact, note: form.note } }, mission.revision), "임무를 고쳤습니다."); }}>
+        <form className="expert-mission-form" onSubmit={(event) => { event.preventDefault(); act("edit", () => calls.editMission(expert.id, mission.id, { purpose: form.purpose, notifyWhen: { minImpact: form.minImpact, note: form.note }, ...(sameSources(form.sources, mission.sources) ? {} : { sources: form.sources }) }, mission.revision), "임무를 고쳤습니다."); }}>
           <label className="experts-sheet-label">맡는 일<textarea className="team-answer-field" rows={2} value={form.purpose} onChange={(event) => setForm({ ...form, purpose: event.target.value })} /></label>
           <label className="experts-sheet-label">알리는 기준
             <select className="pn-input" value={form.minImpact} onChange={(event) => setForm({ ...form, minImpact: event.target.value as "medium" | "high" })}><option value="medium">중간 이상</option><option value="high">큰 것만</option></select>
           </label>
           <label className="experts-sheet-label">무엇을 알릴지<input className="pn-input" value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })} /></label>
+          {/* 0.6.4 E2: 지켜보는 폴더 and 읽는 자료 (the gateway checks each: a folder that exists, a web address it may read). */}
+          <div className="experts-sheet-label" role="group" aria-label="지켜보는 폴더와 읽는 자료">지켜보는 폴더와 읽는 자료
+            {form.sources.length ? <ul className="expert-rows">{form.sources.map((source, index) => {
+              const shown = source.kind === "folder" ? source.path : source.kind === "url" ? source.url : watchWords(source, state.works);
+              return <li key={`${source.kind}:${shown}`}><Icon name={source.kind === "folder" ? "folder" : "file"} size={14} /> <span>{shown}</span> <button type="button" className="text-button small" aria-label={`「${shown}」 빼기`} onClick={() => setForm({ ...form, sources: form.sources.filter((_entry, at) => at !== index) })}>빼기</button></li>;
+            })}</ul> : <span className="team-muted">살펴볼 곳이 없습니다.</span>}
+            {!pickFolder ? <input className="pn-input" aria-label="지켜볼 폴더 경로" placeholder="폴더의 전체 경로" value={form.folder} onChange={(event) => setForm({ ...form, folder: event.target.value })} /> : null}
+            <button type="button" className="text-button small" onClick={() => {
+              const put = (path: string | null) => { const value = path?.trim(); if (value) setForm((now) => (now && !now.sources.some((entry) => entry.kind === "folder" && entry.path === value) ? { ...now, folder: "", sources: [...now.sources, { kind: "folder", path: value }] } : now)); };
+              if (pickFolder) void pickFolder("지켜볼 폴더 선택").then(put, (reason) => setLine(errorLine(reason))); else put(form.folder);
+            }}><Icon name="folder" size={13} /> 지켜볼 폴더 더하기</button>
+            <input className="pn-input" aria-label="읽을 웹 주소" placeholder="https://" value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} />
+            <button type="button" className="text-button small" onClick={() => { const value = form.url.trim(); if (value && !form.sources.some((entry) => entry.kind === "url" && entry.url === value)) setForm({ ...form, url: "", sources: [...form.sources, { kind: "url", url: value }] }); }}>웹 주소 더하기</button>
+          </div>
           <div className="experts-sheet-keys"><button type="button" className="button" onClick={() => setForm(null)}>취소</button><button type="submit" className="button primary" disabled={Boolean(busy) || !form.purpose.trim()}>저장</button></div>
         </form>
       ) : <h3 className="expert-mission-purpose">{mission.purpose}</h3>}
@@ -454,7 +471,7 @@ function MissionCard({ api, state, expert, entry, phone, onChanged, onOpenSessio
             {mission.state === "active" ? <button type="button" className="button small" disabled={Boolean(busy) || off} title={off ? "전문가가 멈춰 있습니다" : "지금 한 번 깨워 살펴보게 합니다"} onClick={() => act("look", () => calls.lookNow(expert.id, mission.id), "지금 한 번 살펴보라고 보냈습니다.")}>{busy === "look" ? "보내는 중…" : "지금 한 번 살펴보기"}</button> : null}
             {mission.state === "active" ? <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act("pause", () => calls.missionState(expert.id, mission.id, "pause", mission.revision), "임무를 멈췄습니다.")}>일시 멈춤</button>
               : <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => act("resume", () => calls.missionState(expert.id, mission.id, "resume", mission.revision), "다시 켰습니다. 예약은 직접 켭니다.")}>다시 켜기</button>}
-            {!form ? <button type="button" className="text-button small" onClick={() => setForm({ purpose: mission.purpose, minImpact: mission.notifyWhen.minImpact, note: mission.notifyWhen.note })}>고치기</button> : null}
+            {!form ? <button type="button" className="text-button small" onClick={() => setForm({ purpose: mission.purpose, minImpact: mission.notifyWhen.minImpact, note: mission.notifyWhen.note, sources: mission.sources, folder: "", url: "" })}>고치기</button> : null}
             <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => setEnding(true)}>끝내기</button>
           </>
         ) : null}
@@ -464,6 +481,9 @@ function MissionCard({ api, state, expert, entry, phone, onChanged, onOpenSessio
     </article>
   );
 }
+
+/** 0.6.4 E2: the sources unchanged (then the PATCH leaves them, and the precheck's baseline, as they are). */
+const sameSources = (a: readonly Watch[], b: readonly Watch[]) => JSON.stringify(a) === JSON.stringify(b);
 
 // ── 사안 ──────────────────────────────────────────────────────────────────────────────────────
 
