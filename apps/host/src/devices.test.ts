@@ -80,6 +80,54 @@ describe("DeviceRegistry pairing and scoped authority", () => {
     rejectsCode(() => registry.update(reader.grant.deviceId, { permissions: ["owner"], workIds: ["work-a"] } as unknown as DeviceApproval), "invalid_input");
   });
 
+  it("R1: an approval for every project covers projects made later; a listed approval still covers only its list", () => {
+    const { registry } = fixture();
+    const every = enroll(registry, { permissions: ["read", "send"], workIds: [], allProjects: true });
+    const listed = enroll(registry, { permissions: ["read", "send"], workIds: ["work-a"] }, "protected-connection-two");
+    expect(every.grant.allProjects).toBe(true);
+    expect(listed.grant.allProjects).toBe(false);
+    expect(registry.authorize(every.credential, "send", "work-made-tomorrow").deviceId).toBe(every.grant.deviceId);
+    rejectsCode(() => registry.authorize(listed.credential, "send", "work-made-tomorrow"), "work_scope_denied");
+    // Permissions still bind an all-projects device.
+    rejectsCode(() => registry.authorize(every.credential, "terminal", "work-a"), "permission_denied");
+    // A listed approval with no project is still refused; "every project" is the explicit field, never a wildcard.
+    const offer = registry.createOffer();
+    const ticket = registry.requestPairing({ offerId: offer.offerId, token: offer.token, name: "빈 승인", connectionId: "protected-connection-three" });
+    rejectsCode(() => registry.approve(ticket.requestId, { permissions: ["read"], workIds: ["*"] }), "invalid_input");
+    rejectsCode(() => registry.approve(ticket.requestId, { permissions: ["read"], workIds: [], allProjects: "yes" } as unknown as DeviceApproval), "invalid_input");
+  });
+
+  it("R1: widening an approval keeps the device's connection (widened); narrowing still ends it (updated)", () => {
+    const { registry } = fixture();
+    const device = enroll(registry, { permissions: ["read", "send"], workIds: ["work-a"] });
+    const events: DeviceRegistryEvent[] = [];
+    registry.subscribe(event => events.push(event));
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a"], allProjects: true });
+    expect(events.at(-1)).toEqual({ type: "widened", deviceId: device.grant.deviceId });
+    expect(registry.authorize(device.credential, "send", "work-b").allProjects).toBe(true);
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a"], allProjects: false });
+    expect(events.at(-1)).toEqual({ type: "updated", deviceId: device.grant.deviceId });
+    rejectsCode(() => registry.authorize(device.credential, "send", "work-b"), "work_scope_denied");
+    registry.update(device.grant.deviceId, { permissions: ["read", "send"], workIds: ["work-a", "work-b"] });
+    expect(events.at(-1)).toEqual({ type: "widened", deviceId: device.grant.deviceId });
+    registry.update(device.grant.deviceId, { permissions: ["read"], workIds: ["work-a", "work-b"] });
+    expect(events.at(-1)).toEqual({ type: "updated", deviceId: device.grant.deviceId });
+  });
+
+  it("R1: a registry written before 0.6.4 is read with every approval listed, never widened by the upgrade", () => {
+    const { registry, directory, clock } = fixture();
+    const issued = enroll(registry, { permissions: ["read"], workIds: ["work-a"] });
+    registry.close();
+    const file = join(directory, "devices", "registry.json");
+    const older = JSON.parse(readFileSync(file, "utf8")) as { devices: { grant: Record<string, unknown> }[] };
+    for (const device of older.devices) delete device.grant.allProjects;
+    writeFileSync(file, JSON.stringify(older) + "\n", { mode: 0o600 });
+    const restored = new DeviceRegistry(directory, "host-a", { now: () => clock.at });
+    registries.push(restored);
+    expect(restored.authenticate(issued.credential)?.allProjects).toBe(false);
+    rejectsCode(() => restored.authorize(issued.credential, "read", "work-b"), "work_scope_denied");
+  });
+
   it("denies expired offers, expired approvals, rejected claims and canceled offers", () => {
     const { registry, clock } = fixture();
     const expired = registry.createOffer({ ttlMs: 1000 });

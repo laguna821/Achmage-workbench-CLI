@@ -48,6 +48,8 @@ it("requires the matching code and explicit project scope before granting only t
   const approve = screen.getByRole("button", { name: "선택한 범위로 승인" }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  // 0.6.4: 「고른 프로젝트만」 with nothing ticked grants nothing, so it cannot be approved.
+  fireEvent.click(screen.getByLabelText("고른 프로젝트만"));
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByLabelText("연구 A"));
   fireEvent.click(screen.getByLabelText("터미널 사용"));
@@ -93,6 +95,50 @@ it("previews the host with the original Paseo offer parser without retaining enr
   const offer = `https://app.example/#offer=${btoa(JSON.stringify(payload))}`;
   expect(pairingHostPreview(offer)).toEqual({ hostId: "pc", daemonPublicKeyB64: "public-key", endpoint: "relay.example:443" });
   expect(pairingHostPreview("https://app.example/#offer=unfinished")).toBeNull();
+});
+
+// ── 0.6.4 track R: an approval can cover every project, now and later ──
+
+it("R1: the approval starts with every project, including those made later, and sends exactly that", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  const all = screen.getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)") as HTMLInputElement;
+  expect(all.checked).toBe(true);
+  expect((screen.getByLabelText("연구 A") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "선택한 범위로 승인" })));
+  expect(f.approve).toHaveBeenCalledExactlyOnceWith("request-1", { permissions: ["read"], workIds: [], allProjects: true });
+});
+
+it("R1: picking a project instead approves only the picked projects", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  fireEvent.click(screen.getByLabelText("새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다"));
+  fireEvent.click(screen.getByLabelText("연구 B"));
+  expect((screen.getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("고른 프로젝트만") as HTMLInputElement).checked).toBe(true);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "선택한 범위로 승인" })));
+  expect(f.approve).toHaveBeenCalledExactlyOnceWith("request-1", { permissions: ["read"], workIds: ["work-b"] });
+});
+
+it("R1: a connected device's projects are changed on this PC without pairing again", async () => {
+  const f = fixture(false, { state: { pending: [], devices: [grant("device-listed"), grant("device-every", { name: "연구실 노트북", workIds: [], allProjects: true })] } });
+  const setScope = vi.fn(async () => undefined);
+  f.api.setScope = setScope;
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  const every = screen.getByText("연구실 노트북").closest("li")!;
+  expect(within(every).getByText(/프로젝트: 모든 프로젝트 \(앞으로 만드는 것 포함\)/)).toBeTruthy();
+  const listed = screen.getByText("내 휴대폰").closest("li")!;
+  expect(within(listed).getByText("프로젝트: 연구 A")).toBeTruthy();
+  fireEvent.click(within(listed).getByText("프로젝트 범위 바꾸기"));
+  fireEvent.click(within(listed).getByLabelText("모든 프로젝트 (앞으로 만드는 것 포함)"));
+  await act(async () => fireEvent.click(within(listed).getByRole("button", { name: "범위 저장" })));
+  expect(setScope).toHaveBeenCalledExactlyOnceWith("device-listed", { allProjects: true, workIds: ["work-a"] });
+  // Narrowing an all-projects device to picked projects.
+  fireEvent.click(within(every).getByText("프로젝트 범위 바꾸기"));
+  fireEvent.click(within(every).getByLabelText("연구 B"));
+  await act(async () => fireEvent.click(within(every).getByRole("button", { name: "범위 저장" })));
+  expect(setScope).toHaveBeenLastCalledWith("device-every", { allProjects: false, workIds: ["work-b"] });
 });
 
 // ── M01: the phone stays approved, the same phone registers again, no address a phone can reach ──

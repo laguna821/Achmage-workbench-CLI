@@ -44,8 +44,23 @@ const PERMISSION_WORDS: Record<DevicePermission, string> = { ...DEVICE_PERMISSIO
 const FAILED: Record<string, string> = {
   config: "설정을 저장하지 못했습니다.", offer: "연결 QR을 만들지 못했습니다.", connect: "연결하지 못했습니다.", scan: "QR을 읽지 못했습니다.",
   approve: "승인하지 못했습니다.", reject: "거절하지 못했습니다.", revoke: "연결을 끊지 못했습니다.", rotate: "새 링크를 만들지 못했습니다.",
-  remove: "목록에서 지우지 못했습니다.", select: "그 PC로 바꾸지 못했습니다.",
+  remove: "목록에서 지우지 못했습니다.", select: "그 PC로 바꾸지 못했습니다.", scope: "프로젝트 범위를 바꾸지 못했습니다.",
 };
+const EVERY_PROJECT = "모든 프로젝트 (앞으로 만드는 것 포함)";
+type Scope = { allProjects: boolean; workIds: string[] };
+/**
+ * 접근할 프로젝트 (0.6.4): every project, now and later, or the picked ones. Ticking a project means picking;
+ * the list stays in view so the choice is one tap either way.
+ */
+function ProjectScope({ name, projects, value, onChange }: { name: string; projects: { workId: string; label: string }[]; value: Scope; onChange(next: Scope): void }) {
+  return <fieldset><legend>접근할 프로젝트</legend>
+    <label className="host-connection-check"><input type="radio" name={name} checked={value.allProjects} onChange={() => onChange({ ...value, allProjects: true })} />{EVERY_PROJECT}</label>
+    <label className="host-connection-check"><input type="radio" name={name} checked={!value.allProjects} onChange={() => onChange({ ...value, allProjects: false })} />고른 프로젝트만</label>
+    {projects.length ? projects.map(project => <label key={project.workId} className="host-connection-check"><input type="checkbox" checked={!value.allProjects && value.workIds.includes(project.workId)}
+      onChange={event => onChange({ allProjects: false, workIds: event.target.checked ? [...value.workIds.filter(id => id !== project.workId), project.workId] : value.workIds.filter(id => id !== project.workId) })} />{project.label}</label>)
+      : <p className="muted">먼저 이 PC에 프로젝트를 만들어 주세요.</p>}
+  </fieldset>;
+}
 const failedWords = (name: string, reason: string) => `${FAILED[name.split(":")[0]!] ?? "하지 못했습니다."} ${reason} 다시 해 보고, 그래도 안 되면 앱을 다시 여세요.`;
 
 export function HostConnections(props: HostConnectionsProps) {
@@ -273,6 +288,7 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
       <div className="host-connection-section-head"><h3 id="devices-title">연결한 기기</h3><span className="muted">{state.devices.length}</span></div>
       {state.devices.length ? <ul className="host-connections-list">{state.devices.map(device => <DeviceRow key={device.deviceId} device={device} projects={projects} now={now} busy={!!busy}
         onRemove={() => void perform(`remove:${device.deviceId}`, () => api.remove(device.deviceId), () => changed("그 기기를 목록에서 지웠습니다."))}
+        onScope={api.setScope ? next => void perform(`scope:${device.deviceId}`, () => api.setScope!(device.deviceId, next), () => changed("프로젝트 범위를 바꿨습니다.")) : undefined}
         onRevoke={() => void perform(`revoke:${device.deviceId}`, () => api.revoke(device.deviceId), () => changed("그 기기의 연결을 끊었습니다."))}
         onRotate={() => void perform(`rotate:${device.deviceId}`, () => api.rotate(device.deviceId), next => { setOffer(next); changed("그 기기의 연결을 끊었습니다. 새 링크로 다시 등록하세요."); })} />)}</ul> : <p className="muted">아직 연결한 기기가 없습니다. 위의 세 단계로 휴대폰을 연결하세요.</p>}
       {state.devices.length ? <p className="muted">같은 기기를 다시 등록하면 승인할 때 이전 승인을 함께 정리할 수 있습니다. 기억 여부는 기기가 알려 온 것입니다. 어느 기기든 권한이 끝나기 전까지는 연결할 수 있으니, 쓰지 않는 기기는 ‘연결 끊기’를 누르세요.</p> : null}
@@ -327,8 +343,10 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
   request: PairingRequest; projects: { workId: string; label: string }[]; devices: DeviceGrant[]; busy: boolean; now: number;
   onApprove(input: DeviceApprovalInput): void; onReject(): void;
 }) {
-  const [confirmed, setConfirmed] = useState(false), [permissions, setPermissions] = useState<DevicePermission[]>(["read"]), [workIds, setWorkIds] = useState<string[]>([]);
-  const selected = workIds.filter(id => projects.some(project => project.workId === id));
+  const [confirmed, setConfirmed] = useState(false), [permissions, setPermissions] = useState<DevicePermission[]>(["read"]);
+  const [scope, setScope] = useState<Scope>({ allProjects: true, workIds: [] });
+  const selected = scope.workIds.filter(id => projects.some(project => project.workId === id));
+  const covered = scope.allProjects || selected.length > 0;
   const expired = request.expiresAt <= now;
   // The same device registering again. The protocol has no proof of identity: the device may name
   // its earlier approval (a hint), and entries with the same name are offered, never assumed.
@@ -342,14 +360,14 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
   const [replaces, setReplaces] = useState<string[] | null>(null);
   const removing = (replaces ?? (named && agrees ? [named.deviceId] : [])).filter(id => earlier.some(device => device.deviceId === id));
   return <form className="host-connection-pending" aria-label={`${request.name} 연결 승인`} onSubmit={event => {
-    event.preventDefault(); if (!busy && !expired && confirmed && selected.length && permissions.length) onApprove({ permissions, workIds: selected, ...(removing.length ? { replaces: removing } : {}) });
+    event.preventDefault(); if (!busy && !expired && confirmed && covered && permissions.length) onApprove({ permissions, workIds: scope.allProjects ? [] : selected, ...(scope.allProjects ? { allProjects: true } : {}), ...(removing.length ? { replaces: removing } : {}) });
   }}>
     <div className="host-connection-section-head"><strong>{request.name}</strong><span>{request.platform ?? "기기 종류 모름"}</span></div>
     {request.remember ? <NoteBanner label="연결을 기억하겠다고 알린 기기">이 기기는 연결을 기억하겠다고 알려 왔습니다. 승인하면 30일이 지나거나 연결을 끊기 전까지 다시 승인 없이 연결할 수 있습니다.</NoteBanner> : null}
     <div className="host-connection-verification"><span>휴대폰에 나온 숫자와 같은지 보세요</span><strong>{request.verificationCode}</strong><small>{expired ? "시간이 지난 요청입니다. 휴대폰에서 다시 요청하세요." : `${time(request.expiresAt)}까지 승인할 수 있습니다`}</small></div>
     <fieldset disabled={busy || expired}>
       <label className="host-connection-check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다</label>
-      <fieldset><legend>접근할 프로젝트</legend>{projects.length ? projects.map(project => <label key={project.workId} className="host-connection-check"><input type="checkbox" checked={workIds.includes(project.workId)} onChange={event => setWorkIds(current => event.target.checked ? [...current, project.workId] : current.filter(id => id !== project.workId))} />{project.label}</label>) : <p className="muted">먼저 이 PC에 프로젝트를 만들어 주세요.</p>}</fieldset>
+      <ProjectScope name={`scope-${request.requestId}`} projects={projects} value={scope} onChange={setScope} />
       <fieldset><legend>허용할 동작</legend>{(Object.keys(DEVICE_PERMISSION_LABELS) as DevicePermission[]).map(permission => <label key={permission} className="host-connection-check"><input type="checkbox" checked={permissions.includes(permission)} onChange={event => setPermissions(current => event.target.checked ? [...current, permission] : current.filter(item => item !== permission))} />{PERMISSION_WORDS[permission]}</label>)}
         <small className="host-connection-level" data-device-command-preview={deviceCommand(permissions)}>{DEVICE_COMMAND_LINE[deviceCommand(permissions)]}</small></fieldset>
       {earlier.length ? <fieldset><legend>같은 기기의 이전 승인 정리</legend>
@@ -360,13 +378,17 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
       </fieldset> : null}
     </fieldset>
     <p className="muted">승인한 권한은 30일 뒤 끝납니다.</p>
-    <div className="host-connection-actions"><button type="button" className="button small" disabled={busy} onClick={onReject}>거절</button><button type="submit" className="button primary small" disabled={busy || expired || !confirmed || !selected.length || !permissions.length}>선택한 범위로 승인</button></div>
+    <div className="host-connection-actions"><button type="button" className="button small" disabled={busy} onClick={onReject}>거절</button><button type="submit" className="button primary small" disabled={busy || expired || !confirmed || !covered || !permissions.length}>선택한 범위로 승인</button></div>
   </form>;
 }
 
-function DeviceRow({ device, projects, now, busy, onRevoke, onRotate, onRemove }: {
+function DeviceRow({ device, projects, now, busy, onRevoke, onRotate, onRemove, onScope }: {
   device: DeviceGrant; projects: { workId: string; label: string }[]; now: number; busy: boolean; onRevoke(): void; onRotate(): void; onRemove(): void;
+  /** 프로젝트 범위 바꾸기 (absent on a PC whose gateway cannot change an approval). */
+  onScope?(scope: Scope): void;
 }) {
+  const [scope, setScope] = useState<Scope>({ allProjects: device.allProjects === true, workIds: device.workIds });
+  const picked = scope.workIds.filter(id => projects.some(project => project.workId === id));
   const revoked = device.revokedAt !== null, expired = device.expiresAt !== null && device.expiresAt <= now;
   const state = revoked ? "연결 끊김" : expired ? "권한 끝남" : device.activatedAt === null ? "승인함, 그 기기에서 연결을 기다리는 중" : "연결됨";
   const seen = device.activatedAt ?? device.approvedAt;
@@ -376,7 +398,12 @@ function DeviceRow({ device, projects, now, busy, onRevoke, onRotate, onRemove }
       <small>할 수 있는 일: {device.permissions.map(permission => PERMISSION_WORDS[permission]).join(", ")}</small>
       {/* 0.5.8 54c: the phone screen's command comes from these permissions (one concept with the messengers' level). */}
       {!revoked ? <small className="host-connection-level" data-device-command={deviceCommand(device.permissions)}>{DEVICE_COMMAND_LINE[deviceCommand(device.permissions)]}</small> : null}
-      <small>프로젝트: {device.workIds.map(id => projects.find(project => project.workId === id)?.label ?? id).join(", ") || "없음"}</small>
+      <small>프로젝트: {device.allProjects ? EVERY_PROJECT : device.workIds.map(id => projects.find(project => project.workId === id)?.label ?? id).join(", ") || "없음"}</small>
+      {onScope && !revoked && !expired ? <details className="settings-path"><summary>프로젝트 범위 바꾸기</summary>
+        <ProjectScope name={`scope-${device.deviceId}`} projects={projects} value={scope} onChange={setScope} />
+        <p className="muted">넓히면 그 기기는 연결된 채로 목록을 다시 읽습니다. 줄이면 그 기기는 한 번 다시 연결합니다.</p>
+        <button type="button" className="button small" disabled={busy || (!scope.allProjects && !picked.length)} onClick={() => onScope({ allProjects: scope.allProjects, workIds: scope.allProjects ? device.workIds : picked })}>범위 저장</button>
+      </details> : null}
       {device.expiresAt !== null && !revoked ? <small>권한 끝나는 날 {time(device.expiresAt)}</small> : null}
       {device.rememberedAt && !revoked && !expired ? <small>연결을 기억하겠다고 알린 기기 ({time(device.rememberedAt)} 승인)</small> : null}
     </div>

@@ -1,5 +1,5 @@
 import type { DeviceGrant, DevicePermission } from "@workbench/contracts";
-import { matchPhoneRoute, PHONE_WORDS, phonePermission } from "@workbench/contracts";
+import { grantCoversWork, matchPhoneRoute, PHONE_WORDS, phonePermission } from "@workbench/contracts";
 import type { SequencedEvent, Snapshot } from "@workbench/contracts";
 import { SETUP_WORKSPACE } from "../terminals.ts";
 import type { SessionManager } from "../sessions.ts";
@@ -12,8 +12,9 @@ const denied = () => new HttpError(403, "CAPABILITY_DENIED", "이 기기에 허�
 const missing = () => new HttpError(404, "remote_target_missing", "이 기기에서 볼 수 없는 작업입니다.");
 /** The list folders a device sees: those holding its projects, the ones it made, and their parents. */
 export function visibleFolders(source: Pick<Snapshot, "works" | "folders">, grant: DeviceGrant): Set<string> {
-  const workIds = new Set(grant.workIds);
-  const folderIds = new Set([...source.works.filter(x => workIds.has(x.id)).flatMap(x => x.folderId ? [x.folderId] : []), ...(grant.folderIds ?? [])]);
+  // Every project (0.6.4 「모든 프로젝트」): every list folder too, also the empty ones a project may be moved into.
+  if (grant.allProjects === true) return new Set(source.folders.map(folder => folder.id));
+  const folderIds = new Set([...source.works.filter(x => grantCoversWork(grant, x.id)).flatMap(x => x.folderId ? [x.folderId] : []), ...(grant.folderIds ?? [])]);
   for (let changed = true; changed;) {
     changed = false;
     for (const folder of source.folders) if (folderIds.has(folder.id) && folder.parentId && !folderIds.has(folder.parentId)) { folderIds.add(folder.parentId); changed = true; }
@@ -21,7 +22,7 @@ export function visibleFolders(source: Pick<Snapshot, "works" | "folders">, gran
   return folderIds;
 }
 export function scopedSnapshot(source: Snapshot, grant: DeviceGrant): Snapshot {
-  const workIds = new Set(grant.workIds), works = source.works.filter(x => workIds.has(x.id));
+  const workIds = { has: (id: string) => grantCoversWork(grant, id) }, works = source.works.filter(x => workIds.has(x.id));
   const sessions = source.sessions.filter(x => workIds.has(x.workId)), sessionIds = new Set(sessions.map(x => x.id));
   const artifacts = source.artifacts.filter(x => workIds.has(x.workId)), artifactIds = new Set(artifacts.map(x => x.id));
   const folderIds = visibleFolders(source, grant);
@@ -40,7 +41,7 @@ export function scopedSnapshot(source: Snapshot, grant: DeviceGrant): Snapshot {
   };
 }
 export function scopedEvent(event: SequencedEvent, manager: SessionManager, grant: DeviceGrant): SequencedEvent | null {
-  const work = (id: string | null | undefined) => !!id && grant.workIds.includes(id);
+  const work = (id: string | null | undefined) => grantCoversWork(grant, id);
   const session = (id: string) => work(manager.view.sessions.get(id)?.workId);
   const artifact = (id: string) => work(manager.documents.find(id)?.workId);
   switch (event.type) {
@@ -59,7 +60,7 @@ export function scopedEvent(event: SequencedEvent, manager: SessionManager, gran
     case "project.changed": return work(event.workId) ? event : null;
     case "schedules.changed": return { ...event, schedules: event.schedules.filter(x => session(x.sessionId)) };
     case "folder.upserted": return visibleFolders(manager.snapshot(), grant).has(event.folder.id) ? event : null;
-    case "folder.removed": return (grant.folderIds ?? []).includes(event.folderId) ? event : null;
+    case "folder.removed": return grant.allProjects === true || (grant.folderIds ?? []).includes(event.folderId) ? event : null;
     case "attention.changed": case "provider.status": case "tools.status": case "experts.changed": return event;
     // 사안 (0.5.7 D1): a phone hears that a case changed (only its id; proposals, teams and runs stay at the PC).
     // 0.5.8 54c: a change of one of its projects' teams, runs or cards reaches the phone as it is (its screens read again);
@@ -92,14 +93,14 @@ export type PhoneBots = {
   cardWork(cardId: string): string | null | undefined;
 };
 /**
- * Review F3 / F4: whether the device holds EVERY project of this PC now (an approval is an explicit list; there is no
- * "all projects" grant). Only such a device may see or decide what belongs to no single project (an expert's case or
+ * Review F3 / F4: whether the device holds EVERY project of this PC now: an approval for every project (0.6.4), or a
+ * list that happens to name them all. Only such a device may see or decide what belongs to no single project (an expert's case or
  * memory, a plan for a new project or a new expert) or change an expert's role note — what it may decide, it may read.
- * A project made later makes this false again until the person approves the device anew.
+ * For a listed approval a project made later makes this false again until the person widens it (설정 › 기기).
  */
-export const holdsEvery = (manager: Pick<SessionManager, "view">, grant: DeviceGrant) => [...manager.view.works.keys()].every(id => grant.workIds.includes(id));
+export const holdsEvery = (manager: Pick<SessionManager, "view">, grant: DeviceGrant) => grant.allProjects === true || [...manager.view.works.keys()].every(id => grant.workIds.includes(id));
 /** A card's project as a paired device may see it: one of its projects; no project only when it holds every project. */
-export const visibleTo = (grant: DeviceGrant, workId: string | null | undefined, every = false) => (workId === null ? every : typeof workId === "string" && grant.workIds.includes(workId));
+export const visibleTo = (grant: DeviceGrant, workId: string | null | undefined, every = false) => (workId === null ? every : grantCoversWork(grant, workId));
 type CardsShape = { cards?: { id: string; subject: { workId: string | null } }[]; passages?: { id: string; subject: { workId: string | null } }[]; decided?: { cardId: string }[] };
 /** The ONE cards list cut to what the device may see (HC-26: with every project granted it is the PC's list). */
 export function phoneCards(value: unknown, grant: DeviceGrant, bots: PhoneBots, every = false): unknown {
@@ -237,7 +238,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
   if (url.pathname === "/api/sessions/on-screen" && method === "POST" && context) {
     if (!Array.isArray(body.ids)) throw denied();
     const grant = context.grant;
-    const ids = body.ids.filter((id): id is string => typeof id === "string" && grant.workIds.includes(manager.view.sessions.get(id)?.workId ?? "")).slice(0, 200);
+    const ids = body.ids.filter((id): id is string => typeof id === "string" && grantCoversWork(grant, manager.view.sessions.get(id)?.workId)).slice(0, 200);
     return { permission: "read", body: { client: `device:${grant.deviceId}`, ids } };
   }
   if (parts[0] === "sessions" && parts[1]) {
@@ -313,7 +314,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
   // projects' summaries is cut to the device's; 바뀐 파일 of a conversation is its project's. What changes every
   // project (단계 편집, 속성 템플릿, a property's kind, folder note templates, base export) stays on the PC.
   if (parts[0] === "projects") {
-    if (read && url.pathname === "/api/projects/") return { permission: "read", filter: (value, grant) => Array.isArray(value) ? value.filter(entry => grant.workIds.includes((entry as { workId?: string }).workId ?? "")) : [] };
+    if (read && url.pathname === "/api/projects/") return { permission: "read", filter: (value, grant) => Array.isArray(value) ? value.filter(entry => grantCoversWork(grant, (entry as { workId?: string }).workId)) : [] };
     if (read && parts.length === 2 && (parts[1] === "stages" || parts[1] === "template")) return { permission: "read" };
     if (read && parts.length === 2 && parts[1] === "changes") return { permission: "read", workId: sessionWork(url.searchParams.get("sessionId")) };
     if (parts[1] && !["stages", "template", "types", "changes", "folder-templates", "bases"].includes(parts[1])) {
@@ -328,7 +329,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
         if (action === "entries" && body.sessionId !== undefined && body.sessionId !== null) {
           if (typeof body.sessionId !== "string") throw denied();
           const from = sessionWork(body.sessionId);
-          return { permission: "send", workId: parts[1], grantCheck: grant => { if (!grant.workIds.includes(from)) throw denied(); } };
+          return { permission: "send", workId: parts[1], grantCheck: grant => { if (!grantCoversWork(grant, from)) throw denied(); } };
         }
         return { permission: "send", workId: parts[1] };
       }
@@ -394,7 +395,7 @@ export function scopedRoute(manager: SessionManager, method: string, path: strin
  */
 export function newWorkRequest(manager: SessionManager, grant: DeviceGrant, body: Record<string, unknown>) {
   // Checked before the PC makes anything: a project (and its folder) is never made for a device that cannot hold it.
-  if (grant.workIds.length >= 256) throw new HttpError(409, "registry_limit", "이 기기에 허용한 프로젝트가 너무 많습니다. PC에서 정리해 주세요.");
+  if (grant.allProjects !== true && grant.workIds.length >= 256) throw new HttpError(409, "registry_limit", "이 기기에 허용한 프로젝트가 너무 많습니다. PC에서 정리해 주세요.");
   if (body.cwd !== undefined && body.cwd !== null) throw new HttpError(403, "remote_project_folder", "휴대폰에서는 PC의 기본 프로젝트 폴더에만 새 프로젝트를 만듭니다. 다른 폴더는 PC에서 고르세요.");
   if (body.folderId !== undefined && body.folderId !== null) {
     const seen = scopedSnapshot(manager.snapshot(), grant).folders.some(folder => folder.id === body.folderId);
@@ -439,6 +440,6 @@ export function checkReferences(manager: SessionManager, grant: DeviceGrant, bod
   for (const ref of Array.isArray(body.refs) ? body.refs : []) {
     const id = (ref as { artifactId?: string })?.artifactId;
     const artifact = typeof id === "string" ? manager.documents.get(id) : null;
-    if (!artifact || !grant.workIds.includes(artifact.workId)) throw denied();
+    if (!artifact || !grantCoversWork(grant, artifact.workId)) throw denied();
   }
 }

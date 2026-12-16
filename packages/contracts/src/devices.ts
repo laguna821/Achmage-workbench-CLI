@@ -10,6 +10,9 @@ export type DeviceGrant = {
   permissions: DevicePermission[];
   /** An empty list grants no project access. Wildcards are not supported. */
   workIds: string[];
+  /** 0.6.4: every project of this PC, now and later (the owner chose 「모든 프로젝트」). Absent = false: an approval
+   * written before 0.6.4 stays exactly its list. workIds is then ignored for access. */
+  allProjects?: boolean;
   /** List folders the device made itself (목록에 새 폴더 on the phone): it sees and names them; nothing else. */
   folderIds?: string[];
   createdAt: number;
@@ -27,12 +30,18 @@ export type DeviceGrant = {
 export type DeviceApproval = {
   permissions: DevicePermission[];
   workIds: string[];
+  /** Every project, including those made later. Omitted = false. */
+  allProjects?: boolean;
   /** Omission defaults to 30 days. null explicitly chooses no expiry. */
   expiresAt?: number | null;
   /** Earlier approvals of this same device to take off the list with this approval. Removal only:
    * nothing of theirs (projects, permissions) carries over. */
   replaces?: string[];
 };
+
+/** Whether a grant reaches this project: one of its list, or any project when it holds every project. */
+export const grantCoversWork = (grant: Pick<DeviceGrant, "workIds" | "allProjects">, workId: string | null | undefined): boolean =>
+  typeof workId === "string" && workId.length > 0 && (grant.allProjects === true || grant.workIds.includes(workId));
 
 /** token is returned only when the local user creates this single-use offer. */
 export type PairingOffer = {
@@ -93,8 +102,10 @@ export type PairingCredentialResult =
   | ({ status: "approved" } & DeviceCredential);
 
 export type DeviceRegistryEvent = {
-  /** "extended": the device made a project of its own, which joined its grant (nothing narrowed). */
-  type: "requested" | "approved" | "rejected" | "revoked" | "rotated" | "updated" | "expired" | "extended";
+  /** "extended": the device made a project of its own, which joined its grant (nothing narrowed).
+   * "widened": the owner gave an approval more (projects, permissions, time) and took nothing away: its live
+   * connection stays and reloads its list. "updated": anything else; its live connection ends. */
+  type: "requested" | "approved" | "rejected" | "revoked" | "rotated" | "updated" | "expired" | "extended" | "widened";
   requestId?: string;
   deviceId?: string;
 };

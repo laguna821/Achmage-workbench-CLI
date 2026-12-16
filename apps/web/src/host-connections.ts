@@ -71,6 +71,8 @@ export interface LocalDeviceApi {
   revoke(deviceId: string): Promise<unknown>;
   /** Takes a device off the list; its access ends with it. */
   remove(deviceId: string): Promise<unknown>;
+  /** 프로젝트 범위 바꾸기 (0.6.4): every project, or the picked ones, without a new pairing. */
+  setScope?(deviceId: string, scope: { allProjects: boolean; workIds?: string[] }): Promise<unknown>;
   /** Local rotation revokes this device and returns a new single-use pairing offer. */
   rotate(deviceId: string): Promise<HostPairingOffer>;
   /** 테일스케일로 연결: the CLI's state as the gateway reads it (absent on a gateway without it). */

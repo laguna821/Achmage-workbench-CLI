@@ -1,4 +1,4 @@
-import { deviceLayoutKey, handshakeFromHeader, PROTOCOL_HEADER, protocolHeader, requireProtocolWrite } from "@workbench/contracts";
+import { deviceLayoutKey, grantCoversWork, handshakeFromHeader, PROTOCOL_HEADER, protocolHeader, requireProtocolWrite } from "@workbench/contracts";
 import { randomUUID } from "node:crypto";
 import type { RemoteFrame, RemoteRequest, EventCursor } from "@workbench/contracts";
 import { REMOTE_BODY_LIMIT, REMOTE_CHUNK_BYTES } from "@workbench/contracts";
@@ -82,6 +82,8 @@ export class DeviceGateway {
       // Abort streams too when the owner narrows a still-valid grant. Reconnect
       // obtains a fresh scoped snapshot rather than retaining old project data.
       if (!rotating && credential && ((event.type === "updated" && event.deviceId === deviceId) || !registry.authenticate(credential))) { socket.close(4001, "device grant changed"); stop(); }
+      // The owner gave this approval more (0.6.4 설정 › 기기): the connection stays and reloads its list.
+      else if (credential && event.type === "widened" && event.deviceId === deviceId) void send({ op: "resync" }).catch(() => {});
     });
     const expiry = setInterval(() => {
       if (credential && !registry.authenticate(credential)) { socket.close(4001, "device grant expired"); stop(); }
@@ -169,12 +171,12 @@ export class DeviceGateway {
         else if (pathname === "/api/protocol") result = json(requestCompatibility);
         else if (pathname === "/api/snapshot") result = json(scopedSnapshot(manager.snapshot(), grant));
         else if (pathname === "/api/tasks/native-refresh") {
-          const tasks = await manager.tasks.refreshNative(String(body.sessionId ?? "")); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grant.workIds.includes(t.workId)) });
+          const tasks = await manager.tasks.refreshNative(String(body.sessionId ?? "")); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grantCoversWork(grant, t.workId)) });
         }
         else if (pathname === "/api/tasks") {
-          const tasks = manager.tasks.list(); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grant.workIds.includes(t.workId)) });
+          const tasks = manager.tasks.list(); result = json({ ...tasks, tasks: tasks.tasks.filter(t => grantCoversWork(grant, t.workId)) });
         } else if (pathname === "/api/attention") result = json(scopedSnapshot(manager.snapshot(), grant).attention);
-        else if (pathname === "/api/attention/read-all") result = json(manager.notifications.readAll(grant.workIds));
+        else if (pathname === "/api/attention/read-all") result = json(manager.notifications.readAll(grant.allProjects === true ? undefined : grant.workIds));
         else if (pathname === "/api/attention/presence") {
           result = json(manager.notifications.observe({ clientId: "remote:" + grant.deviceId + ":" + connectionId,
             sessionId: typeof body.sessionId === "string" ? body.sessionId : null, visible: body.visible === true }));

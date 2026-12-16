@@ -914,3 +914,65 @@ test("review2 6: a file uploaded from a phone under a Windows device name (CON, 
     expect(path.split("/").pop()).toBe(`_${name}`);
   }
 }, 30_000);
+
+// ── 0.6.4 track R: another PC over Tailscale sees every project it was given, by itself. ──
+async function enrollWith(f: Awaited<ReturnType<typeof fixture>>, approval: DeviceApproval) {
+  const nextOffer = await f.offer(), client = f.peer(nextOffer);
+  await client.peer.connect();
+  const ticket = await client.peer.rpc<PairingRequestTicket>("pair", { offer: nextOffer.workbench, name: "연구실 노트북", platform: "test-loopback" });
+  await f.approve(ticket.requestId, approval);
+  const claim = await client.peer.rpc<PairingCredentialResult>("claim", { requestId: ticket.requestId, claimToken: ticket.claimToken });
+  if (claim.status !== "approved") throw Error("Expected local approval");
+  const authentication = await client.peer.connect(claim.credential);
+  return { ...client, claim, authentication };
+}
+const ids = (snapshot: Snapshot) => snapshot.works.map(work => work.id).sort();
+
+test("R1: an approval for every project shows a project made later, in the list and as it is made; a listed approval still sees only its list", async () => {
+  const f = await fixture();
+  const every = await enrollWith(f, { permissions: ["read", "send"], workIds: [], allProjects: true });
+  const listed = await f.enroll(f.ownWork.id, ["read", "send"]);
+  expect(every.authentication.grant.allProjects).toBe(true);
+  expect(ids(await json<Snapshot>(every.peer, "/api/snapshot"))).toEqual([f.ownWork.id, f.foreignWork.id].sort());
+  const everyEvents = observe(every.peer, every.authentication.cursor), listedEvents = observe(listed.peer, listed.authentication.cursor);
+  await until(() => everyEvents.statuses.includes(true) && listedEvents.statuses.includes(true), "devices did not subscribe");
+  const later = f.manager.createWork({ title: "승인 뒤에 만든 프로젝트" });
+  const laterSession = f.manager.createSession(later.id, { provider: "codex" });
+  await until(() => everyEvents.events.some(event => event.type === "work.upserted" && event.work.id === later.id), "the all-projects device did not hear of the new project");
+  await until(() => everyEvents.events.some(event => event.type === "session.upserted" && event.session.id === laterSession.id), "the all-projects device did not hear of its conversation");
+  expect(ids(await json<Snapshot>(every.peer, "/api/snapshot"))).toContain(later.id);
+  expect(await status(await every.peer.fetch(`/api/sessions/${laterSession.id}/items`))).toBe(200);
+  // The listed device: nothing of it, in the list, the events or by asking.
+  const marker = f.bus.publish({ type: "project.changed", workId: f.ownWork.id });
+  await until(() => listedEvents.events.some(event => event.seq === marker.seq), "the listed device stopped hearing its own project");
+  expect(listedEvents.events.some(event => (event.type === "work.upserted" && event.work.id === later.id) || (event.type === "session.upserted" && event.session.workId === later.id))).toBe(false);
+  expect(ids(await json<Snapshot>(listed.peer, "/api/snapshot"))).toEqual([f.ownWork.id]);
+  expect(await status(await listed.peer.fetch(`/api/sessions/${laterSession.id}/items`))).toBe(403);
+  everyEvents.release(); listedEvents.release();
+}, 30_000);
+
+test("R1: the PC widens an approval to every project and the open connection reloads its list without a new pairing; a device cannot change its own", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id, ["read", "send"]);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const socket = device.sockets.at(-1)!, opened = device.sockets.length;
+  // From the device itself: refused (the PC's own token only).
+  const self = await post(device.peer, `/api/devices/${device.claim.grant.deviceId}/scope`, { allProjects: true });
+  expect(self.status).toBe(403); await self.arrayBuffer();
+  const widened = await f.local<DeviceGrant>(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: true }) });
+  expect(widened).toMatchObject({ allProjects: true, permissions: ["read", "send"] });
+  await until(() => watch.resyncs() > 0, "the open connection was not told to reload its list");
+  expect(device.sockets.length).toBe(opened);
+  expect(device.statuses.at(-1)).toMatchObject({ status: "connected", authenticated: true });
+  expect(ids(await json<Snapshot>(device.peer, "/api/snapshot"))).toEqual([f.ownWork.id, f.foreignWork.id].sort());
+  // Narrowed back to its list: that still ends the connection's streams (and the device connects again).
+  await f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: [f.ownWork.id] }) });
+  await bounded(socket.closed, "a narrowed approval kept its streams");
+  await device.peer.connect(device.claim.credential).catch(() => device.peer.connect(device.claim.credential));
+  expect(ids(await json<Snapshot>(device.peer, "/api/snapshot"))).toEqual([f.ownWork.id]);
+  // Picking projects that do not exist, or none, is refused.
+  await expect(f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: ["no-such-project"] }) })).rejects.toThrow("400");
+  await expect(f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: [] }) })).rejects.toThrow("400");
+  watch.release();
+}, 30_000);

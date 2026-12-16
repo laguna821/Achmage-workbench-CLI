@@ -39,6 +39,7 @@ export function ConnectedWorkbench() {
     revoke: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/revoke", {}),
     remove: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/remove", {}),
     rotate: id => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/rotate", {}),
+    setScope: (id, scope) => local.request("POST", "/api/devices/" + encodeURIComponent(id) + "/scope", scope),
     tailscale: () => local.request("GET", "/api/devices/tailscale"),
     tailscaleOn: command => local.request("POST", "/api/devices/tailscale/on", { command }),
     tailscaleOff: () => local.request("POST", "/api/devices/tailscale/off", {}),
