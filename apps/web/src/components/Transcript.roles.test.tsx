@@ -54,3 +54,17 @@ describe("W4: who said what, as blocks", () => {
     expect(groups[0]!.querySelector(".decision-history summary")?.textContent).toBe("정함 1건");
   });
 });
+
+describe("W5: drawn pictures in a row", () => {
+  it("two image cards that follow each other sit in one strip; a lone one is not wrapped with others", () => {
+    const drawing = (id: string) => ({ kind: "image", id, at: 3, image: { id, workId: "w", originSessionId: "s1", drawSessionId: "s1", status: "drawing", brief: `그림 ${id}`, template: null, templateId: null, aspect: "auto", transparent: false, prompt: "", revisedPrompt: null } }) as unknown as TranscriptItem;
+    const { container } = render(view([
+      { kind: "user", id: "u1", text: "그려 줘", at: 1 },
+      drawing("i1"), drawing("i2"),
+      { kind: "assistant", id: "a1", text: "두 장 그렸습니다.", streaming: false, at: 5 },
+      drawing("i3"),
+    ]));
+    const strips = [...container.querySelectorAll<HTMLElement>(".picture-cards")];
+    expect(strips.map((strip) => strip.querySelectorAll(".image-card").length)).toEqual([2, 1]);
+  });
+});

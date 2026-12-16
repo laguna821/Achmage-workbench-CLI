@@ -159,11 +159,20 @@ export function AnswerLink({ node, ...props }: ComponentProps<"a"> & { node?: un
   return <a {...props} target="_blank" rel="noreferrer" onClick={(event) => { if (openLink(props.href ?? "")) event.preventDefault(); }} />;
 }
 
+type HastChild = { type: string; tagName?: string; value?: string };
+/** 0.6.4 W5: a paragraph holding only pictures (one after another in an answer) is one strip of thumbnails. */
+function PictureParagraph({ node, children, ...rest }: ComponentProps<"p"> & { node?: { children?: HastChild[] } }) {
+  const parts = node?.children ?? [];
+  const pictures = parts.filter((part) => part.type === "element" && part.tagName === "img").length;
+  const only = pictures > 0 && parts.every((part) => (part.type === "element" && (part.tagName === "img" || part.tagName === "br")) || (part.type === "text" && !part.value?.trim()));
+  return only ? <div className="picture-strip" data-count={pictures}>{children}</div> : <p {...rest}>{children}</p>;
+}
+
 function AssistantMarkdown({ text, streaming, media }: { text: string; streaming: boolean; media: MessageMedia[] }) {
   const gallery = media.map(entry => entry.attachment);
   return (
     <div className={`markdown${streaming ? " streaming" : ""}`}>
-      <Markdown remarkPlugins={REMARK_BASE} urlTransform={(url, key) => key === "src" ? url : defaultUrlTransform(url)} components={{ ...(streaming ? STREAMING : DRAWN), a: AnswerLink, img: ({ src, alt }) => {
+      <Markdown remarkPlugins={REMARK_BASE} urlTransform={(url, key) => key === "src" ? url : defaultUrlTransform(url)} components={{ ...(streaming ? STREAMING : DRAWN), a: AnswerLink, p: PictureParagraph, img: ({ src, alt }) => {
         const saved = media.find(entry => entry.source === src);
         return saved ? <MessageImage attachment={saved.attachment} gallery={gallery} />
           : <span className="muted">{alt || "그림"}{typeof src === "string" && /^https?:\/\//i.test(src) ? <> <a href={src} target="_blank" rel="noreferrer">원본 링크</a></> : streaming ? " (응답 후 미리보기)" : " (미리보기 없음)"}</span>;
@@ -548,18 +557,26 @@ function renderBlock(block: Block, ctx: TurnContext) {
 
 function renderBlocks(blocks: Block[], ctx: TurnContext) {
   // 0.6.4 W4: run lines (a folded 실행 상세, a folded 정함 n건) that follow each other with nothing between sit in one .run-group.
+  // 0.6.4 W5: drawn pictures (image cards) that follow each other sit side by side in one .picture-strip.picture-cards.
+  type Group = "run" | "pictures";
   const rendered: ReactNode[] = [];
   let run: ReactNode[] = [];
   let runKey = "";
-  const push = (node: ReactNode, key: string, log: boolean) => {
-    if (log) { if (!run.length) runKey = key; run.push(node); return; }
-    close();
-    rendered.push(node);
-  };
+  let runGroup: Group | null = null;
   const close = () => {
     if (!run.length) return;
-    rendered.push(<div key={`run:${runKey}`} className="run-group">{run}</div>);
+    rendered.push(runGroup === "run"
+      ? <div key={`run:${runKey}`} className="run-group">{run}</div>
+      : <div key={`pictures:${runKey}`} className="picture-strip picture-cards" data-count={run.length}>{run}</div>);
     run = [];
+    runGroup = null;
+  };
+  const push = (node: ReactNode, key: string, group: Group | null) => {
+    if (group !== runGroup) close();
+    if (!group) { rendered.push(node); return; }
+    if (!run.length) runKey = key;
+    runGroup = group;
+    run.push(node);
   };
   let decisions: Extract<Block, { type: "approval" }>[] = [];
   const fold = () => {
@@ -568,7 +585,7 @@ function renderBlocks(blocks: Block[], ctx: TurnContext) {
     push(<DecisionHistory key={`decisions:${first}`} count={decisions.length} role="log"
       reveal={decisions.some(({ item }) => item.id === ctx.focusItemId)}>
       {decisions.map((block) => renderBlock(block, ctx))}
-    </DecisionHistory>, `decisions:${first}`, true);
+    </DecisionHistory>, `decisions:${first}`, "run");
     decisions = [];
   };
   for (const block of blocks) {
@@ -576,7 +593,7 @@ function renderBlocks(blocks: Block[], ctx: TurnContext) {
       decisions.push(block);
     } else {
       fold();
-      push(renderBlock(block, ctx), block.type === "work" ? block.id : block.item.id, block.type === "work");
+      push(renderBlock(block, ctx), block.type === "work" ? block.id : block.item.id, block.type === "work" ? "run" : block.type === "image" ? "pictures" : null);
     }
   }
   fold();
