@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { AppUpdateStatus, Artifact, Folder, ProjectPage, ProjectStage, Session, Snapshot, TranscriptItem, Work } from "@workbench/contracts";
 import { appLayout, client, installStandIns, type Gateway, type Result } from "./setup-smoke.ts";
+import { ACCESS_DEFAULT_VERSION, ACCESS_NOTICE } from "../apps/host/src/access-default.ts";
 import legacyManifest from "../packaging/windows-legacy-v0.2.2.json" with { type: "json" };
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -202,7 +203,14 @@ async function main() {
       check("분류 폴더와 하위 구조 유지", () => { for (const f of before.folders) assert.deepEqual(pick(snapshot.folders.find(x => x.id === f.id)!, Object.keys(f)), f); });
       const work = snapshot.works.find(w => w.id === before.work.id)!;
       check("프로젝트 ID·폴더·고정·태그·작업 위치 유지", () => assert.deepEqual(pick(work, workFields), pick(before.work, workFields)));
-      check("사용자 설정과 값의 형태 유지", () => assert.deepEqual(snapshot.prefs, before.prefs));
+      // 0.6.4 moves the access default once per profile and says so: at its start the gateway adds its own two marks
+      // to the settings row (apps/host/src/access-default.ts). Everything the person saved keeps its value and its
+      // shape, the two marks are exactly those, and nothing else may appear.
+      check("사용자 설정과 값의 형태 유지", () => {
+        const { accessDefaultVersion, accessNotice, ...kept } = snapshot.prefs as Record<string, unknown>;
+        assert.deepEqual(kept, before.prefs);
+        assert.deepEqual({ accessDefaultVersion, accessNotice }, { accessDefaultVersion: ACCESS_DEFAULT_VERSION, accessNotice: ACCESS_NOTICE });
+      });
       assert.deepEqual(await call("GET", "/api/projects/stages"), before.stages);
       for (const session of before.sessions) {
         check(`${session.provider} 대화와 원래 엔진 ID 유지`, () => assert.deepEqual(pick(snapshot.sessions.find(s => s.id === session.id)!, sessionFields), pick(session, sessionFields)));
