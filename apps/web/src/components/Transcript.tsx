@@ -232,7 +232,7 @@ function WorkBlock({ block, focusItemId }: { block: Extract<Block, { type: "work
     .filter((image, index, all) => all.findIndex((other) => other.id === image.id) === index);
   return (
     <>
-    <div className="work-block note-callout">
+    <div className="work-block note-callout" data-role="log">
       <button type="button" className="note-callout-head work-summary" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={summary.label}>
         <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
         <span className="work-summary-label">실행 상세</span>
@@ -432,7 +432,7 @@ const RequestBlock = memo(function RequestBlock({ index, user, reveal, onFork, o
   // badge above already says it (보내기, 세션 잇기, another Claude session) or the 휴대폰 tag does (the paired chat).
   const sentBy = user.from || user.link || user.peer || user.actor?.kind === "messenger" ? null : expertSenderLine(user.actor, user.actorName) ?? actorLine(user.actor, user.actorName);
   return (
-    <article className={`turn-request${user.link || user.peer ? " received" : ""}`} aria-label={`${kind} ${index}`} data-item-id={user.id} data-reading-id={user.id}>
+    <article className={`turn-request${user.link || user.peer ? " received" : ""}`} aria-label={`${kind} ${index}`} data-role="user" data-item-id={user.id} data-reading-id={user.id}>
       <span className="turn-no" aria-hidden>{index}</span>
       <div className="request-main">
         {sentBy ? <span className="request-sender">{sentBy}</span> : null}
@@ -497,7 +497,7 @@ function blockContent(block: Block, ctx: TurnContext) {
       return null;
     case "assistant":
       return (
-        <div key={block.item.id} className="turn-answer">
+        <div key={block.item.id} className="turn-answer" data-role="assistant">
           <AssistantText text={block.item.text} streaming={block.item.streaming} media={block.item.media} />
           <MessageActions sessionId={sessionId} itemId={block.item.id} streaming={block.item.streaming} />
         </div>
@@ -547,15 +547,28 @@ function renderBlock(block: Block, ctx: TurnContext) {
 }
 
 function renderBlocks(blocks: Block[], ctx: TurnContext) {
+  // 0.6.4 W4: run lines (a folded 실행 상세, a folded 정함 n건) that follow each other with nothing between sit in one .run-group.
   const rendered: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  let runKey = "";
+  const push = (node: ReactNode, key: string, log: boolean) => {
+    if (log) { if (!run.length) runKey = key; run.push(node); return; }
+    close();
+    rendered.push(node);
+  };
+  const close = () => {
+    if (!run.length) return;
+    rendered.push(<div key={`run:${runKey}`} className="run-group">{run}</div>);
+    run = [];
+  };
   let decisions: Extract<Block, { type: "approval" }>[] = [];
   const fold = () => {
     if (!decisions.length) return;
     const first = decisions[0]!.item.id;
-    rendered.push(<DecisionHistory key={`decisions:${first}`} count={decisions.length}
+    push(<DecisionHistory key={`decisions:${first}`} count={decisions.length} role="log"
       reveal={decisions.some(({ item }) => item.id === ctx.focusItemId)}>
       {decisions.map((block) => renderBlock(block, ctx))}
-    </DecisionHistory>);
+    </DecisionHistory>, `decisions:${first}`, true);
     decisions = [];
   };
   for (const block of blocks) {
@@ -563,10 +576,11 @@ function renderBlocks(blocks: Block[], ctx: TurnContext) {
       decisions.push(block);
     } else {
       fold();
-      rendered.push(renderBlock(block, ctx));
+      push(renderBlock(block, ctx), block.type === "work" ? block.id : block.item.id, block.type === "work");
     }
   }
   fold();
+  close();
   return rendered;
 }
 
@@ -591,7 +605,7 @@ function TurnContent({ turn, ctx, waiting, reveal, onFork, onOpenSession }: Turn
       <div className="turn-body">
         {renderBlocks(turn.blocks, ctx)}
         {waiting ? (
-          <div className="turn-answer">
+          <div className="turn-answer" data-role="assistant">
             <div className="response-pending" role="status" aria-label="응답을 기다리는 중">
               <span className="response-pending-dots">
                 <i />

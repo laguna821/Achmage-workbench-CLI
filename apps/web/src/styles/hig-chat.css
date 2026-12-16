@@ -59,6 +59,11 @@
 .transcript .entry .ref-chips { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-3xs); }
 .ref-chip-fact { margin-left: var(--space-2xs); padding-left: var(--space-xs); border-left: 1px solid var(--color-rule); color: var(--muted); font-variant-numeric: tabular-nums; }
 .transcript .work-summary-label { flex: none; }
+/* 0.6.4 W4: blocks the design can address — [data-role="user"] (.turn-request), [data-role="assistant"] (.turn-answer),
+   [data-role="log"] (.work-block, the folded 정함 n건). A folded run line is one line high; run lines that follow each
+   other sit in one .run-group (W9 draws them tight). */
+.transcript .work-summary { white-space: nowrap; }
+.transcript .run-group { display: flex; flex-direction: column; }
 .transcript .work-summary .entry-cells.inline { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
 .transcript .work-summary .entry-cell.now { overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-outlier); }
 .transcript .ref-chip { min-height: 28px; }
