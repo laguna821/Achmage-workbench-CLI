@@ -10,11 +10,12 @@ import { SessionManager } from "./sessions.ts";
 import { Store } from "./store.ts";
 import { tempDir } from "./test-temp.ts";
 import {
-  ConvertError, GENERAL_DEFAULT_TEMPLATE, IMPORT_PICTURE_FOLDER, IMPORT_TABLE_MODE, PDF_NOT_SHIPPED, SHIP_PDF_EXTENSION, builtinPack,
+  ConvertError, GENERAL_DEFAULT_TEMPLATE, IMPORT_PICTURE_FOLDER, IMPORT_TABLE_MODE, IMPORT_TABLE_STYLE, PDF_NOT_SHIPPED, SHIP_PDF_EXTENSION, builtinPack,
   coreReadOptions, exportPath, freeImportStem, importOptionsOf, importToMarkdown, markdownToHwpx, withoutFrontMatter,
 } from "./hangul-convert.ts";
 import { generateWithCore, readWithCore } from "./hanmark/core-fixture.ts";
 import { makeKoreanCMapPdf } from "./hanmark/fixtures/koreanCMapPdf.ts";
+import { bitmapWmf, TIFF_HEADER, vectorWmf } from "./hanmark/fixtures/imageFixtures.ts";
 
 // 불러오기 / 내보내기 through the app's one kordoc (the bundled core runner, offline) — real runs, no mock
 // of the converter. Fixtures: apps/host/src/hanmark/fixtures (README.md).
@@ -50,10 +51,14 @@ describe("불러오기 options (the four defaults)", () => {
   it("기본 reads tables the readable way (visual), 서식 문서 keeps their structure (keep); the presets stay HanMark's", () => {
     expect(IMPORT_TABLE_MODE.default).toBe("visual");
     expect(IMPORT_TABLE_MODE.form).toBe("keep");
-    expect(coreReadOptions(importOptionsOf({}))).toEqual({ layoutTables: "visual" });
-    expect(coreReadOptions(importOptionsOf({ preset: "form" }))).toEqual({ keepTrailingEmptyCols: true, includeFieldPlaceholders: true, keepEmptyParagraphs: true, layoutTables: "keep" });
-    expect(coreReadOptions(importOptionsOf({ preset: "text" }))).toEqual({ plain: true, images: false, layoutTables: "visual" });
-    expect(coreReadOptions(importOptionsOf({ preset: "exam", pages: " 2 - 3 ", images: false }))).toEqual({ tables: false, pages: "2-3", images: false, layoutTables: "visual" });
+    // HanMark 3.0.1: script tags and table notation are said out loud ("mixed": what the core's kordoc 4.18.13 writes),
+    // and the offline values are forced on every read (no Hancom automation, no OCR).
+    const offline = { scriptTags: true, htmlCellLinks: true, hancomFallback: false, ocr: false };
+    expect(IMPORT_TABLE_STYLE).toBe("mixed");
+    expect(coreReadOptions(importOptionsOf({}))).toEqual({ ...offline, layoutTables: "visual" });
+    expect(coreReadOptions(importOptionsOf({ preset: "form" }))).toEqual({ ...offline, keepTrailingEmptyCols: true, includeFieldPlaceholders: true, keepEmptyParagraphs: true, layoutTables: "keep" });
+    expect(coreReadOptions(importOptionsOf({ preset: "text" }))).toEqual({ ...offline, scriptTags: false, plain: true, images: false, layoutTables: "visual" });
+    expect(coreReadOptions(importOptionsOf({ preset: "exam", pages: " 2 - 3 ", images: false }))).toEqual({ ...offline, tables: false, pages: "2-3", images: false, layoutTables: "visual" });
     expect(() => importOptionsOf({ pages: "3-1" })).toThrow(/쪽 범위/);
     expect(IMPORT_PICTURE_FOLDER("회의 자료")).toBe("회의 자료.assets");
     expect(GENERAL_DEFAULT_TEMPLATE).toBe("builtin:kordoc-default");
@@ -130,6 +135,32 @@ describe("불러오기 (HWPX → Markdown)", () => {
 });
 
 describe("내보내기 (Markdown → HWPX)", () => {
+  it("HanMark 3.0.1 pictures (R-038): names with spaces, a path with spaces, metafiles; TIFF named; the same bytes twice", async () => {
+    const dir = tempDir("wb-hconv-pics-");
+    writeFileSync(join(dir, "Pasted image 1.png"), realPng());
+    mkdirSync(join(dir, "my pics"));
+    writeFileSync(join(dir, "my pics", "a b.png"), realPng());
+    writeFileSync(join(dir, "logo.wmf"), vectorWmf());
+    writeFileSync(join(dir, "scan.wmf"), bitmapWmf(16, 12));
+    writeFileSync(join(dir, "photo.tif"), TIFF_HEADER);
+    const text = "# 그림들\n\n![[Pasted image 1.png]]\n\n![공백 경로](my pics/a b.png)\n\n![[logo.wmf|300]]\n\n![스캔](scan.wmf)\n\n![[photo.tif]]\n";
+    const one = await markdownToHwpx(text, dir, dir, { template: GENERAL_DEFAULT_TEMPLATE });
+    const two = await markdownToHwpx(text, dir, dir, { template: GENERAL_DEFAULT_TEMPLATE });
+    expect(sha(one.bytes)).toBe(sha(two.bytes));
+    expect(one.warnings.join("\n")).toMatch(/TIFF 그림은 읽을 수 없습니다/);
+    const zip = await JSZip.loadAsync(one.bytes);
+    expect(Object.keys(zip.files)[0]).toBe("mimetype");
+    expect(Object.keys(zip.files).filter((name) => name.startsWith("BinData/") && !name.endsWith("/")).sort())
+      .toEqual(["BinData/hanmark_image_001.png", "BinData/hanmark_image_002.png", "BinData/hanmark_image_003.wmf", "BinData/hanmark_image_004.bmp"]);
+    const manifest = await zip.file("Contents/content.hpf")!.async("string");
+    expect(manifest).toMatch(/id="hanmark_image_003"[^>]*href="BinData\/hanmark_image_003\.wmf"[^>]*media-type="image\/wmf"/);
+    expect(manifest).not.toMatch(/hanmark_image_003\.png/);
+    expect(new Uint8Array(await zip.file("BinData/hanmark_image_003.wmf")!.async("uint8array"))).toEqual(vectorWmf());
+    for (const entry of Object.values(zip.files)) expect(entry.date.getUTCFullYear()).toBe(1980);
+    const section = await zip.file("Contents/section0.xml")!.async("string");
+    expect(section.match(/binaryItemIDRef="hanmark_image_00\d"/g)?.length).toBe(4);
+  });
+
   it("기본: the adapted Markdown through the core; read back; the same bytes twice", async () => {
     const dir = tempDir("wb-hconv-gen-");
     writeFileSync(join(dir, "pic.png"), realPng());

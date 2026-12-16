@@ -1,5 +1,5 @@
 /**
- * The HanMark message catalogue (HanMark 2.7.0 `src/i18n/ko.ts`, MIT © laguna821), cut to the keys the
+ * The HanMark message catalogue (HanMark 3.0.1 `src/i18n/ko.ts` @ fb34619, MIT © laguna821), cut to the keys the
  * ported files use. Workbench is Korean: interface text is Korean only; text written INTO a document
  * (callout titles, placeholders) keeps HanMark's Korean/English pair, chosen by the document itself.
  * Adapted for Workbench: "Vault"/"HanMark" in the advice lines say what Workbench does instead.
@@ -73,7 +73,12 @@ const ko = {
 
   "save.imageFailure.image": "이미지",
 
-  "image.unsupported": "지원하지 않거나 손상된 이미지입니다. PNG·JPEG·GIF·BMP를 사용하세요.",
+  "image.unsupported": "그림 형식을 알 수 없거나 파일이 손상되었습니다. PNG·JPEG·GIF·BMP·WMF·EMF 그림을 쓸 수 있습니다.",
+  "image.format.html": "그림 대신 웹 페이지가 들어 있습니다. 파일이 그림 파일인지 확인하세요.",
+  "image.format.tiff": "TIFF 그림은 읽을 수 없습니다. PNG나 JPEG로 바꿔 넣어 주세요.",
+  "image.format.heic": "HEIC 사진은 읽을 수 없습니다. JPEG나 PNG로 바꿔 넣어 주세요.",
+  "image.format.drawFailed": "{format} 그림을 PNG로 바꾸지 못했습니다: {detail}",
+  "image.format.noWindow": "이 앱의 한글 내보내기는 이 형식을 그리지 않습니다. PNG나 JPEG로 바꿔 넣어 주세요.",
   "image.noDimensions": "이미지 크기 정보를 읽을 수 없습니다.",
   "image.tooManyPixels": "이미지 픽셀 크기가 너무 큽니다: {width}×{height}",
   "image.tooMany": "문서당 이미지 한도 {limit}개를 넘었습니다.",

@@ -29,9 +29,10 @@ import { HttpError } from "./errors.ts";
 import { findKordocRunner, kordocVersion } from "./kordoc.ts";
 import { repoRoot, shipped } from "./resources.ts";
 import { adaptMarkdownForKordoc } from "./hanmark/markdownAdapter.ts";
-import { resolveMarkdownImages, rewriteMarkdownForResolvedImages } from "./hanmark/imageAssets.ts";
+import { finishMetafileParts, resolveMarkdownImages, rewriteMarkdownForResolvedImages } from "./hanmark/imageAssets.ts";
+import { normalizeImageBytes } from "./hanmark/imageNormalize.ts";
 import { rewriteImportedImageReference } from "./hanmark/imageLinks.ts";
-import { DEFAULT_IMPORT_OPTIONS, IMPORT_PRESET_IDS, IMPORT_PRESET_LABELS, normalizeImportPreset, normalizePageRange, toParseOptions, type ImportPresetId } from "./hanmark/importOptions.ts";
+import { DEFAULT_IMPORT_OPTIONS, IMPORT_PRESET_IDS, IMPORT_PRESET_LABELS, kordocParseOptions, normalizeImportPreset, normalizePageRange, toParseOptions, type ImportPresetId, type ImportTableStyle } from "./hanmark/importOptions.ts";
 import { describeImportFailure, describeImportWarning } from "./hanmark/messageCatalog.ts";
 import { builtInDocumentStyleProfile, DOCUMENT_STYLE_PRESET_LABELS } from "./hanmark/documentStylePresets.ts";
 import { t } from "./hanmark/i18n.ts";
@@ -43,6 +44,12 @@ import { LEGACY_TARGET, convertLegacy, isLegacyKind, legacyLine, lossLedger, wor
 export const IMPORT_PICTURE_FOLDER = (stem: string) => `${stem}.assets`;
 /** Q2 Tables: kordoc's readable default `visual` for 기본 (and the others); `keep` (structure, forms) in 서식 문서. */
 export const IMPORT_TABLE_MODE: Readonly<Record<ImportPresetId, "visual" | "keep">> = { default: "visual", text: "visual", form: "keep", exam: "visual" };
+/**
+ * Q2b Table notation (HanMark 3.0 R-032): "mixed" — merged or nested tables as HTML, the rest as pipe
+ * tables — which is what the core's kordoc 4.18.13 writes. HanMark 3.0's own default "pipe" flattens merged
+ * cells (kordoc ≥ 4.25 `tableFormat: "gfm"`); Workbench has no table chooser, so it keeps its output.
+ */
+export const IMPORT_TABLE_STYLE: ImportTableStyle = "mixed";
 /** Q3 A general "한글 문서 만들기" (and 내보내기) uses the 기본 template unless the person picks another. */
 export const GENERAL_DEFAULT_TEMPLATE = "builtin:kordoc-default";
 /**
@@ -88,7 +95,7 @@ export function builtinPack(id: "korean-communication" | "youth-studies", engine
   const pack: Record<string, unknown> = {
     kind: "kordoc-template-pack", schemaVersion: 1, id: `hanmark-${id}`, version: "2.7.0", name: documentStyle.name,
     source: { name: documentStyle.sourceName ?? documentStyle.name, sha256: sha256(stable(documentStyle)), format: "hanmark-style-preset" },
-    engine, markdownSkeleton: "", fields: [], tableRules: [], assets: [], evidence: [{ authority: "hanmark-preset", source: "HanMark 2.7.0 src/io/documentStylePresets.ts" }],
+    engine, markdownSkeleton: "", fields: [], tableRules: [], assets: [], evidence: [{ authority: "hanmark-preset", source: "HanMark 3.0.1 src/io/documentStylePresets.ts" }],
     limitations: ["Named styles (바탕글, 제목 1–6) and page only; covers, headers and footers of the source template are not cloned."], documentStyle,
   };
   pack.contentHash = sha256(stable(pack));
@@ -165,9 +172,13 @@ export function importOptionsOf(raw: ImportRequest): ImportOptionsIn {
   return { preset: normalizeImportPreset(raw.preset), pages, images: raw.images !== false, ...(raw.password ? { password: raw.password as string } : {}) };
 }
 
-/** The core `read` options: HanMark's whitelist (importOptions.ts) + the table mode of the preset (Q2). */
+/**
+ * The core `read` options: HanMark's whitelist and forced offline values (importOptions.ts
+ * kordocParseOptions: no Hancom automation, no OCR) + the table notation (Q2b) and table mode of the preset (Q2).
+ */
 export function coreReadOptions(options: ImportOptionsIn) {
-  return { ...toParseOptions({ ...DEFAULT_IMPORT_OPTIONS, preset: options.preset, pages: options.pages, images: options.images }, options.password ? { password: options.password } : {}), layoutTables: IMPORT_TABLE_MODE[options.preset] };
+  const chosen = { ...DEFAULT_IMPORT_OPTIONS, preset: options.preset, pages: options.pages, images: options.images, tables: IMPORT_TABLE_STYLE };
+  return { ...kordocParseOptions(toParseOptions(chosen, options.password ? { password: options.password } : {})), layoutTables: IMPORT_TABLE_MODE[options.preset] };
 }
 
 /** A refusal the dialog can act on: what happened, what to do, and whether a password helps. */
@@ -339,7 +350,9 @@ export async function markdownToHwpx(text: string, folder: string, root: string,
       try { decoded = decodeURI(decoded); } catch { /* as written */ }
       const path = resolve(folder, decoded.replace(/[?#].*$/, ""));
       if (!within(real(root), real(path))) throw new Error("프로젝트 폴더 밖의 그림은 넣지 않습니다.");
-      return { data: await readFile(path) };
+      // HanMark 3.0.1 (R-038): a WMF/EMF that wraps a bitmap gives that bitmap; TIFF, HEIC and a web
+      // page saved as a picture are named. No window here, so WebP/AVIF/SVG are refused with a reason.
+      return normalizeImageBytes({ data: await readFile(path) });
     } });
     const failed = new Set(resolved.failures.map((failure) => failure.source));
     for (const failure of resolved.failures) warnings.push(`그림 「${failure.alt || failure.source}」을(를) 넣지 못했습니다: ${failure.message}`);
@@ -380,7 +393,9 @@ export async function markdownToHwpx(text: string, folder: string, root: string,
     const file = result.files?.find((entry) => entry.path.endsWith(".hwpx"))?.path;
     if (result.status === "failed" || !file) throw new HttpError(422, result.failure?.code ?? "export_failed", `한글 문서를 만들지 못했습니다: ${result.failure?.message ?? "변환기가 파일을 내지 않았습니다."}`);
     for (const warning of result.warnings ?? []) warnings.push(warning.message);
-    return { bytes: await readFile(file), warnings, label, version: result.engine?.version ?? engine.version };
+    // A metafile drawn with lines and shapes goes in as it is, under its own name and media type (R-038).
+    const bytes = Buffer.from(await finishMetafileParts(await readFile(file), resolved.assets));
+    return { bytes, warnings, label, version: result.engine?.version ?? engine.version };
   } finally { await rm(work, { recursive: true, force: true }).catch(() => {}); }
 }
 

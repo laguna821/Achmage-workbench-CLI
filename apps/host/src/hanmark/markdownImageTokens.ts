@@ -1,4 +1,4 @@
-// Ported from HanMark 2.7.0 src/io/markdownImageTokens.ts @ 3db078d (MIT © 2026 laguna821, ./LICENSE-HANMARK).
+// Ported from HanMark 3.0.1 src/io/markdownImageTokens.ts @ fb34619 (MIT © 2026 laguna821, ./LICENSE-HANMARK).
 export interface MarkdownImageToken {
   readonly kind: "markdown";
   readonly raw: string;
@@ -13,7 +13,9 @@ function isWhitespace(character: string): boolean {
 }
 
 function unescapeDestination(value: string): string {
-  return value.replace(/\\([\\()<> ])/g, "$1");
+  // A Windows network path (\\server\share\…) keeps its two leading backslashes (R-038).
+  const unc = /^\\\\(?![\\()<> ])/u.test(value) ? "\\\\" : "";
+  return unc + value.slice(unc.length).replace(/\\([\\()<> ])/g, "$1");
 }
 
 function unescapeAlt(value: string): string {
@@ -138,9 +140,18 @@ export function parseMarkdownImageTokenAt(
         continue;
       }
       if (isWhitespace(character) && depth === 0) {
-        sourceEnd = cursor;
-        close = findOuterClosingParen(value, cursor);
-        break;
+        let next = cursor;
+        while (isWhitespace(value[next] ?? "")) next += 1;
+        const following = value[next] ?? "";
+        // A link title ("…", '…', (…)) or the end of the destination follows: stop here.
+        // Anything else is a pasted path with spaces (C:\Users\My Name\a.png), which
+        // Windows home folders often have: keep reading it (R-038).
+        if (following === "\"" || following === "'" || following === "(" || following === ")" || !following) {
+          sourceEnd = cursor;
+          close = following === ")" ? next : findOuterClosingParen(value, cursor);
+          break;
+        }
+        continue;
       }
     }
     if (sourceEnd < 0) return null;

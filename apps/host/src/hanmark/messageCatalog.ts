@@ -1,4 +1,4 @@
-// Ported from HanMark 2.7.0 src/io/messageCatalog.ts @ 3db078d (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: kordoc's code types named locally; texts in ./i18n.ts.
+// Ported from HanMark 3.0.1 src/io/messageCatalog.ts @ fb34619 (MIT © 2026 laguna821, ./LICENSE-HANMARK). Workbench: kordoc's code types named locally; texts in ./i18n.ts.
 import { tKey, type MessageKey } from "./i18n.ts";
 
 /** kordoc 4.18.13's structured codes (its `ErrorCode`, `WarningCode`, `FileType`), named here as the plugin's types did. */

@@ -75,4 +75,14 @@ cat: 1분기, 2분기
     assert.match(result.markdown, /!\[사진\]\(photo\.png\)/);
     assert.match(result.markdown, /!\[공백 경로\]\(<attachments\/my photo\.png>\)/);
   });
+
+  // HanMark 3.0.1 (R-038).
+  it("reads ![[picture.png|300]] and |300x200 as a display size, not a caption, and embeds every picture ending", () => {
+    const result = adaptMarkdownForKordoc("![[사진 1.png|300]]\n\n![[b.png|640x480]]\n\n![[c.png|설명]]\n\n![[d.jfif]]\n");
+    assert.match(result.markdown, /!\[사진 1\]\(<사진 1\.png>\)/);
+    assert.match(result.markdown, /!\[b\]\(b\.png\)/);
+    assert.match(result.markdown, /!\[설명\]\(c\.png\)/);
+    assert.match(result.markdown, /!\[d\]\(d\.jfif\)/);
+    assert.doesNotMatch(result.markdown, /!\[300\]|!\[640x480\]/);
+  });
 });
