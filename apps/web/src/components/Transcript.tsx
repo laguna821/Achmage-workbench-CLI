@@ -514,7 +514,7 @@ function blockContent(block: Block, ctx: TurnContext) {
       // 0.6.2 E2: the engine waits for an app window: the card to pick one.
       if (block.item.desktopPick) return <DesktopPickCard key={block.item.id} item={block.item} sessionId={sessionId} />;
       // 0.6.2 E1: a server that needs a sign-in — the card with 다시 로그인 (SignInCard).
-      if (block.item.signIn) return <SignInCard key={block.item.id} item={block.item as Parameters<typeof SignInCard>[0]["item"]} />;
+      if (block.item.signIn) return <SignInCard key={block.item.id} item={block.item as Parameters<typeof SignInCard>[0]["item"]} sessionId={readOnly ? undefined : sessionId} />;
       return (
         <div key={block.item.id} className={`notice notice-${block.item.level}`} role={block.item.level === "error" ? "alert" : "status"}>
           {block.item.text}

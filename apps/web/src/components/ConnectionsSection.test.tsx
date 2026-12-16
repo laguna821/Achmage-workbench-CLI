@@ -8,7 +8,7 @@ import { ConnectionsSection } from "./ConnectionsSection.tsx";
 import { KeyButton } from "./KeyButton.tsx";
 import { NewConnection } from "./NewConnection.tsx";
 import { CLAUDE_FAIL_OPEN, PersonalToolsQuestion, foundLine } from "./PersonalToolsQuestion.tsx";
-import { SignInCard } from "./SignInCard.tsx";
+import { SIGN_IN_CONTINUE, SignInCard } from "./SignInCard.tsx";
 import { ConnectionsContext } from "../connections.ts";
 
 // 0.6.2 C·D·F on screen: the question, 설정 › 연결's rows (one word per engine, a switch each, one key per row), the key
@@ -189,18 +189,35 @@ it("MCP 주소로 추가 (F2): checks the name and the address, shows the exact 
   expect(connections.connect).toHaveBeenCalledWith("claude", "notion");
 });
 
-it("E1: the sign-in card offers 다시 로그인 (the same connect key, on the click); once the server reads 연결됨 it says to send 계속", async () => {
+it("E1 · 0.6.4 P4: the sign-in card offers 다시 로그인 (the same connect key, on the click); once the server reads 연결됨 the work goes on by itself", async () => {
   const item = { kind: "notice" as const, id: "signin:claude:claude.ai Notion:k1", level: "info" as const, text: "Notion 로그인이 필요합니다", at: 1, signIn: { provider: "claude" as const, server: "claude.ai Notion", connector: true } };
-  const { connections } = fakeConnections(viewOf());
-  const view = render(<ConnectionsContext.Provider value={connections}><SignInCard item={item} /></ConnectionsContext.Provider>);
+  const send = vi.fn(async () => ({ delivery: "sent" }));
+  const { connections } = fakeConnections(viewOf(), { send } as never);
+  const view = render(<ConnectionsContext.Provider value={connections}><SignInCard item={item} sessionId="s1" /></ConnectionsContext.Provider>);
   expect(screen.getByText("Notion 로그인이 필요합니다")).toBeTruthy();
+  expect(screen.getByText(/로그인하면 하던 일을 스스로 이어 갑니다/)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "다시 로그인" })); });
   expect(connections.connect).toHaveBeenCalledWith("claude", "claude.ai Notion");
-  const signedIn = fakeConnections(viewOf({ rows: [row("claude.ai Notion", { kind: "connector", claude: cell("connected") })] }));
-  view.rerender(<ConnectionsContext.Provider value={signedIn.connections}><SignInCard item={item} /></ConnectionsContext.Provider>);
+  expect(send).not.toHaveBeenCalled();
+  const signedIn = fakeConnections(viewOf({ rows: [row("claude.ai Notion", { kind: "connector", claude: cell("connected") })] }), { send } as never);
+  await act(async () => { view.rerender(<ConnectionsContext.Provider value={signedIn.connections}><SignInCard item={item} sessionId="s1" /></ConnectionsContext.Provider>); });
   expect(screen.getByText("Notion에 로그인했습니다")).toBeTruthy();
-  expect(screen.getByText("‘계속’이라고 보내면 이어 갑니다.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "다시 로그인" })).toBeNull();
+  // Sent once, with an id of the card's own: another window sending the same is a duplicate for the gateway.
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith("s1", "signin-continue:signin:claude:claude.ai Notion:k1", SIGN_IN_CONTINUE);
+  expect(screen.getByText("하던 일을 이어 갑니다.")).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+  await act(async () => { view.rerender(<ConnectionsContext.Provider value={signedIn.connections}><SignInCard item={item} sessionId="s1" /></ConnectionsContext.Provider>); });
+  expect(send).toHaveBeenCalledTimes(1);
+  cleanup();
+  // A card whose sign-in was done elsewhere (nothing pressed here): nothing is sent by itself; one button goes on.
+  const later = vi.fn(async () => ({ delivery: "sent" }));
+  const already = fakeConnections(viewOf({ rows: [row("claude.ai Notion", { kind: "connector", claude: cell("connected") })] }), { send: later } as never);
+  render(<ConnectionsContext.Provider value={already.connections}><SignInCard item={item} sessionId="s1" /></ConnectionsContext.Provider>);
+  expect(later).not.toHaveBeenCalled();
+  expect(screen.getByText("로그인되어 있습니다.")).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "이어서 진행" })); });
+  expect(later).toHaveBeenCalledTimes(1);
   cleanup();
   // On a phone joined to the PC (no connections here): the card says where to sign in, without a key.
   render(<SignInCard item={item} />);
