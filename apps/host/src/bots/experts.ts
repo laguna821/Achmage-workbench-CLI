@@ -469,7 +469,8 @@ export class ExpertService {
   folder(expert: Expert): string { return this.dir(expert); }
 
   sessionRoots(session: Session | undefined): GuardRoot[] {
-    return session?.expert ? this.protectedRoots() : [];
+    // 0.6.4 review, finding 4: also for the AI of a document or a page opened from the expert's conversation.
+    return session && this.manager.lineage(session).some((at) => at.expert) ? this.protectedRoots() : [];
   }
 
   // ── memory: candidates a person takes ──────────────────────────────────────────────────────────

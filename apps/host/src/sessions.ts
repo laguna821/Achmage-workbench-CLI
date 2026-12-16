@@ -2469,7 +2469,34 @@ export class SessionManager {
     const access = accessFor(session.provider, session.access, this.prefs(), this.adapters.get(session.provider)?.status().configuredAccess);
     // An expert's conversation goes no further than 자동, whatever was picked last for its engine; nor does one under a
     // grant (0.5.7 B2): in 전체 접근 Claude and Codex ask nothing, so nothing would reach the broker.
-    return access === "full" && (session.expert || this.grantGate?.(session.id)) ? "auto" : access;
+    return access === "full" && this.capOf(session) ? "auto" : access;
+  }
+
+  /**
+   * A conversation and the conversations it was opened from, nearest first: the AI of a document or a page belongs to
+   * the conversation that opened it (at most a few steps; a missing parent ends the line).
+   */
+  lineage(session: Session): Session[] {
+    const line: Session[] = [];
+    for (let at: Session | undefined = session; at && line.length < 4 && !line.includes(at);) {
+      line.push(at);
+      const parentId: string | null = at.documentAgent?.parentSessionId ?? at.pageAgent?.parentSessionId ?? null;
+      at = parentId ? this.sessions.get(parentId) : undefined;
+    }
+    return line;
+  }
+
+  /**
+   * What holds a conversation at 자동: it is an expert's, or under a grant — or it is the AI of a document or a page
+   * opened from such a conversation (0.6.4 review, finding 4). The child is the same work under the same cap; its own
+   * access is unset, which since 0.6.4 would mean 전체 접근 beside a parent held at 자동.
+   */
+  capOf(session: Session): "expert" | "grant" | null {
+    for (const at of this.lineage(session)) {
+      if (at.expert) return "expert";
+      if (this.grantGate?.(at.id)) return "grant";
+    }
+    return null;
   }
 
   /**
@@ -2548,8 +2575,9 @@ export class SessionManager {
     if (patch.effort !== undefined) next.effort = patch.effort || null;
     if (patch.access !== undefined) {
       if (patch.access !== null && !isAccessMode(patch.access)) throw new HttpError(400, "invalid_access", "알 수 없는 권한입니다.");
-      if (patch.access === "full" && session.expert) throw new HttpError(409, "expert_access", EXPERT_NO_FULL);
-      if (patch.access === "full" && this.grantGate?.(sessionId)) throw new HttpError(409, "grant_access", GRANT_NO_FULL);
+      const cap = patch.access === "full" ? this.capOf(session) : null;
+      if (cap === "expert") throw new HttpError(409, "expert_access", EXPERT_NO_FULL);
+      if (cap === "grant") throw new HttpError(409, "grant_access", GRANT_NO_FULL);
       next.access = patch.access;
     }
     // The engine is told from its next turn (browse.ts and the adapters).
