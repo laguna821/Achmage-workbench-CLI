@@ -245,6 +245,14 @@ describe("startCreator, entrance A", () => {
     const hash = kit.store.bots.current(proposal.id)!.revision.hash;
     expect(kit.service.approve(proposal.id, hash)).toMatchObject({ state: "approved", provisionId: provisionId(proposal.id, hash) });
   });
+  it("0.6.4 E3: approveReview of an expert plan approves it as it is (no team to review, no PC-only refusal)", async () => {
+    const kit = serviceKit();
+    const { proposal, session } = await kit.service.startCreator({ entrance: "expert" });
+    await kit.service.propose(session.id, JSON.stringify(expertJson({ openQuestions: [] })));
+    const hash = kit.store.bots.current(proposal.id)!.revision.hash;
+    const approval = await kit.service.approveReview(proposal.id, hash, null, {} as never, () => undefined, () => undefined, false);
+    expect(approval).toMatchObject({ state: "approved", hash, provisionId: provisionId(proposal.id, hash) });
+  });
 });
 
 // ── making the expert: once, whatever dies where ──────────────────────────────────────────────

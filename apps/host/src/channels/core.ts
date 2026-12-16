@@ -76,7 +76,9 @@ const HELD: Record<HoldReason, string> = {
 /** A first page: a file (with why it is not the PNG it should be), a note for the chat, or nothing. */
 /** What goes with an answer, what is said about it, what to remove after, and first pages that fell back to SVG (why). */
 /** `tablesInFile`: the answer went as a file because a table in it is too wide for the chat (0.5.4): the message says so where the table was. */
-type Going = { files: OutFile[]; notes: string[]; temp: string[]; blocked: number; fallbacks: string[]; secret?: HoldReason[]; tablesInFile?: boolean };
+type Going = { files: OutFile[]; notes: string[]; temp: string[]; blocked: number; fallbacks: string[]; secret?: HoldReason[]; tablesInFile?: boolean;
+  /** 0.6.4 E4: where the cap stopped (the index of the turn's next file): 「나머지 보내기」 sends from there. */
+  rest?: number };
 type Preview = string | null | { path: string | null; fallback?: string; note?: string };
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -84,6 +86,11 @@ const PAIRING_TTL = 10 * MINUTE;
 const PAIRING_FAILURES = 5;
 const PAIRING_LOCK = HOUR;
 const BUTTON_TTL = DAY;
+/**
+ * 0.6.4 E4: a question's buttons (허용 / 거절 / 진행, a document editor's choices) live while the question waits — the press
+ * checks it is still pending; a day limit would kill the morning press of an overnight question.
+ */
+const PENDING_TTL = 30 * DAY;
 const TYPING_GAP = 5_000;
 const RETRY_GAP = 30_000;
 /** Tries of an answer that certainly did not go (a connection that was never made, a rate limit) before it is given up. */
@@ -101,6 +108,7 @@ const TEXT = {
   deadButton: "쓸 수 없는 버튼입니다",
   handled: "이미 처리됨",
   expired: "만료된 버튼입니다",
+  gone: "이미 처리되었거나 사라진 요청입니다.",
   contestedPc: "두 계정이 같은 연결 값을 냈습니다. 다른 사람이 화면의 QR을 보았을 수 있습니다. 화면을 가리고(화면 공유·프로젝터를 끄고) 다시 시작해 주세요.",
   contested: "이 연결은 취소되었습니다. 같은 연결 링크를 다른 계정도 열었습니다. PC에서 다시 시작해 주세요.",
 };
@@ -1159,6 +1167,8 @@ export class ChannelCore {
       await this.awaited(binding, reply, word);
       return later;
     }
+    // 0.6.4 E4: the answer to a document editor's written question.
+    if (await this.officeLine(adapter, binding, event, reply)) return null;
     // A line the credential module waited for (a new name for an entry).
     if (this.extension?.message && await this.extension.message(adapter, binding, event, reply)) return null;
     // The line a menu asked for (a search, a schedule's text, a name, a note entry).
@@ -1810,7 +1820,7 @@ export class ChannelCore {
    * Office and Hangul documents, and a long answer as a .md file (its secrets hidden). Notes say
    * what was kept back and why. `temp`: files made for this send, removed after it.
    */
-  private async outgoing(adapter: ChannelAdapter, session: Session, final: Final, result: Going = { files: [], notes: [], temp: [], blocked: 0, fallbacks: [] }, stopped: () => boolean = () => false): Promise<Going> {
+  private async outgoing(adapter: ChannelAdapter, session: Session, final: Final, result: Going = { files: [], notes: [], temp: [], blocked: 0, fallbacks: [] }, stopped: () => boolean = () => false, skip = 0): Promise<Going> {
     if (!final.turn) return result;
     let cwd: string;
     try {
@@ -1839,7 +1849,8 @@ export class ChannelCore {
     // the way a long answer goes; the message keeps one line where the table was (format.ts TABLE_IN_FILE).
     result.tablesInFile = adapter.tables === "pre" && !!final.message.markdown && hasWideTable(final.message.text);
     const whole = final.turn.long ?? (result.tablesInFile ? takeChoices(final.turn.answer).text.trim() : null);
-    if (whole !== null) {
+    // 「나머지 보내기」 (skip > 0): only the turn's files from there; the answer's own .md went with the answer.
+    if (whole !== null && !skip) {
       const dir = mkdtempSync(join(this.folder("outgoing"), "answer-"));
       const name = `${cutAt(this.log.scrub(session.purpose).replace(/[\\/:*?"<>|]/g, "-"), 60)} 답.md`;
       writeFileSync(join(dir, "answer.md"), answerFile(whole, (text) => this.log.scrub(text)), { mode: 0o600 });
@@ -1848,9 +1859,10 @@ export class ChannelCore {
     }
     let count = 0;
     count = result.files.length;
-    for (const file of found.files) {
+    for (const [index, file] of found.files.entries()) {
+      if (index < skip) continue;
       // Every upload counts: first-page pictures and the .md too.
-      if (count >= MAX_FILES) { result.notes.push(`파일이 많아 ${MAX_FILES}개만 보냈습니다. 나머지는 PC에서 보세요.`); break; }
+      if (count >= MAX_FILES) { result.notes.push(`파일이 많아 ${MAX_FILES}개만 보냈습니다. 나머지는 [나머지 보내기]로 받으세요.`); result.rest = index; break; }
       let size = 0;
       try { size = statSync(file.path).size; } catch { continue; }
       if (size > adapter.limits.uploadBytes) { large.push(file.name); continue; }
@@ -2232,7 +2244,7 @@ export class ChannelCore {
       for (let index = 0; index < shaped.choices.length; index += 2) buttons.push(shaped.choices.slice(index, index + 2).map((choice) => ({ label: choiceLabel(choice), kind: "choice", data: { text: choice } })));
       // A plan asked for with "계획 먼저": its one 진행 goes on the plan itself.
       const plan = items.find((item, index) => index > endAt && item.kind === "approval" && item.id === `plan:${requestId}`);
-      if (plan?.kind === "approval" && plan.decision === null) buttons.push([{ label: "진행", kind: "approve", itemId: plan.id }]);
+      if (plan?.kind === "approval" && plan.decision === null) buttons.push([{ label: "진행", kind: "approve", itemId: plan.id, ttl: PENDING_TTL }]);
       // A long answer: its opening here, the whole of it as a .md file with the message.
       const turn = { items: items.slice(startAt, endAt), answer, startedAt: items[at]!.at, long: shaped.more ? takeChoices(answer).text.trim() : null };
       // A cut inside a code block closes it, so nothing after the cut reads as code.
@@ -2283,13 +2295,15 @@ export class ChannelCore {
       await progress?.ready.catch(() => undefined);
       // The chat may have been closed while the status line was still on its way.
       if (progress?.messageId) await this.edit(adapter, binding.id, this.chatOf(binding), progress.messageId, { text: `${final.label} · ${clock(this.now() - progress.startedAt)}` });
-      const { rows, tokens } = this.buttons(binding, final.message, row.key);
       let going: Awaited<ReturnType<ChannelCore["outgoing"]>> = { files: [], notes: [], temp: [], blocked: 0, fallbacks: [] };
       let messageId: string | null;
+      let rows: Button[][] = [], tokens: string[] = [];
       try {
         // Made inside the try: what it writes for this send is removed whatever happens.
         const since = this.order;
         going = await this.outgoing(adapter, session, final, going, () => (this.stoppedAt.get(binding.id) ?? 0) > since);
+        // 0.6.4 E4: past the cap, 「나머지 보내기」 under the answer sends the next batch.
+        ({ rows, tokens } = this.buttons(binding, going.rest !== undefined ? { ...final.message, buttons: [...(final.message.buttons ?? []), [this.restButton(session.id, row.requestId, going.rest)]] } : final.message, row.key));
         const footer = final.label === "끝남" && final.turn && footerOn(binding, this.footer) ? footerWords(this.manager, session, final.endId, final.turn.startedAt) : "";
         const lines = [...going.notes, ...(footer ? (going.notes.length ? ["", footer] : [footer]) : [])];
         const tail = `${final.message.tail ?? ""}${lines.length ? `\n\n${lines.join("\n")}` : ""}`;
@@ -2334,10 +2348,11 @@ export class ChannelCore {
     if (!session) return;
     if (item.decision !== null) {
       // Answered elsewhere (at the PC), or expired: the chat's buttons for it are over.
-      const live = this.channels.liveButtons(sessionId, item.id);
+      // 0.6.4 E4: a document editor's choices are one row per field (each its own item id `<question>#<field>`).
+      const live = [item.id, ...(item.officeInteraction?.fields ?? []).map((field) => `${item.id}#${field.id}`)].flatMap((id) => this.channels.liveButtons(sessionId, id));
       const outcome = item.decision === "accept" ? (item.plan ? "진행함" : "허용함") : item.decision === "decline" ? "거절함" : "만료됨";
       for (const bindingId of new Set(live.map((button) => button.bindingId))) {
-        const retired = this.channels.retireButtons(bindingId, sessionId, item.id, this.now());
+        const retired = [item.id, ...(item.officeInteraction?.fields ?? []).map((field) => `${item.id}#${field.id}`)].flatMap((id) => this.channels.retireButtons(bindingId, sessionId, id, this.now()));
         const binding = this.channels.binding(bindingId), adapter = binding ? this.adapters.get(adapterKey(binding.kind, binding.botId)) : undefined;
         const messageId = retired.find((button) => button.messageId)?.messageId;
         if (binding && adapter && messageId) await this.edit(adapter, binding.id, this.chatOf(binding), messageId, this.questionWith(session, item, `PC에서 ${outcome}`));
@@ -2358,15 +2373,95 @@ export class ChannelCore {
       if (!adapter) continue;
       const key = `question:${sessionId}:${item.id}:${binding.id}`;
       if (item.officeInteraction) {
-        await this.say(adapter, binding, key, { text: `「${session.purpose}」에서 문서 편집기의 질문이 기다립니다. 이 질문은 PC에서만 답할 수 있습니다.` });
+        await this.officeQuestion(adapter, binding, key, session, item);
         continue;
       }
-      const buttons: ButtonSpec[][] = item.plan ? [[{ label: "진행", kind: "approve" }]] : [[{ label: "허용", kind: "approve" }, { label: "거절", kind: "decline" }]];
+      const buttons: ButtonSpec[][] = item.plan ? [[{ label: "진행", kind: "approve", ttl: PENDING_TTL }]] : [[{ label: "허용", kind: "approve", ttl: PENDING_TTL }, { label: "거절", kind: "decline", ttl: PENDING_TTL }]];
       // A conversation the remote handed work to: where the question is from, and the way in.
       const handed = this.handedIn(binding.id, sessionId);
       if (handed) buttons.push([this.enterButton(binding, sessionId)]);
       await this.say(adapter, binding, key, { ...this.questionText(session, item), ...(handed ? { head: this.headOf(session) } : {}), buttons, group: { sessionId, itemId: item.id } });
     }
+  }
+
+  /** 0.6.4 E4: 「나머지 보내기」 — the turn's files from `from` (the next batch, the same cap). */
+  private restButton(sessionId: string, requestId: string, from: number): ButtonSpec {
+    return { label: "나머지 보내기", kind: "file-rest", set: `file-rest:${requestId}:${from}`, data: { sessionId, requestId, from }, ttl: PENDING_TTL };
+  }
+
+  /**
+   * 0.6.4 E4: a document editor's question in the messenger like any other question. Fields with choices: one row of
+   * buttons per field (「위치: 맨 위」), the answer going once every needed field is chosen; one field asking for words:
+   * the chat's next line is the answer. A form mixing the two (or several written fields) stays the PC's form.
+   */
+  private async officeQuestion(adapter: ChannelAdapter, binding: Binding, key: string, session: Session, item: Extract<TranscriptItem, { kind: "approval" }>) {
+    const form = item.officeInteraction!;
+    const head = `「${session.purpose}」 · 문서 편집기의 질문\n${cutAt(this.log.scrub(form.prompt.trim()), 600)}`;
+    const cancel: ButtonSpec = { label: "취소", kind: "decline", ttl: PENDING_TTL };
+    if (form.fields.length && form.fields.every((field) => field.options?.length)) {
+      const buttons: ButtonSpec[][] = form.fields.map((field) => field.options!.map((option) => ({ label: `${field.prompt}: ${option.label}`, kind: "office-pick", itemId: `${item.id}#${field.id}`, data: { f: field.id, o: option.id }, ttl: PENDING_TTL })));
+      await this.say(adapter, binding, key, { text: head, buttons: [...buttons, [cancel]], group: { sessionId: session.id, itemId: item.id } });
+      return;
+    }
+    const only = form.fields.length === 1 ? form.fields[0]! : null;
+    if (only && !only.options?.length) {
+      this.officeTyped.set(binding.id, { sessionId: session.id, itemId: item.id, fieldId: only.id });
+      await this.say(adapter, binding, key, { text: `${head}\n${only.prompt} — 답을 이 대화의 다음 줄에 적어 보내 주세요.`, buttons: [[cancel]], group: { sessionId: session.id, itemId: item.id } });
+      return;
+    }
+    await this.say(adapter, binding, key, { text: `${head}\n이 질문은 고르는 칸과 적는 칸이 함께 있는 양식이라 PC의 문서 편집기에서 답합니다.` });
+  }
+
+  /** 0.6.4 E4: the choices pressed so far per (chat, question), until every needed field has one. */
+  private readonly officePicks = new Map<string, Record<string, string | string[]>>();
+  /** 0.6.4 E4: a chat whose next line answers a document editor's written question. */
+  private readonly officeTyped = new Map<string, { sessionId: string; itemId: string; fieldId: string }>();
+
+  private pendingOffice(sessionId: string, itemId: string) {
+    const session = this.manager.view.sessions.get(sessionId);
+    const item = session ? this.manager.items(sessionId).items.find((entry) => entry.id === itemId) : undefined;
+    return session && item?.kind === "approval" && item.decision === null && item.officeInteraction ? { session, item, form: item.officeInteraction } : null;
+  }
+
+  private async officePick(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "button" }>, row: ButtonRow, data: Record<string, unknown>) {
+    const itemId = row.itemId?.split("#")[0] ?? "";
+    const found = row.sessionId ? this.pendingOffice(row.sessionId, itemId) : null;
+    const field = found?.form.fields.find((entry) => entry.id === data.f);
+    const option = field?.options?.find((entry) => entry.id === data.o);
+    if (!found || !field || !option) { await this.ack(adapter, event.ackHandle, TEXT.gone); return; }
+    const key = `${binding.id}|${found.session.id}|${itemId}`;
+    const picks = { ...(this.officePicks.get(key) ?? {}), [field.id]: field.multiple ? [option.id] : option.id };
+    const left = found.form.fields.filter((entry) => entry.required !== false && !(entry.id in picks)).length;
+    if (left) { this.officePicks.set(key, picks); await this.ack(adapter, event.ackHandle, `${field.prompt}: ${option.label} · 남은 것 ${left}개`); return; }
+    this.officePicks.delete(key);
+    await this.officeAnswer(adapter, binding, event.ackHandle, found.session.id, itemId, picks);
+  }
+
+  private async officeAnswer(adapter: ChannelAdapter, binding: Binding, ackHandle: string | null, sessionId: string, itemId: string, response: Record<string, string | string[]>, reply?: (text: string) => Promise<unknown>) {
+    const say = async (note: string) => { if (ackHandle) await this.ack(adapter, ackHandle, note); else await reply?.(note); };
+    try {
+      await this.manager.answerApproval(sessionId, itemId, "accept", response);
+    } catch (error) {
+      const code = error instanceof HttpError ? error.code : "failed";
+      if (code === "failed") this.log.note("approval_failed", error);
+      this.audit(binding, binding.kind, "refused", { sessionId, target: itemId, result: code });
+      await say(code === "approval_not_pending" ? TEXT.gone : code === "archived" ? "보관한 대화라 답할 수 없습니다" : "답하지 못했습니다");
+      return;
+    }
+    this.audit(binding, binding.kind, "approval", { sessionId, target: itemId, result: "accept" });
+    await say("답했습니다");
+  }
+
+  /** 0.6.4 E4: the chat's next line after a written question is its answer (true: taken). */
+  private async officeLine(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "message" }>, reply: (text: string) => Promise<unknown>): Promise<boolean> {
+    const waiting = this.officeTyped.get(binding.id);
+    if (!waiting || event.files.length || !event.text.trim()) return false;
+    this.officeTyped.delete(binding.id);
+    if (!this.pendingOffice(waiting.sessionId, waiting.itemId)) return false;
+    const level = this.commandLevel?.(binding.kind) ?? "all";
+    if (!messengerMay(level, "answer")) { await reply(levelLine(level, binding.kind)); return true; }
+    await this.officeAnswer(adapter, binding, null, waiting.sessionId, waiting.itemId, { [waiting.fieldId]: event.text.trim() }, reply);
+    return true;
   }
 
   /**
@@ -2441,6 +2536,9 @@ export class ChannelCore {
       case "decline":
         await this.answer(adapter, binding, event, row);
         return null;
+      case "office-pick":
+        await this.officePick(adapter, binding, event, row, data);
+        return null;
       case "full-access": {
         const session = row.sessionId ? this.manager.view.sessions.get(row.sessionId) : undefined;
         if (!session || session.archivedAt) {
@@ -2504,6 +2602,29 @@ export class ChannelCore {
           }
         }
         else await this.say(adapter, binding, `full:${event.token}`, { text: this.wholeAnswer(session, requestId), markdown: true });
+        return null;
+      }
+      case "file-rest": {
+        await this.ack(adapter, event.ackHandle);
+        const session = typeof data.sessionId === "string" ? this.manager.view.sessions.get(data.sessionId) : undefined;
+        const requestId = typeof data.requestId === "string" ? data.requestId : null;
+        const final = session && requestId ? this.compose(session, requestId) : null;
+        if (!session || !requestId || !final || final === "gone" || typeof data.from !== "number") { await reply("그 파일들을 찾지 못했습니다."); return null; }
+        let going: Awaited<ReturnType<ChannelCore["outgoing"]>> = { files: [], notes: [], temp: [], blocked: 0, fallbacks: [] };
+        try {
+          const since = this.order;
+          going = await this.outgoing(adapter, session, final, going, () => (this.stoppedAt.get(binding.id) ?? 0) > since, data.from);
+          if (!going.files.length) { await reply("더 보낼 파일이 없습니다."); return null; }
+          const key = `rest:${event.token}`;
+          await this.say(adapter, binding, key, { text: `나머지 파일 ${going.files.length}개입니다.${going.notes.length ? `\n${going.notes.join("\n")}` : ""}`, files: going.files,
+            ...(going.rest !== undefined ? { buttons: [[this.restButton(session.id, requestId, going.rest)]], group: { sessionId: session.id } } : {}) });
+          const unsent = this.unsent.get(key) ?? [];
+          this.unsent.delete(key);
+          if (unsent.length) await this.sayUnsent(adapter, binding, key, unsent);
+          this.audit(binding, binding.kind, "file.sent", { sessionId: session.id, requestId, result: String(going.files.length - unsent.length) });
+        } finally {
+          for (const path of going.temp) rmSync(path, { recursive: true, force: true });
+        }
         return null;
       }
       case "file-get":
@@ -2610,12 +2731,12 @@ export class ChannelCore {
       // A plan's answer is the engine's markdown: drawn again as it was sent.
       if (session && item?.kind === "approval" && row.messageId) await this.edit(adapter, binding.id, event.chat, row.messageId, this.questionWith(session, item, line));
     };
-    if (!session || !row.itemId || item?.kind !== "approval") return this.ack(adapter, event.ackHandle, TEXT.handled);
+    if (!session || !row.itemId || item?.kind !== "approval") return this.ack(adapter, event.ackHandle, TEXT.gone);
     try {
       await this.manager.answerApproval(session.id, row.itemId, decision);
     } catch (error) {
       const code = error instanceof HttpError ? error.code : "failed";
-      const note = code === "archived" ? "보관한 대화라 답할 수 없습니다" : code === "approval_not_pending" ? TEXT.handled : "답하지 못했습니다";
+      const note = code === "archived" ? "보관한 대화라 답할 수 없습니다" : code === "approval_not_pending" ? TEXT.gone : "답하지 못했습니다";
       if (code === "failed") this.log.note("approval_failed", error);
       this.audit(binding, binding.kind, "refused", { sessionId: session.id, target: row.itemId, result: code });
       // Answer first, draw after.

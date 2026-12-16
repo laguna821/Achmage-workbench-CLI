@@ -53,7 +53,12 @@ describe("files out", () => {
       }
     });
     expect(kit.adapter.uploads).toHaveLength(10);
-    expect(answer.out.text).toContain("파일이 많아 10개만 보냈습니다. 나머지는 PC에서 보세요.");
+    // 0.6.4 E4 (changed deliberately): the rest are not left to the PC — 「나머지 보내기」 sends the next batch.
+    expect(answer.out.text).toContain("파일이 많아 10개만 보냈습니다. 나머지는 [나머지 보내기]로 받으세요.");
+    expect(answer.out.text).not.toContain("PC에서");
+    await press(kit, "나머지 보내기");
+    expect(kit.adapter.uploads.map((file) => file.name).filter((name) => name.endsWith(".xlsx"))).toEqual(["표1.xlsx", "표2.xlsx", "표3.xlsx", "표4.xlsx", "표5.xlsx", "표6.xlsx", "표7.xlsx"]);
+    expect(kit.adapter.uploads.length).toBeGreaterThan(10);
   });
 
   it("hides secrets in the captions of first-page pictures (I5)", async () => {

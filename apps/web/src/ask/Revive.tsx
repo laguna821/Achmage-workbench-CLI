@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { TalkTopic } from "@workbench/contracts";
 import type { Api } from "../api.ts";
+import { leaveSoon } from "../talk/leaving.ts";
 import { askApi, askMessage } from "./ask-api.ts";
 import "./ask.css";
 
@@ -16,7 +17,8 @@ export function RevivedNote({ api, topic, phone = false, onChanged }: { api: Api
   if (!note) return null;
   const never = () => {
     setBusy(true);
-    void askApi(api).never(topic.id).then(() => { setSaid("이 노트는 다시 꺼내지 않습니다."); onChanged?.(); }, (reason) => setSaid(askMessage(reason, "지금은 기억하지 못했습니다."))).finally(() => setBusy(false));
+    // 0.6.4 E5: the row stays with this line for a moment after the list is read again (talk/leaving.ts).
+    void askApi(api).never(topic.id).then(() => { leaveSoon(topic); setSaid("이 노트는 다시 꺼내지 않습니다."); onChanged?.(); }, (reason) => setSaid(askMessage(reason, "지금은 기억하지 못했습니다."))).finally(() => setBusy(false));
   };
   return (
     <div className="revive-note" data-revive-note={note.path}>

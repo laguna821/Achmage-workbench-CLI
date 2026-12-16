@@ -384,7 +384,9 @@ export class BotService {
     precheck: (hash: string) => void, reserve: () => void, proceed: boolean): Promise<ProposalApproval> {
     const record = this.record(id);
     const base = this.options.store.revisions(id).find(entry => entry.hash === hash);
-    if (!record.creatorSessionId || this.reentryOf(id) || base?.kind === "new_expert") throw new HttpError(403, "pc_only", "PC에서 꾸리는 프로젝트 팀의 작전지도를 열어 주세요.");
+    // 0.6.4 E3: an expert's plan has no team to review — it is approved as it is, from any place (no PC-only refusal).
+    if (base?.kind === "new_expert") return this.approve(id, hash, proceed);
+    if (!record.creatorSessionId || this.reentryOf(id)) throw new HttpError(409, "team_review", "팀 구성 검토는 크리에이터가 쓴 새 팀의 작전지도에만 있습니다. 작전지도 승인 카드에서 정해 주세요.");
     if (!base || isNoTeam(base)) throw new HttpError(409, "proposal_changed", PROPOSAL_CHANGED);
     const draft = reviewedDraft(base, review, options, this.options.scrub, !record.approvedHash);
     const reviewedHash = revisionHash(draft);

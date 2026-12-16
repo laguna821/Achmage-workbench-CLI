@@ -5,6 +5,7 @@ import type { Ask, AskView, Session, TalkTopic, Work } from "@workbench/contract
 import { ApiRequestError, type Api } from "../api.ts";
 import { initialState, type State } from "../state.ts";
 import { TopicRow } from "../talk/TopicRow.tsx";
+import { NowTalk } from "../talk/NowTalk.tsx";
 import { AskBlock, AskHeader } from "./Ask.tsx";
 import { ReviveLook } from "./Revive.tsx";
 
@@ -138,6 +139,23 @@ describe("되살리기 on screen", () => {
     expect(api.calls).toEqual([{ method: "POST", path: "/api/experts/revive/topics/k9/never", body: {} }]);
     expect(onChanged).toHaveBeenCalled();
   });
+
+  it("0.6.4 E5: on 지금 the row stays with 「이 노트는 다시 꺼내지 않습니다.」 for 4 s after the list no longer has it, then leaves", async () => {
+    let gone = false;
+    const api = fakeApi((call) => {
+      if (call.method === "POST") { gone = true; return { path: "20. Information/수율 계산 메모.md", name: "수율 계산 메모", at: NOW }; }
+      return { topics: gone ? [] : [oldNote()] };
+    });
+    const state = { ...initialState, ready: true, works: {}, sessions: {} } as State;
+    const { container } = render(<NowTalk api={api} state={state} onOpenSession={vi.fn()} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole("button", { name: "이 노트는 꺼내지 않기" }));
+    await screen.findByText("이 노트는 다시 꺼내지 않습니다.");
+    // The list was read again (the topic is set aside there): the row is still here with its line.
+    await waitFor(() => expect(api.calls.filter((call) => call.method === "GET").length).toBeGreaterThan(1));
+    expect(screen.getByText("이 노트는 다시 꺼내지 않습니다.")).toBeTruthy();
+    expect(container.querySelector("[data-topic=k9]")).toBeTruthy();
+    await waitFor(() => expect(container.querySelector("[data-topic=k9]")).toBeNull(), { timeout: 6_000 });
+  }, 10_000);
 
   it("a topic that is not a revived note shows nothing more; 「옛 노트 하나 꺼내 보기」 says what it found", async () => {
     const { container } = render(<ul><TopicRow api={fakeApi(() => null)} topic={oldNote({ kind: "counter", note: null })} name="화학 전문가" onTaken={vi.fn()} /></ul>);

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -277,6 +277,62 @@ describe("memory", () => {
     f.finish(desk.id);
     await f.manager.send(desk.id, "r3", "다음 요청");
     expect(f.calls[2]!.text).toContain("나중에 배운 것");
+  });
+});
+
+describe("0.6.4 E1: 참고 자료 on an existing expert", () => {
+  it("adds a folder and a file, refuses what is missing, wrong, inside another expert's folder or past 20; the next request names them; removes one", async () => {
+    const f = setup();
+    const { expert } = make(f);
+    const other = make(f, "다른 전문가").expert;
+    const folder = join(f.dir, "자료", "학회 원고"); mkdirSync(folder, { recursive: true });
+    const file = join(f.dir, "자료", "심사 기준.pdf"); writeFileSync(file, "pdf");
+    const a = f.experts.addReference(expert.id, { kind: "folder", path: folder });
+    expect(a.expert.references).toEqual([expect.objectContaining({ kind: "folder", path: folder, label: "학회 원고" })]);
+    const b = f.experts.addReference(expert.id, { kind: "file", path: file });
+    expect(b.expert.references!.map((entry) => entry.label)).toEqual(["학회 원고", "심사 기준.pdf"]);
+    expect(f.experts.get(expert.id).references).toHaveLength(2);
+    // The same path again: nothing new.
+    expect(f.experts.addReference(expert.id, { kind: "folder", path: folder }).expert.references).toHaveLength(2);
+    const refuse = (input: unknown) => { try { f.experts.addReference(expert.id, input as never); return null; } catch (error) { return (error as HttpError).message; } };
+    expect(refuse({ kind: "folder", path: join(f.dir, "없는 폴더") })).toBe("그 자리에 폴더가 없습니다. 경로를 확인해 주세요.");
+    expect(refuse({ kind: "file", path: folder })).toBe("그 자리에 파일이 없습니다. 경로를 확인해 주세요.");
+    expect(refuse({ kind: "folder", path: "상대/경로" })).toBe("참고 자료는 전체 경로로 골라 주세요.");
+    expect(refuse({ kind: "folder", path: f.experts.folder(other) })).toBe("다른 전문가의 폴더는 참고 자료로 넣을 수 없습니다.");
+    expect(refuse({ kind: "link", path: folder })).toBe("폴더 또는 파일을 골라 주세요.");
+    await f.manager.send(f.experts.desk(expert.id).id, "r1", "자료 봐 줘");
+    expect(f.calls[0]!.text).toContain(`참고 자료 (사람이 고른 것, 읽기만):\n- 폴더 「학회 원고」: ${folder}\n- 파일 「심사 기준.pdf」: ${file}`);
+    const removed = f.experts.removeReference(expert.id, a.expert.references![0]!.id);
+    expect(removed.expert.references!.map((entry) => entry.label)).toEqual(["심사 기준.pdf"]);
+    expect(() => f.experts.removeReference(expert.id, "없는 것")).toThrow("그 참고 자료를 찾지 못했습니다.");
+    for (let index = 0; index < 19; index += 1) { const extra = join(f.dir, "많음", String(index)); mkdirSync(extra, { recursive: true }); f.experts.addReference(expert.id, { kind: "folder", path: extra }); }
+    const last = join(f.dir, "많음", "넘침"); mkdirSync(last, { recursive: true });
+    expect(refuse({ kind: "folder", path: last })).toBe("참고 자료는 20개까지입니다. 하나를 빼고 넣어 주세요.");
+  });
+
+  it("POST and DELETE /api/experts/:id/references; a paired phone reaches neither", async () => {
+    const f = setup();
+    const { expert } = make(f);
+    const server: Server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      try { if (!(await handleExperts(f.experts, req, res, url))) { res.writeHead(404); res.end("{}"); } } catch (error) {
+        res.writeHead(error instanceof HttpError ? error.status : 500, { "content-type": "application/json" }); res.end(JSON.stringify({ message: (error as Error).message }));
+      }
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    cleanups.push(() => new Promise<void>((done) => server.close(() => done())));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const call = async (method: string, path: string, body?: unknown) => { const response = await fetch(base + path, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: response.status, body: await response.json() as Record<string, any> }; };
+    const folder = join(f.dir, "참고"); mkdirSync(folder, { recursive: true });
+    const added = await call("POST", `/api/experts/${expert.id}/references`, { kind: "folder", path: folder });
+    expect(added.status).toBe(200);
+    expect(added.body.expert.references[0]).toMatchObject({ kind: "folder", path: folder });
+    expect((await call("POST", `/api/experts/${expert.id}/references`, { kind: "folder", path: join(f.dir, "없음") })).body.message).toBe("그 자리에 폴더가 없습니다. 경로를 확인해 주세요.");
+    const removed = await call("DELETE", `/api/experts/${expert.id}/references/${added.body.expert.references[0].id}`);
+    expect(removed.body.expert.references).toEqual([]);
+    const route = (method: string, path: string) => { try { return scopedRoute(f.manager, method, path, {}); } catch { return null; } };
+    expect(route("POST", `/api/experts/${expert.id}/references`)).toBeNull();
+    expect(route("DELETE", `/api/experts/${expert.id}/references/r1`)).toBeNull();
   });
 });
 

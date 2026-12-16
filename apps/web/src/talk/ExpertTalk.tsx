@@ -10,7 +10,9 @@ import { TopicRow } from "./TopicRow.tsx";
 import { SaidFirstSmall } from "./SaidFirst.tsx";
 import { fileName, liveTopic } from "./talk-words.ts";
 import { useOpenArtifactWhenKnown, useOpenWhenKnown } from "./open-known.ts";
+import { useLeaving } from "./leaving.ts";
 import { talkVersion, useTalkRead } from "./use-talk.ts";
+import { usePhoneCommand } from "../phone/phone-command.ts";
 import "./talk.css";
 
 // The expert's page, section 이야깃거리 (0.5.8 52b, plan D1 · D2 · D4, rules 11 · 14): the topics it brought that are still
@@ -24,8 +26,10 @@ const FREQUENCY_HINT: Record<TalkFrequency, string> = {
   daily_short: "하루에 한 번, 짧은 이야깃거리를 하나 꺼냅니다.",
 };
 
-export function ExpertTalk({ api, state, expert, phone, onOpenSession, onOpenNote, onOpenDocument, now }: {
+export function ExpertTalk({ api, state, expert, phone, deviceTalks = false, onOpenSession, onOpenNote, onOpenDocument, now }: {
   api: Api; state: State; expert: Expert; phone: boolean;
+  /** 0.6.4 E3: this paired device holds every project (the gateway's `deviceEdits`): it may talk here at the level 전부. */
+  deviceTalks?: boolean;
   onOpenSession: (session: Session) => void;
   /** A kept note (an absolute path): registered as a document of the expert's place; its id. */
   onOpenNote: (path: string) => Promise<string>;
@@ -33,7 +37,11 @@ export function ExpertTalk({ api, state, expert, phone, onOpenSession, onOpenNot
   now?: () => number;
 }) {
   const version = talkVersion(state.pkm);
-  const { data, status, reload } = useTalkRead<ExpertTalkView>(api, api.isRemote ? null : `talk:expert:${expert.id}`, version, (client) => talkApi(client).view(expert.id));
+  // 0.6.4 E3: a paired phone starts, takes, keeps and projects a coffee chat when it holds every project and its level is
+  // 전부 (the gateway decides it again: devices/scope.ts); the frequency and 「지금 이야깃거리 하나」 stay the PC's.
+  const command = usePhoneCommand(api);
+  const talkHere = !api.isRemote || (deviceTalks && command.may("decide"));
+  const { data, status, reload } = useTalkRead<ExpertTalkView>(api, talkHere ? `talk:expert:${expert.id}` : null, version, (client) => talkApi(client).view(expert.id));
   const { data: today } = useTalkRead<SaidFirstToday>(api, api.isRemote ? null : "talk:attention", version, (client) => talkApi(client).attention());
   const open = useOpenWhenKnown(state, onOpenSession);
   const openDocument = useOpenArtifactWhenKnown(state, onOpenDocument);
@@ -41,10 +49,12 @@ export function ExpertTalk({ api, state, expert, phone, onOpenSession, onOpenNot
   const [line, setLine] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const [frequency, setFrequency] = useState<TalkFrequency | null>(null);
-  if (status === "off" || api.isRemote) return null;
+  // 0.6.4 E5: a topic answered on its row stays a moment with its line (talk/leaving.ts).
+  const shownTopics = useLeaving(data?.topics ?? []);
+  if (status === "off" || !talkHere) return null;
   const calls = talkApi(api);
   const at = (now ?? Date.now)();
-  const topics = (data?.topics ?? []).filter((topic) => liveTopic(topic, at));
+  const topics = shownTopics.filter((topic) => liveTopic(topic, at));
   const talks = [...(data?.talks ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const current = frequency ?? data?.settings.frequency ?? "on_call";
   const retired = expert.state === "retired";
@@ -59,19 +69,19 @@ export function ExpertTalk({ api, state, expert, phone, onOpenSession, onOpenNot
   const kept = talks.flatMap((talk) => talk.kept.map((path) => ({ path, talk })));
   return (
     <section className="expert-section talk-expert" aria-label="이야깃거리" data-expert-talk="">
-      <SectionLabel action={!phone && !retired ? (
+      <SectionLabel action={!retired ? (
         <span className="talk-expert-keys">
           <button type="button" className="text-button small" data-talk-key="coffee" disabled={Boolean(busy)} title="이 전문가와 지금 이야기를 시작합니다(읽기만 하는 대화)"
             onClick={() => act("coffee", () => calls.coffee(expert.id).then((talk) => open(talk.sessionId)))}><Icon name="chat" size={13} /> {busy === "coffee" ? "여는 중…" : "커피챗 시작"}</button>
-          <button type="button" className="text-button small" data-talk-key="now" disabled={Boolean(busy)} title="전문가가 지금 이야깃거리를 하나 찾아봅니다. 하루 개수와 상관없이 한 번 갑니다"
-            onClick={() => act("now", () => calls.topicNow(expert.id), "전문가가 이야깃거리를 찾고 있습니다. 찾으면 여기와 「지금」에 조용히 나옵니다.")}>{busy === "now" ? "부탁하는 중…" : "지금 이야깃거리 하나"}</button>
+          {!phone ? <button type="button" className="text-button small" data-talk-key="now" disabled={Boolean(busy)} title="전문가가 지금 이야깃거리를 하나 찾아봅니다. 하루 개수와 상관없이 한 번 갑니다"
+            onClick={() => act("now", () => calls.topicNow(expert.id), "전문가가 이야깃거리를 찾고 있습니다. 찾으면 여기와 「지금」에 조용히 나옵니다.")}>{busy === "now" ? "부탁하는 중…" : "지금 이야깃거리 하나"}</button> : null}
         </span>
       ) : null}>이야깃거리</SectionLabel>
       {line ? <p className="team-line" role="alert">{line}</p> : null}
       {said ? <p className="talk-said" role="status">{said}</p> : null}
       {topics.length ? (
         <ul className="talk-topics" aria-label="지금 있는 이야깃거리">
-          {topics.map((topic) => <TopicRow key={topic.id} api={api} topic={topic} name={expert.name} phone={phone} onTaken={(talk) => open(talk.sessionId)} onChanged={reload} />)}
+          {topics.map((topic) => <TopicRow key={topic.id} api={api} topic={topic} name={expert.name} phone={phone} canTalk={talkHere} onTaken={(talk) => open(talk.sessionId)} onChanged={reload} />)}
         </ul>
       ) : <p className="team-muted expert-empty">{data ? "지금 가져온 이야깃거리는 없습니다. 답하지 않은 이야깃거리는 사흘 뒤 저절로 사라집니다." : "읽는 중입니다."}</p>}
 

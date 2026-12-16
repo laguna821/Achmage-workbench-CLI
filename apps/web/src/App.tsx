@@ -237,6 +237,13 @@ async function pickFolderNative(title = "작업 폴더 선택", defaultPath?: st
   return typeof picked === "string" ? picked : null;
 }
 
+/** 0.6.4 E1: any one file of this PC (an expert's 참고 자료). */
+async function pickAnyFileNative(title = "파일 선택"): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: false, multiple: false, title });
+  return typeof picked === "string" ? picked : null;
+}
+
 async function pickFileNative(folder: string): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const picked = await open({
@@ -3207,6 +3214,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           onOpenDocument={(artifactId) => docActions.openArtifact(artifactId)}
           onOpenProject={actions.openProject}
           onAddMission={api.isRemote ? undefined : (expert) => startExpertRef.current({ description: `「${expert.name}」 전문가에게 상시 임무를 하나 더 맡기려고 합니다(새 전문가가 아니라 이 전문가에게 더하기). 무엇을 맡길지는 이 대화에서 말하겠습니다.` })}
+          // 0.6.4 E1: 참고 자료 — the PC's own folder chooser (as the composer's 작업 폴더) and a file chooser beside it.
+          pickFolder={pickPcFolder} pickFile={inDesktop ? pickAnyFileNative : null}
           onToast={(text) => setToast(text)} />
         </ExpertViews>
       );

@@ -44,6 +44,17 @@ const PINNED = [
   "POST /api/bots/runs/:runId/amend",
   "POST /api/bots/amend/works/:workId/tools/open",
   "POST /api/bots/amend/works/:workId/tools",
+  // 0.6.4 E3: 커피챗 from the phone screen (a device holding every project).
+  "GET /api/experts/talk/topics",
+  "POST /api/experts/talk/topics/:topicId/take",
+  "POST /api/experts/talk/topics/:topicId/set-aside",
+  "GET /api/experts/talk/talks/:talkId",
+  "GET /api/experts/talk/talks/:talkId/thread",
+  "POST /api/experts/talk/talks/:talkId/keep",
+  "POST /api/experts/talk/talks/:talkId/project",
+  "GET /api/experts/:expertId/talk",
+  "GET /api/experts/:expertId/talks",
+  "POST /api/experts/:expertId/talks",
 ];
 
 /** Every route the gateway documents for these families (each route file's own header list). */
@@ -177,6 +188,17 @@ describe("the PC's own routes keep their list too (defence in depth: a request t
     expect(p.t.store.bots.current(plan.id)!.revision.openQuestions.map(q => [q.answer, q.answerPlace])).toEqual([
       ["one", "phone"], ["two", "phone"], ["three", "phone"],
     ]);
+  });
+
+  it("0.6.4 E3: a coffee chat from the phone needs every project (it lives at the expert's own place); 다음에 needs only 작업 취소", () => {
+    const two = { ...manager, view: { works: new Map([[W, { id: W }], ["other", { id: "other" }]]), sessions: new Map() } } as unknown as SessionManager;
+    const call = (who: SessionManager, permissions: DeviceGrant["permissions"], method: string, path: string) => {
+      try { scopedRoute(who, method, path, {}, { grant: { ...grant, permissions }, headers: {}, media: {} as never, bots }); return "ok"; } catch (error) { return (error as Error).message; }
+    };
+    expect(call(manager, grant.permissions, "POST", "/api/experts/talk/topics/t1/take")).toBe("ok");
+    expect(call(two, grant.permissions, "POST", "/api/experts/talk/topics/t1/take")).toBe("커피챗은 전문가의 자리에서 열려, 모든 프로젝트를 허용한 휴대폰에서만 다룹니다. 텔레그램 · Slack에서는 그대로 이어 갈 수 있습니다.");
+    expect(call(manager, ["read", "cancel"], "POST", "/api/experts/talk/talks/k1/project")).toBe("이 휴대폰에는 이 선택을 허용하지 않았습니다. PC에서 정해 주세요.");
+    expect(call(manager, ["read", "cancel"], "POST", "/api/experts/talk/topics/t1/set-aside")).toBe("ok");
   });
 
   it("bots/http.ts refuses a device request off the list; on the list the place is the phone", async () => {

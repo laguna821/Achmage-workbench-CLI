@@ -114,6 +114,8 @@ export function phoneCards(value: unknown, grant: DeviceGrant, bots: PhoneBots, 
 export const NOT_EVERY_PROJECT = {
   role: "이 전문가는 이 휴대폰에 없는 프로젝트에서도 일합니다. 역할 노트는 PC에서 고쳐 주세요.",
   card: "이 카드는 한 프로젝트에 속하지 않아, 모든 프로젝트를 허용한 휴대폰에서만 정합니다. PC에서 정해 주세요.",
+  /** 0.6.4 E3: a coffee chat lives at the expert's own place, outside every project. */
+  talk: "커피챗은 전문가의 자리에서 열려, 모든 프로젝트를 허용한 휴대폰에서만 다룹니다. 텔레그램 · Slack에서는 그대로 이어 갈 수 있습니다.",
 } as const;
 const notAllowedHere = () => new HttpError(403, "permission_denied", PHONE_WORDS.notAtThisLevel);
 /**
@@ -147,7 +149,7 @@ function phoneRoute(manager: SessionManager, method: string, url: URL, body: Rec
     case "workParam": return project(params.workId);
     // A plan of no project (a new project or a new expert) is read by a device that may decide its card (F4).
     case "proposal": return project(bots.proposalWork(params.proposalId!));
-    case "expert": return project(null, NOT_EVERY_PROJECT.role);
+    case "expert": return project(null, route.path.includes("/talk") ? NOT_EVERY_PROJECT.talk : NOT_EVERY_PROJECT.role);
   }
 }
 /** Admit only existing routes whose resource identity is resolved by the host. */

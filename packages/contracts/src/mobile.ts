@@ -34,8 +34,8 @@ export type MessengerAction = "chat" | "read" | "halt" | "stop" | "decide";
 export const STOP_CHOICES = ["deny", "end", "snooze", "decline", "dismiss", "drop_all", "keep", "withdraw"] as const;
 export const BUTTON_ACTION: Record<string, MessengerAction> = {
   // channels/core.ts
-  approve: "decide", "full-access": "decide", decline: "stop",
-  choice: "chat", continue: "chat", leave: "chat", retry: "chat", "full-answer": "chat", "last-answer": "chat", "file-get": "chat", "file-page": "chat",
+  approve: "decide", "full-access": "decide", decline: "stop", "office-pick": "decide",
+  choice: "chat", continue: "chat", leave: "chat", retry: "chat", "full-answer": "chat", "last-answer": "chat", "file-get": "chat", "file-page": "chat", "file-rest": "chat",
   menu: "chat", enter: "chat", "remote-back": "chat", move: "chat",
   // bots/offer-service.ts (0.5.7 proposals in the messenger)
   "offer-view": "read", "offer-narrow": "read", "offer-recheck": "read", "offer-narrow-pick": "stop", "offer-snooze": "stop", "offer-case-snooze": "stop",
@@ -45,6 +45,8 @@ export const BUTTON_ACTION: Record<string, MessengerAction> = {
   // channels/table-messenger.ts (0.5.8 54a 원탁): driving the room is a decision; 그만 is a stop word, 마치기 a stop.
   "table-call": "decide", "table-pass": "decide", "table-all": "decide", "table-say": "decide", "table-conclude": "decide", "table-keep": "decide", "table-open": "decide",
   "table-stop": "halt", "table-end": "stop",
+  // channels/cardmsg.ts (0.6.4 E3): the team's access under an approval made here — narrowing is a stop, widening a decision.
+  "team-access-plan": "stop", "team-access-local": "decide",
   // typed words (channels/cardmsg.ts)
   "tools-keep": "stop", pause: "halt", resume: "decide", answer: "decide",
 };

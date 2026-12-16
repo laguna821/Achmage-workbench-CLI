@@ -62,6 +62,20 @@ export const PHONE_ROUTES: readonly PhoneRoute[] = [
   { method: "POST", path: "/api/bots/runs/:runId/amend", action: "decide", scope: "run", why: "남은 계획 고치기: 한 줄로 크리에이터를 다시 부름 (승인 전에는 아무것도 바뀌지 않음)" },
   { method: "POST", path: "/api/bots/amend/works/:workId/tools/open", action: "read", scope: "workParam", why: "도구가 바뀐 뒤 처음 열 때 한 번 보이는 목록" },
   { method: "POST", path: "/api/bots/amend/works/:workId/tools", action: "decide", scope: "workParam", why: "그대로 둔다 / 다시 살핀다 (크리에이터를 다시 부름)" },
+  // 6 · 0.6.4 E3: 커피챗 from the phone screen — start, take, keep, 해 보자 (a talk lives at the expert's own place, outside
+  // every project: only a device holding every project, as the role note). The 줄거리's edit, the frequency, the template and
+  // the attention number stay the PC's (settings, not decisions).
+  { method: "GET", path: "/api/experts/talk/topics", action: "read", scope: "expert", why: "기다리는 이야깃거리 (모든 프로젝트를 허용한 기기만)" },
+  { method: "POST", path: "/api/experts/talk/topics/:topicId/take", action: "decide", scope: "expert", why: "이야기하기 (커피챗을 엶)" },
+  // 다음에 refuses (like a card's 나중에): what stopping needs — 「작업 취소」 or 「AI 요청 승인」.
+  { method: "POST", path: "/api/experts/talk/topics/:topicId/set-aside", action: "halt", scope: "expert", why: "다음에 (이야깃거리를 접음)" },
+  { method: "GET", path: "/api/experts/talk/talks/:talkId", action: "read", scope: "expert", why: "커피챗 읽기" },
+  { method: "GET", path: "/api/experts/talk/talks/:talkId/thread", action: "read", scope: "expert", why: "커피챗의 줄거리 읽기 (고치기는 PC)" },
+  { method: "POST", path: "/api/experts/talk/talks/:talkId/keep", action: "decide", scope: "expert", why: "내 말 남기기 (내가 친 문장만 새 노트로)" },
+  { method: "POST", path: "/api/experts/talk/talks/:talkId/project", action: "decide", scope: "expert", why: "해 보자 (크리에이터가 계획을 씀; 만들기는 그 카드로)" },
+  { method: "GET", path: "/api/experts/:expertId/talk", action: "read", scope: "expert", why: "전문가의 커피챗 칸 (이야깃거리, 지난 커피챗)" },
+  { method: "GET", path: "/api/experts/:expertId/talks", action: "read", scope: "expert", why: "전문가의 커피챗 목록" },
+  { method: "POST", path: "/api/experts/:expertId/talks", action: "decide", scope: "expert", why: "커피챗 시작" },
 ];
 
 /** The route of the list a request is (path without its query), with its named parts; null when it is none of them. */

@@ -136,7 +136,7 @@ export const TALK_LINES = {
   lapsed: "지나간 이야깃거리입니다. 남은 일은 없습니다.",
   gone: "이 이야깃거리는 이미 지나갔거나 접혔습니다.",
   expertGone: "그 전문가를 지금은 부를 수 없습니다(퇴역했거나 지웠습니다).",
-  noTalk: "지금 이 대화창에서 이어지는 커피챗이 없습니다. PC에서 남겨 주세요.",
+  noTalk: "이 버튼의 커피챗을 찾지 못했습니다(지워졌습니다). 새 이야깃거리가 오면 거기서 이어 가세요.",
   /** HC-12: one line, the same on every tool path. */
   projectRefused: "프로젝트는 사람이 「해 보자」를 눌렀을 때만 만듭니다. 이 도구로는 만들거나 시작할 수 없습니다.",
 } as const;

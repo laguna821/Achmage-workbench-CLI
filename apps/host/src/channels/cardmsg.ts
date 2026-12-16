@@ -7,6 +7,7 @@ import {
 } from "@workbench/contracts";
 import { HttpError } from "../errors.ts";
 import { REFRAME_EFFECT, REFRAME_LABEL, reframeOffered } from "../bots/card-build.ts";
+import { TEAM_ACCESS_LABEL, teamAccessTo } from "../bots/card-service.ts";
 import { cardScreenUrl, messengerMay } from "@workbench/contracts";
 import { CHANGED_LINE, GONE_LINE, allowedAt, boardBlocks, boardText, buttonLabel, cardParts, decidedLine, lineWith, oneLine, partsOfCard, whereToDecide, type Marked } from "./cardmsg-text.ts";
 import { everyday } from "./words.ts";
@@ -38,6 +39,8 @@ import { safeName } from "../bots/hands-files.ts";
 const DAY = 86_400_000;
 const BUTTON_TTL = 14 * DAY;
 const ANSWER_WAIT = 10 * 60_000;
+/** 0.6.4 E3: the buttons that change a team's access under an approval made in the messenger (contracts BUTTON_ACTION). */
+const TEAM_ACCESS_KIND = { local: "team-access-local", plan: "team-access-plan" } as const;
 /** 「멈춤」 pauses the place's run; 「멈춰」 alone is the chat's stop word (core.ts, heard first everywhere: `stopIn`). */
 const PAUSE_WORDS = new Set(["멈춰", "멈춤"]);
 /** How often one card is sent again when its message could not be delivered (a deleted topic, a channel gone). */
@@ -57,6 +60,8 @@ export type CardsApi = {
   resumeFrom(place: CardPlace, runId: string): Promise<RunView>;
   /** 0.5.8 51g: 「질문을 바꾼다」 (the card keeps waiting; one line says where the creator's conversation is). */
   reframeFrom?(place: CardPlace, cardId: string): Promise<string>;
+  /** 0.6.4 E3: the access of the team a plan made, changed from here (one line of what happened). */
+  teamAccessFrom?(place: CardPlace, proposalId: string, local: boolean): Promise<string>;
   /** Whether this gateway can call the creator back (else the messenger does not offer it). */
   readonly reframes?: boolean;
 };
@@ -889,6 +894,7 @@ export class MobileCards implements ChannelExtension {
   }
 
   async button(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "button" }>, row: ButtonRow): Promise<boolean> {
+    if (row.kind === TEAM_ACCESS_KIND.local || row.kind === TEAM_ACCESS_KIND.plan) return this.teamAccessPress(adapter, binding, event, row);
     if (row.kind !== "card") return false;
     const ack = (note?: string) => adapter.ackButton(event.ackHandle, note).catch(() => undefined);
     let data: CardButton;
@@ -948,6 +954,35 @@ export class MobileCards implements ChannelExtension {
     return true;
   }
 
+  /** 0.6.4 E3: 「…으로 바꾸기」 under an approval made here (the core checked the level: widening needs 전부). */
+  private async teamAccessPress(adapter: ChannelAdapter, binding: Binding, event: Extract<Inbound, { type: "button" }>, row: ButtonRow): Promise<boolean> {
+    const ack = (note?: string) => adapter.ackButton(event.ackHandle, note).catch(() => undefined);
+    let data: { p?: unknown } = {};
+    try { data = JSON.parse(row.data ?? "{}") as { p?: unknown }; } catch { data = {}; }
+    if (typeof data.p !== "string" || !this.options.cards.teamAccessFrom) { await ack(CARD_CHANGED); return true; }
+    const local = row.kind === TEAM_ACCESS_KIND.local;
+    try {
+      const line = await this.options.cards.teamAccessFrom(placeLabel(binding.kind), data.p, local);
+      this.reach?.audit(binding, "team.access", { target: data.p, result: local ? "local" : "plan" });
+      await ack("바꿨습니다");
+      await this.reach?.reply(binding.id, `team-access:${event.eventId}`, line);
+    } catch (error) {
+      await ack(errorLine(error).slice(0, 180));
+      await this.reach?.reply(binding.id, `team-access:${event.eventId}`, errorLine(error));
+    }
+    return true;
+  }
+
+  /** The line of an approval made here, with the one button that changes the team's access the other way (0.6.4 E3). */
+  private approvalWithAccess(shownRow: CardMessageRow | null, decision: CardDecision): ChannelMessage | null {
+    // A plan's card is `plan:<proposal id>` (bots/card-build.ts planCard).
+    const proposalId = shownRow?.card.kind === "plan_approval" && decision.cardId.startsWith("plan:") ? decision.cardId.slice(5) : null;
+    if (!proposalId || decision.choiceId !== "approve" || !decision.line.includes("접근 방식: ") || !this.options.cards.teamAccessFrom) return null;
+    const local = decision.line.includes(`접근 방식: ${TEAM_ACCESS_LABEL.local}`);
+    const kind = local ? TEAM_ACCESS_KIND.plan : TEAM_ACCESS_KIND.local;
+    return { text: decision.line, buttons: [[{ label: `${teamAccessTo(!local)} 바꾸기`, kind, set: `team-access:${proposalId}`, ttl: BUTTON_TTL, data: { p: proposalId } }]] };
+  }
+
   /** One decision through THE function, the place being the adapter's own kind; the message edited to what was decided. */
   private async decide(adapter: ChannelAdapter, binding: Binding, ackHandle: string | null, cardId: string, revision: string, choiceId: string, text: string | null, shownRow: CardMessageRow | null, say: (text: string) => Promise<unknown>) {
     const ack = (note?: string) => (ackHandle ? adapter.ackButton(ackHandle, note).catch(() => undefined) : Promise.resolve());
@@ -964,7 +999,9 @@ export class MobileCards implements ChannelExtension {
       const decision = await this.options.cards.decideFrom(placeLabel(binding.kind), cardId, { choiceId, revision, ...(text ? { text } : {}) });
       this.reach!.audit(binding, "card.decided", { target: cardId, result: decision.again ? `again:${decision.choiceId}` : decision.choiceId });
       await ack(decision.again ? "이미 정한 카드입니다" : "정했습니다");
-      if (!ackHandle) await say(decision.line);
+      const access = decision.again ? null : this.approvalWithAccess(shownRow, decision);
+      if (access && this.reach) await this.reach.say(binding.id, `team-access-line:${decision.cardId}:${decision.revision}:${binding.id}`, { ...access, ...(shownRow ? { to: this.placeOfRow(binding, shownRow) } : {}) });
+      else if (!ackHandle) await say(decision.line);
       if (shownRow && shownRow.state === "open" && shownRow.revision === decision.revision) {
         const choice = shownRow.card.choices.find((entry) => entry.id === decision.choiceId);
         await this.closeMessage(binding, shownRow, decidedLine(shownRow.card.headline, choice ? buttonLabel(choice) : decision.choiceId, decision.place, decision.at));

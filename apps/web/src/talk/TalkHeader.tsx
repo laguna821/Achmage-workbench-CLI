@@ -7,6 +7,7 @@ import { codeOf, messageOf, talkApi } from "./talk-api.ts";
 import { KEEP_HINT, PROJECT_HINT, TALK_READ_ONLY, fileName, keptLine, splitThread } from "./talk-words.ts";
 import { useOpenArtifactWhenKnown, useOpenWhenKnown } from "./open-known.ts";
 import { talkVersion, useTalkRead } from "./use-talk.ts";
+import { usePhoneCommand } from "../phone/phone-command.ts";
 import "./talk.css";
 
 // The slim header of a talk (커피챗) — an ordinary conversation of the expert, with: the topic and its kind, the evidence by
@@ -24,6 +25,7 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
   onOpenArtifact: (artifactId: string) => void;
 }) {
   const talkId = session.expert?.talkId ?? null;
+  const command = usePhoneCommand(api);
   const version = talkVersion(state.pkm);
   const { data: talk } = useTalkRead<Talk>(api, talkId ? `talk:${talkId}` : null, version, (client) => talkApi(client).talk(talkId!));
   const expertId = talk?.expertId ?? session.expert?.expertId ?? null;
@@ -41,7 +43,10 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
   const [line, setLine] = useState<string | null>(null);
   if (!talkId) return null;
   const topic: TalkTopic | null = talk?.topicId ? view?.topics.find((entry) => entry.id === talk.topicId) ?? null : null;
-  const phone = api.isRemote;
+  // 0.6.4 E3: a paired phone at the level 전부 keeps the talk and presses 해 보자 too (the gateway admits it only for a device
+  // holding every project); picking lines and editing the 줄거리 stay the PC's.
+  const remote = api.isRemote;
+  const phone = remote && !command.may("decide");
   const calls = talkApi(api);
   const keep = (ids?: string[]) => {
     setBusy("keep"); setLine(null);
@@ -76,7 +81,7 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
       <div className="talk-head-keys">
         <button type="button" className="button small" data-talk-key="thread" aria-expanded={threadOpen} onClick={() => setThreadOpen(!threadOpen)}><Icon name="book" size={13} /> 줄거리</button>
         {!phone ? <button type="button" className="button small" data-talk-key="keep" disabled={Boolean(busy)} title={KEEP_HINT} onClick={() => keep()}><Icon name="quote" size={13} /> {busy === "keep" ? "남기는 중…" : "내 말 남기기"}</button> : null}
-        {!phone ? <button type="button" className="text-button small" aria-expanded={selecting} onClick={() => setPicking(selecting ? null : { talkId, ids: [] })}>남길 말 고르기</button> : null}
+        {!remote ? <button type="button" className="text-button small" aria-expanded={selecting} onClick={() => setPicking(selecting ? null : { talkId, ids: [] })}>남길 말 고르기</button> : null}
         {!phone ? <button type="button" className="button small" data-talk-key="project" disabled={Boolean(busy)} title={PROJECT_HINT} onClick={project}><Icon name="project" size={13} /> {busy === "project" ? "여는 중…" : "해 보자 — 프로젝트로"}</button> : null}
       </div>
       {selecting && <fieldset className="talk-pick">
@@ -98,7 +103,7 @@ export function TalkHeader({ api, state, session, onOpenSession, onOpenPath, onO
       ) : null}
       {started ? <p className="talk-head-started" role="status" data-talk-started="">{started}</p> : null}
       {line ? <p className="team-line" role="alert">{line}</p> : null}
-      {threadOpen ? <ThreadPanel api={api} talkId={talkId} version={version} phone={phone} onClose={() => setThreadOpen(false)} /> : null}
+      {threadOpen ? <ThreadPanel api={api} talkId={talkId} version={version} phone={remote} onClose={() => setThreadOpen(false)} /> : null}
     </div>
   );
 }
