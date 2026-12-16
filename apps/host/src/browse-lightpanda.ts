@@ -8,13 +8,13 @@ import { shipped } from "./resources.ts";
 import nativeWindowsBuild from "../../../packaging/lightpanda-windows.json" with { type: "json" };
 
 const exec = promisify(execFile);
-export const LIGHTPANDA_VERSION = "1.0.2";
-// Official immutable release assets and GitHub SHA-256 digests, verified 2026-10-31.
+export const LIGHTPANDA_VERSION = "1.0.9";
+// Official immutable release assets and GitHub SHA-256 digests, verified 2026-12-17.
 const BUILDS: Record<string, { name: string; sha256: string }> = {
-  "linux-x64": { name: "lightpanda-x86_64-linux", sha256: "ae7d01d261efb9e480e18ce3424533332883863bcf70b12a4321b5733f37e19e" },
-  "linux-arm64": { name: "lightpanda-aarch64-linux", sha256: "ac546dfc43c533430da92b75ab36f2a29da7d6324d5d38baf606ef2e0d849345" },
-  "darwin-arm64": { name: "lightpanda-aarch64-macos", sha256: "9f3ee749a55d1abc5f8fdda0d9559c3b2abcec5bff5bfe902bc06c0a89538ec4" },
-  "darwin-x64": { name: "lightpanda-x86_64-macos", sha256: "91a775ecc67937d8d79c1b1a315748e52157804f18f629c6e1c6332a46255fc6" },
+  "linux-x64": { name: "lightpanda-x86_64-linux", sha256: "539417b087307056f3291b0792bfc4e50bec3cb408415b1fbc9af8ad66d58b06" },
+  "linux-arm64": { name: "lightpanda-aarch64-linux", sha256: "af6c0a208abc64420b9d328e7eda5cf5da8e46d61862a74a4358b2368859a6b5" },
+  "darwin-arm64": { name: "lightpanda-aarch64-macos", sha256: "89eae2ee0520f6b0c80519ba2fe3eb1395c52d80c1e41d6265cf3953943bf5a8" },
+  "darwin-x64": { name: "lightpanda-x86_64-macos", sha256: "314ceb50d58f677ca021f77cb9d7568a1dab70393d68790eb8e52384a345bb64" },
 };
 export const lightpandaBuild = (platform: string = process.platform, arch = process.arch) => BUILDS[`${platform === "win32" ? "linux" : platform}-${arch}`] ?? null;
 export type NativeLightpandaBuild = {
@@ -205,7 +205,7 @@ class PandaSession {
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.stdin.end();
     this.closing = new Promise<void>((resolve, reject) => {
-      // 1.0.2 finishes an in-flight navigation before processing EOF/normal SIGTERM.
+      // The engine (1.0.2 and still 1.0.9) finishes an in-flight navigation before processing EOF/normal SIGTERM.
       // Keep ownership until exit; sending the signal is not evidence of completion.
       // On Windows Node implements kill('SIGTERM') with TerminateProcess;
       // let EOF and the engine's HTTP timeout perform normal cleanup there.
@@ -226,16 +226,19 @@ export class LightpandaBrowser {
   private readonly closing = new Set<Promise<void>>();
   get busy() { return [...this.sessions.values()].some(session => session.busy); }
   private readonly idle: NodeJS.Timeout;
-  constructor(privateBinary: string, idleMs = 30 * 60_000) {
+  /** `version`: the engine this computer runs (Windows x64 runs Workbench's own port, which has its own). */
+  constructor(privateBinary: string, idleMs = 30 * 60_000, version: string = LIGHTPANDA_VERSION) {
     this.binary = privateBinary;
+    this.version = version;
     this.idle = setInterval(() => { for (const [name, session] of this.sessions) if (!session.busy && Date.now() - session.lastAt > idleMs) this.stop(name); }, Math.min(idleMs, 60000));
     this.idle.unref();
   }
   private readonly binary: string;
+  private readonly version: string;
   async command(name: string, args: string[]) {
     const [command, ...rest] = args;
     if (!command || args.includes("--help") || args.includes("-h")) return LIGHTPANDA_HELP;
-    if (args.includes("--version")) return `Lightpanda ${LIGHTPANDA_VERSION}\n`;
+    if (args.includes("--version")) return `Lightpanda ${this.version}\n`;
     if (command === "close") { await this.close(name); return "백그라운드 브라우저 세션을 닫았습니다.\n"; }
     const positional = rest.filter(arg => !/^--(?:offset|limit)=/.test(arg));
     const number = (key: string, fallback: number) => { const raw = rest.find(arg => arg.startsWith(`--${key}=`)); const value = raw ? Number(raw.split("=")[1]) : fallback; if (!Number.isSafeInteger(value) || value < 0) throw new Error(`잘못된 ${key}`); return value; };

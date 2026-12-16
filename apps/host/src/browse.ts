@@ -360,7 +360,7 @@ export class AgentBrowser {
     try { saved = JSON.parse(readFileSync(join(this.paths.root, "engine.json"), "utf8")).engine; } catch { /* first launch */ }
     this.engine = options.engine ?? (options.cli ? "chromium" : saved === "chromium" ? "chromium" : "lightpanda");
     const pandaInstall = new LightpandaInstall(this.paths.root);
-    this.panda = new LightpandaBrowser(options.lightpanda ?? pandaInstall.binary, options.idleCloseMs);
+    this.panda = new LightpandaBrowser(options.lightpanda ?? pandaInstall.binary, options.idleCloseMs, pandaInstall.version);
     this.pandaInstaller = new BrowserInstaller({ ready: () => Boolean(options.lightpanda) || pandaInstall.ready(), steps: () => pandaInstall.steps(), onChange: () => this.publish(), versions: { cli: "MCP", browser: pandaInstall.version } });
     for (const dir of [this.paths.root, this.paths.bin, this.paths.spool, this.paths.output]) mkdirSync(dir, { recursive: true });
     mkdirSync(this.paths.profile, { recursive: true, mode: 0o700 });
