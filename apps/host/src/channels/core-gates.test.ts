@@ -654,7 +654,7 @@ describe("approval buttons of a conversation in a stricter mode", () => {
   it("answers with a button pressed days later while its question still waits", async () => {
     const { kit, strict, itemId } = await asking();
     kit.clock.now += 3 * 24 * 60 * 60_000;
-    await tick(kit);
+    await kit.core.pulse();
     const event = await press(kit, "허용");
     expect(kit.engine.answered).toEqual([{ sessionId: strict.id, itemId, decision: "accept" }]);
     expect(kit.adapter.acks.at(-1)).toMatchObject({ handle: event.ackHandle, note: "허용함" });
