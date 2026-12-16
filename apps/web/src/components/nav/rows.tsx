@@ -16,7 +16,7 @@ import { linkOfSession } from "../../links.ts";
 import { PlacementMark } from "../pkm/ViewsSection.tsx";
 import { paneDrag } from "../../panedrag.ts";
 import type { PaneItem } from "../../panes.ts";
-import { docKind } from "./model.ts";
+import { docFolder, docKind, nameCut, sessionKind } from "./model.ts";
 
 // The sidebar's rows as they always were (folders, works, sessions, the "문서" row, documents),
 // for the single tree and for a project unfolded in the navigator's list: same looks, same
@@ -57,6 +57,13 @@ const DOC_ICON: Partial<Record<Artifact["format"], IconName>> = { markdown: "pag
 export function docIcon(artifact: Artifact): IconName {
   if (artifact.format === "markdown" && /\.(mindmap|mm)\.md$/i.test(artifact.name)) return "mindmap";
   return DOC_ICON[artifact.format] ?? "file";
+}
+
+/** 0.6.4 W2: a document's name cut in the middle when it does not fit (the head shrinks with an ellipsis, the tail stays). */
+export function CutLabel({ name }: { name: string }) {
+  const cut = nameCut(name);
+  if (!cut.tail) return <span className="side-row-label">{name}</span>;
+  return <span className="side-row-label name-cut"><span className="name-head">{cut.head}</span><span className="name-tail">{cut.tail}</span></span>;
 }
 
 /** The "+" that shows on a hovered row (Notion-style); it never starts a drag or opens the row. */
@@ -284,7 +291,7 @@ export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {
         )}
       </span>
     );
-    title = `${row.artifact.name}\n${FORMAT_LABEL[row.artifact.format]}, ${row.artifact.revision}판`;
+    title = `${row.artifact.name}\n${docFolder(row.artifact.path, row.work.cwd)}\n${FORMAT_LABEL[row.artifact.format]}, ${row.artifact.revision}판`;
     if (lead) {
       title += `\n${row.agents.map((agent) => agentText(agent, visibleSessionId)).join("\n")}`;
       ariaLabel = `${label}, ${docKind(artifact.name, artifact.format)}${aiMark ? `, 문서 AI ${aiMark.word}` : ""}`;
@@ -301,6 +308,10 @@ export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {
   if (row.type === "session" && row.id === visibleSessionId) classes.push("current");
   if ((row.type === "doc" || row.type === "docs") && here) classes.push("current");
   const item = rowItem(row);
+  // 0.6.4 W2: what kind of row this is, for the design (colour per kind, engine, state).
+  const kindAttrs = row.type === "session"
+    ? { "data-kind": sessionKind(row.session), "data-engine": row.session.provider, "data-status": sessionState(row.session, visibleSessionId)?.id ?? "idle" }
+    : row.type === "doc" ? { "data-kind": "doc" } : {};
   return (
     <div
       role="treeitem"
@@ -314,6 +325,7 @@ export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {
       style={style}
       data-row-id={row.id}
       {...listAttr}
+      {...kindAttrs}
       title={title}
       onPointerDown={(event) => ctx.onPress(event, row)}
       onClick={(event: ReactMouseEvent) => {
@@ -348,7 +360,7 @@ export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {
       ) : (
         <Icon name={icon} size={15} className="side-row-icon" />
       )}
-      <span className="side-row-label">{label}</span>
+      {row.type === "doc" ? <CutLabel name={label} /> : <span className="side-row-label">{label}</span>}
       {row.type === "session" ? <RoleBadge session={row.session} /> : null}
       {count}
       {trailing}

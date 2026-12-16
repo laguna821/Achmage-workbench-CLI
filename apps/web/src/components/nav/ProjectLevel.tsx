@@ -141,6 +141,7 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
         className={`side-row nav-note${noteHere ? " current" : ""}`}
         data-list-row=""
         data-note-id={work.id}
+        data-kind="note"
         aria-current={noteHere ? "page" : undefined}
         title="프로젝트 노트: 목표, 결정, 속성"
         onClick={() => actions.openWork(work)}

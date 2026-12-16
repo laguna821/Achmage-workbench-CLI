@@ -1,13 +1,26 @@
 .attention-center { width: min(480px, calc(100vw - 24px)); max-height: 90dvh; padding: 0; border: 1px solid var(--chrome-line); border-radius: var(--r-lg); color: var(--text); background: var(--chrome-surface); box-shadow: var(--elev-2); font-family: var(--font-ui); }
 .attention-center[open] { display: flex; flex-direction: column; }.attention-center::backdrop { background: var(--scrim); }
 .attention-center > header { display: flex; justify-content: space-between; align-items: flex-start; padding: var(--space-5); gap: var(--space-3); border-bottom: 1px solid var(--chrome-line); }.attention-center h2 { margin: 0; font: 600 var(--fs-lead)/1.5 var(--font-ui); }.attention-center header p { margin: var(--space-1) 0 0; font-size: var(--fs-meta); color: var(--muted); }
-.attention-center-filter { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-5); gap: var(--space-2); font-size: var(--fs-meta); }.attention-center-filter label { display: flex; align-items: center; gap: var(--space-2); }.attention-center-keys { display: flex; gap: var(--space-2); }
+.attention-center-filter { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-5); gap: var(--space-2); font-size: var(--fs-meta); }.attention-center-filter label { display: flex; align-items: center; gap: var(--space-2); white-space: nowrap; }.attention-center-keys { display: flex; gap: var(--space-2); }
 .attention-center-cleared { margin: 0; padding: 0 var(--space-5) var(--space-3); color: var(--muted); font-size: var(--fs-meta); line-height: 1.6; }
-.attention-center-list { overflow: auto; min-height: 0; padding: 0 var(--space-4); }.attention-center-empty { margin: 0; padding: var(--space-4); color: var(--muted); font-size: var(--fs-ui); line-height: 1.6; }
-.attention-entry { border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--space-4); margin-bottom: var(--space-3); background: var(--surface); }.attention-entry.unread { border-left: 3px solid var(--accent); }
-.attention-entry-head { display: flex; justify-content: space-between; gap: var(--space-2); color: var(--muted); font-size: var(--fs-micro); }.attention-entry[data-kind="input_needed"] .attention-entry-head > :first-child { color: var(--amber-text); }.attention-entry[data-kind="failed"] .attention-entry-head > :first-child { color: var(--danger); }
-.attention-entry p { margin: var(--space-2) 0; font-size: var(--fs-ui); font-weight: 600; }.attention-entry-title { font-size: var(--fs-meta); overflow-wrap: anywhere; }.attention-entry time { display: block; margin-top: var(--space-1); color: var(--muted); font-size: var(--fs-micro); }
-.attention-entry-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }.attention-delivery { font-size: var(--fs-micro); color: var(--muted); margin-top: var(--space-2); overflow-wrap: anywhere; }
+.attention-center-list { overflow: auto; min-height: 0; padding: 0 var(--space-xs); }.attention-center-empty { margin: 0; padding: var(--space-4); color: var(--muted); font-size: var(--fs-ui); line-height: 1.6; }
+/* 0.6.4 W7: a notification is one row of two lines at most (a list, not a stack of cards). The row's main button opens
+   the 원문; 미루기 and 읽음 sit small at its end, shown on hover and focus (always on a touch screen). W9 draws the rest. */
+.attention-entry { display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-2xs) var(--space-xs); border-bottom: 1px solid var(--line); }
+.attention-entry[data-unread] { box-shadow: inset 3px 0 0 var(--accent); }
+.attention-entry-main { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-xs); flex: 1 1 auto; min-width: 0; padding: var(--space-2xs) 0; border: 0; background: none; color: inherit; text-align: start; font: inherit; cursor: pointer; }
+.attention-mark { grid-row: 1; color: var(--muted); font: 600 var(--text-xs)/18px var(--font-ui); white-space: nowrap; }
+.attention-entry[data-kind="input_needed"] .attention-mark { color: var(--amber-text); }
+.attention-entry[data-kind="failed"] .attention-mark { color: var(--danger); }
+.attention-entry-title { grid-row: 1; overflow: hidden; font: 500 var(--text-sm)/18px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.attention-entry-line { grid-column: 2; overflow: hidden; color: var(--muted); font: 400 var(--text-xs)/16px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.attention-entry-line time { color: var(--muted); }
+.attention-entry-actions { display: flex; flex: none; gap: var(--space-2xs); opacity: 0; }
+.attention-entry:is(:hover, :focus-within) .attention-entry-actions { opacity: 1; }
+@media (hover: none) { .attention-entry-actions { opacity: 1; } }
+.attention-delivery { flex-basis: 100%; font-size: var(--fs-micro); color: var(--muted); overflow-wrap: anywhere; }
+.attention-entry:has(.attention-delivery) { flex-wrap: wrap; }
+.attention-center-keys { flex-wrap: wrap; justify-content: flex-end; }
 .attention-center-error { padding: var(--space-3) var(--space-5); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-meta); }.attention-center-error .text-button { margin-left: var(--space-3); }
 .attention-center > footer { padding: var(--space-4) var(--space-5); border-top: 1px solid var(--chrome-line); color: var(--muted); font-size: var(--fs-micro); line-height: 1.6; }
 .shell-attention-count { min-width: 1.5em; padding: 1px var(--space-2xs); border-radius: var(--r-xs); color: var(--accent); background: var(--accent-soft); text-align: center; font-size: var(--fs-micro); }

@@ -31,6 +31,9 @@ export type Look = {
   font: string;
   fontSize: number;
   lineHeight: number;
+  /** 0.6.4 W3: the person set the size / line height by hand; otherwise both follow 화면 밀도 (DENSITY_TEXT). */
+  sizeOwn: boolean;
+  lineOwn: boolean;
   fontWeight: number;
   /** User bubble: filled (Conversation Studio), soft, or rail cards (Operator Console). */
   bubble: Bubble;
@@ -148,6 +151,8 @@ const look = (palette: Palette, rest: Partial<Look> = {}): Look => ({
   font: "sametone",
   fontSize: 17,
   lineHeight: 1.75,
+  sizeOwn: false,
+  lineOwn: false,
   fontWeight: 400,
   bubble: "filled",
   borderWidth: 1,
@@ -157,7 +162,7 @@ const look = (palette: Palette, rest: Partial<Look> = {}): Look => ({
   ...rest,
 });
 
-export const APPEARANCE_VERSION = 8;
+export const APPEARANCE_VERSION = 9;
 
 const V2_DEFAULT_APPEARANCE: Appearance = {
   claude: {
@@ -363,6 +368,10 @@ export function readAppearance(stored: unknown): Appearance {
       for (const key of Object.keys(prior) as (keyof Palette)[]) if (sameValue(palette[key], prior[key])) palette[key] = base.palette[key];
       given = { ...given, palette: palette as Palette };
     }
+    // v9 (0.6.4 W3): the chat text follows 화면 밀도 unless the person set it. Saving one change stored every look whole, so
+    // before v9 a size or line height still at the v8 default (17 / 1.75) was never chosen; any other value was.
+    if (version < 9) given = { ...given, sizeOwn: given.fontSize !== undefined && !sameValue(given.fontSize, base.fontSize), lineOwn: given.lineHeight !== undefined && !sameValue(given.lineHeight, base.lineHeight) };
+    else given = { ...given, sizeOwn: given.sizeOwn === true, lineOwn: given.lineOwn === true };
     return { ...base, ...given, palette: { ...base.palette, ...(isObject(given.palette) ? given.palette : {}) } };
   };
   const merge = (provider: Provider): EngineAppearance => {
@@ -371,6 +380,26 @@ export function readAppearance(stored: unknown): Appearance {
     return { mode, light: mergeLook(provider, "light", value.light), dark: mergeLook(provider, "dark", value.dark) };
   };
   return { claude: merge("claude"), codex: merge("codex"), gemini: merge("gemini"), v: APPEARANCE_VERSION };
+}
+
+/** 0.6.4 W3: the chat text of each 화면 밀도 (mirrors tokens.css --chat-size / --chat-line). */
+export const DENSITY_TEXT = { compact: { fontSize: 14, lineHeight: 1.6 }, comfortable: { fontSize: 17, lineHeight: 1.75 } } as const;
+
+/** The looks as drawn at a density: a size or line height the person did not set reads the density's. */
+export function withDensity(appearance: Appearance, density: keyof typeof DENSITY_TEXT): Appearance {
+  const text = DENSITY_TEXT[density];
+  const at = (value: Look): Look => ({ ...value, fontSize: value.sizeOwn ? value.fontSize : text.fontSize, lineHeight: value.lineOwn ? value.lineHeight : text.lineHeight });
+  const engine = (value: EngineAppearance): EngineAppearance => ({ ...value, light: at(value.light), dark: at(value.dark) });
+  return { ...appearance, claude: engine(appearance.claude), codex: engine(appearance.codex), gemini: engine(appearance.gemini) };
+}
+
+/** A look after a change the person made: a size or line height they set is theirs from then on. */
+export function patchLook(current: Look, patch: LookPatch): Look {
+  return {
+    ...current, ...patch, palette: { ...current.palette, ...(patch.palette ?? {}) },
+    ...(patch.fontSize !== undefined ? { sizeOwn: true } : {}),
+    ...(patch.lineHeight !== undefined ? { lineOwn: true } : {}),
+  };
 }
 
 export const engineTheme = (engine: EngineAppearance, appTheme: Theme): Theme => (engine.mode === "follow" ? appTheme : engine.mode);
@@ -466,8 +495,9 @@ export function lookStyle(value: Look): CSSProperties {
     "--code-bg": follow(palette.codeBg),
     "--code-text": follow(palette.codeText),
     "--e-font": fontStack(value.font),
-    "--e-size": `${value.fontSize / 16}rem`,
-    "--e-line": String(value.lineHeight),
+    // 0.6.4 W3: a size the person did not set reads 화면 밀도's token.
+    "--e-size": value.sizeOwn ? `${value.fontSize / 16}rem` : "var(--chat-size)",
+    "--e-line": value.lineOwn ? String(value.lineHeight) : "var(--chat-line)",
     "--e-weight": String(value.fontWeight),
     "--e-border": `${value.borderWidth}px`,
     "--e-radius": `${value.radius}px`,

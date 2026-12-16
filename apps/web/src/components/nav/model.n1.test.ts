@@ -67,4 +67,24 @@ describe("level 2", () => {
     expect(docKind("실습 안내.hwpx", "hwpx")).toBe("HWPX");
     expect(folderPath(s.folders, "2026-2학기")).toBe("강의 / 2026-2학기");
   });
+
+  it("W1: a document's AI sits with its document in 문서 or AI 작업 산출물; only one whose document is gone stays, last, in 대화", () => {
+    const docAgent = (id: string, artifactId: string, sort: number) => session(id, "실험 수업", { sort, purpose: `${id}.md · 문서 AI`, documentAgent: { artifactId, parentSessionId: null } } as Partial<Session>);
+    const s: State = {
+      ...initialState,
+      works: byId([work("실험 수업", null)]),
+      sessions: byId([docAgent("고아", "gone", 0), session("보통 대화", "실험 수업", { sort: 1 }), docAgent("목록 AI", "d1", 2), docAgent("산출물 AI", "w1", 3)]),
+      artifacts: byId([
+        { id: "d1", workId: "실험 수업", name: "수업 계획.md", path: "/a", format: "markdown", revision: 1, updatedAt: 3 },
+        { id: "w1", workId: "실험 수업", name: "중간 메모.md", path: "/b", format: "markdown", revision: 1, updatedAt: 2, shelf: { place: "work", by: "rule", reason: "work-folder", at: 1 } },
+      ] as unknown as Artifact[]),
+    };
+    const w = s.works["실험 수업"]!;
+    const sections = insideSections(s, w);
+    expect(sections.chats.map((row) => row.id)).toEqual(["보통 대화", "고아"]);
+    expect(sections.docs.map((row) => row.type === "doc" ? row.agents.map((agent) => agent.id) : [])).toEqual([["목록 AI"]]);
+    // AI 작업 산출물 (WorkFilesSection asks for its documents' rows) carries its document's AI.
+    const files = insideSections(s, w, undefined, [s.artifacts.w1!]).docs;
+    expect(files.map((row) => row.type === "doc" ? row.agents.map((agent) => agent.id) : [])).toEqual([["산출물 AI"]]);
+  });
 });

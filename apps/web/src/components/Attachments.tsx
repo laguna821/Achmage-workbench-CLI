@@ -9,6 +9,7 @@ import { canShareFile, downloadAttachment, pickedFiles, shareableFile, shareFile
 import { Popover } from "./Popover.tsx";
 import { Icon } from "./Icon.tsx";
 import "../styles/attachments.css";
+import { PictureStrip } from "./PictureStrip.tsx";
 
 /** A file on its way into the next request: shown at once, sent once the gateway has it. */
 export type PendingFile = {
@@ -179,20 +180,14 @@ export function PendingFiles({ files, onRemove, onRetry }: { files: PendingFile[
   );
 }
 
-/** What a request carried: pictures as thumbnails (click for the whole picture), other files by name. */
+/** What a request carried: pictures as one strip of thumbnails (0.6.4 W5, click for the whole picture), other files by name. */
 export function AttachmentStrip({ attachments }: { attachments: Attachment[] }) {
-  const pictures = usePictures(attachments.filter(attachment => isPicture(attachment.mime)).map(asPicture));
-  const [shown, setShown] = useState<number | null>(null);
+  const pictures = attachments.filter(attachment => isPicture(attachment.mime));
+  const files = attachments.filter(attachment => !isPicture(attachment.mime));
   return (
     <div className="attach-strip">
-      {attachments.map((attachment) =>
-        isPicture(attachment.mime) ? (
-          <Thumb key={attachment.id} attachment={attachment} onOpen={() => setShown(indexOf(pictures, attachment.id))} />
-        ) : (
-          <AttachmentFile key={attachment.id} attachment={attachment} />
-        ),
-      )}
-      {shown !== null && pictures[shown] ? <Lightbox pictures={pictures} index={shown} onSelect={setShown} onClose={() => setShown(null)} /> : null}
+      {pictures.length ? <PictureStrip attachments={pictures} /> : null}
+      {files.map((attachment) => <AttachmentFile key={attachment.id} attachment={attachment} />)}
     </div>
   );
 }
@@ -302,7 +297,7 @@ function nearView(element: Element, root: Element | null) {
   return box.bottom >= area.top - NEAR && box.top <= area.bottom + NEAR && box.right >= area.left - NEAR && box.left <= area.right + NEAR;
 }
 
-function Thumb({ attachment, onOpen }: { attachment: Attachment; onOpen: () => void }) {
+export function Thumb({ attachment, onOpen }: { attachment: Attachment; onOpen: () => void }) {
   const container = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
   // The observer alone sometimes never reported a thumbnail in view (it stayed "그림", U38). The
@@ -351,14 +346,15 @@ export type ViewerPicture =
   | { kind: "attachment"; id: string; attachment: Attachment }
   | { kind: "file"; id: string; name: string; url: string; path: string | null; detail?: string };
 export const asPicture = (attachment: Attachment): ViewerPicture => ({ kind: "attachment", id: attachment.id, attachment });
-const indexOf = (pictures: ViewerPicture[], id: string) => Math.max(0, pictures.findIndex(picture => picture.id === id));
+export const pictureIndex = (pictures: ViewerPicture[], id: string) => Math.max(0, pictures.findIndex(picture => picture.id === id));
+const indexOf = pictureIndex;
 
 /**
  * Every picture of the conversation on screen, in order (Transcript provides it): the viewer's 이전 / 다음
  * go through all of them, not only the message's own. Outside a conversation, the given ones.
  */
 export const ConversationPictures = createContext<ViewerPicture[] | null>(null);
-function usePictures(own: ViewerPicture[]): ViewerPicture[] {
+export function usePictures(own: ViewerPicture[]): ViewerPicture[] {
   const all = useContext(ConversationPictures);
   return all && own.length && own.every(picture => all.some(other => other.id === picture.id)) ? all : own;
 }
@@ -397,8 +393,9 @@ export function Lightbox({ pictures, index, onSelect, onClose }: { pictures: Vie
       if (!["Escape", "ArrowLeft", "ArrowRight", "+", "=", "-", "0"].includes(event.key)) return;
       event.preventDefault(); event.stopPropagation();
       if (event.key === "Escape") onClose();
-      if (event.key === "ArrowLeft") onSelect((index + attachments.length - 1) % attachments.length);
-      if (event.key === "ArrowRight") onSelect((index + 1) % attachments.length);
+      // 0.6.4 W5: paging stops at the first and the last picture.
+      if (event.key === "ArrowLeft" && index > 0) onSelect(index - 1);
+      if (event.key === "ArrowRight" && index < attachments.length - 1) onSelect(index + 1);
       if (event.key === "+" || event.key === "=") zoomTo(zoom + 1);
       if (event.key === "-") zoomTo(zoom - 1);
       if (event.key === "0") zoomTo(0);
@@ -413,7 +410,7 @@ export function Lightbox({ pictures, index, onSelect, onClose }: { pictures: Vie
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
-      <header><span>{name} · {index + 1}/{attachments.length}{picture.kind === "attachment" && picture.attachment.reference ? " · 답변 당시 그림" : picture.kind === "file" && picture.detail ? ` · ${picture.detail}` : ""}</span>
+      <header><span>{name} · <span className="attach-count">{index + 1} / {attachments.length}</span>{picture.kind === "attachment" && picture.attachment.reference ? " · 답변 당시 그림" : picture.kind === "file" && picture.detail ? ` · ${picture.detail}` : ""}</span>
         <span className="attach-zoom" role="group" aria-label="크기">
           <button type="button" onClick={() => zoomTo(zoom - 1)} disabled={zoom === 0} aria-label="축소" title="축소 (-)">−</button>
           <button type="button" onClick={() => zoomTo(0)} aria-pressed={zoom === 0} title="창에 맞추기 (0)">{zoom === 0 ? "맞춤" : `${Math.round(ZOOMS[zoom]! * 100)}%`}</button>
@@ -423,14 +420,14 @@ export function Lightbox({ pictures, index, onSelect, onClose }: { pictures: Vie
       {picture.kind === "attachment"
         ? <AttachmentPicture key={picture.id} attachment={picture.attachment} imageRef={imageRef} zoom={ZOOMS[zoom]!} fitted={zoom ? fitted : null} onToggle={() => zoomTo(zoom ? 0 : 2)} />
         : <PictureFrame url={picture.url} name={name} problem={null} imageRef={imageRef} zoom={ZOOMS[zoom]!} fitted={zoom ? fitted : null} onToggle={() => zoomTo(zoom ? 0 : 2)} />}
-      <footer><button type="button" disabled={attachments.length < 2} onClick={() => onSelect((index + attachments.length - 1) % attachments.length)}>이전 그림</button>
+      <footer><button type="button" className="attach-prev" disabled={index === 0} onClick={() => onSelect(index - 1)}>이전 그림</button>
         {picture.kind === "attachment"
           ? <FileActions key={picture.attachment.reference ? artifactCacheKey(picture.attachment.reference) : picture.id} attachment={picture.attachment} host={host} />
           : <span className="attach-file-actions"><span className="attach-file-buttons">
               <a href={picture.url} download={name}><Icon name="download" size={15} /> 저장</a>
               {picture.path && inDesktopApp() ? <button type="button" onClick={() => void viewerFolder.reveal(picture.path!)}><Icon name="folderOpen" size={15} /> 폴더에서 보기</button> : null}
             </span></span>}
-        <button type="button" disabled={attachments.length < 2} onClick={() => onSelect((index + 1) % attachments.length)}>다음 그림</button></footer>
+        <button type="button" className="attach-next" disabled={index >= attachments.length - 1} onClick={() => onSelect(index + 1)}>다음 그림</button></footer>
     </div>,
     document.body,
   );

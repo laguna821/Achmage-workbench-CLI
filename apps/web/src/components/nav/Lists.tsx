@@ -9,7 +9,7 @@ import { Icon, type IconName } from "../Icon.tsx";
 import { VaultSection } from "../pkm/VaultSection.tsx";
 import { dateGroup, docKind, shortDate } from "./model.ts";
 import { NowSection, SectionHead } from "./NavPane.tsx";
-import { StateMark, sideClick, sessionState } from "./rows.tsx";
+import { CutLabel, StateMark, sideClick, sessionState } from "./rows.tsx";
 import type { NavShared } from "./shared.ts";
 import { LIST_STOP, typeAhead } from "./focus.ts";
 import { ActivityHistory } from "./ActivityHistory.tsx";
@@ -121,6 +121,7 @@ const DocRow = memo(function DocRow({ artifact, work, current, handlers }: { art
       className={`side-row nav-doc-row${current ? " current" : ""}`}
       data-row-id={artifact.id}
       data-list-row=""
+      data-kind="doc"
       title={`${artifact.name}\n${work.title}, ${shortDate(artifact.updatedAt)}\n${artifact.path}`}
       aria-label={`${artifact.name}, ${docKind(artifact.name, artifact.format)}, ${work.title}`}
       onClick={(event) => handlers.current.open(artifact, event)}
@@ -133,7 +134,7 @@ const DocRow = memo(function DocRow({ artifact, work, current, handlers }: { art
       }}
     >
       <ItemIcon kind={artifactKind(artifact)} size={16} className="side-row-icon" />
-      <span className="side-row-label">{artifact.name}</span>
+      <CutLabel name={artifact.name} />
       {/* One trailing fact: the project it opens in (its kind is in the name and the tooltip). */}
       <span className="side-row-trail"><span className="nav-owner"><ItemIcon kind="project" size={12} /><span>{work.title}</span></span></span>
     </div>

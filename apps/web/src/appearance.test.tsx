@@ -256,7 +256,7 @@ describe("readAppearance", () => {
 
   // v6: dark headings are ink, as light ones are, not link blue. Only the untouched v5 default moves.
   it("draws dark headings in ink, and moves a stored v5 dark default heading to it", () => {
-    expect(APPEARANCE_VERSION).toBe(8);
+    expect(APPEARANCE_VERSION).toBe(9);
     for (const provider of ["claude", "codex"] as const) expect(DEFAULT_APPEARANCE[provider].dark.palette.heading).toBe(DEFAULT_APPEARANCE[provider].dark.palette.text);
     const read = readAppearance({ v: 5, claude: { dark: { palette: { ...V5.dark } } }, codex: { dark: { palette: { ...V5.dark, heading: "#ff9fbe" } } } });
     expect(read.claude.dark.palette.heading).toBe(N1.dark.text);

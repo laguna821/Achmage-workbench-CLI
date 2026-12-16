@@ -30,9 +30,9 @@ it("goes through every picture of the conversation: a request's attachment, then
   const open = screen.getByRole("button", { name: "칠판.png 크게 보기" });
   await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
   fireEvent.click(open);
-  expect(screen.getByRole("dialog", { name: "칠판.png" }).textContent).toContain("칠판.png · 1/2");
+  expect(screen.getByRole("dialog", { name: "칠판.png" }).textContent).toContain("칠판.png · 1 / 2");
   fireEvent.click(screen.getByRole("button", { name: "다음 그림" }));
-  expect(screen.getByRole("dialog", { name: "결과.png" }).textContent).toContain("결과.png · 2/2");
+  expect(screen.getByRole("dialog", { name: "결과.png" }).textContent).toContain("결과.png · 2 / 2");
   fireEvent.keyDown(window, { key: "ArrowLeft" });
   expect(screen.getByRole("dialog", { name: "칠판.png" })).toBeTruthy();
   fireEvent.keyDown(window, { key: "Escape" });
@@ -63,7 +63,7 @@ it("a drawn picture (a file the app made) opens in the same viewer with 저장 a
   const reveal = vi.spyOn(viewerFolder, "reveal").mockResolvedValue(undefined);
   const onClose = vi.fn();
   render(<Lightbox pictures={[{ kind: "file", id: "img", name: "고양이.png", url: "blob:img", path: "/w/그림/고양이.png", detail: "1024×1024" }]} index={0} onSelect={() => undefined} onClose={onClose} />);
-  expect(screen.getByRole("dialog", { name: "고양이.png" }).textContent).toContain("고양이.png · 1/1 · 1024×1024");
+  expect(screen.getByRole("dialog", { name: "고양이.png" }).textContent).toContain("고양이.png · 1 / 1 · 1024×1024");
   expect(screen.getByRole("link", { name: /저장/ }).getAttribute("download")).toBe("고양이.png");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: /폴더에서 보기/ })); });
   expect(reveal).toHaveBeenCalledWith("/w/그림/고양이.png");

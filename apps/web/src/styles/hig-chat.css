@@ -7,16 +7,16 @@
 .composer-area.column {
   box-sizing: border-box;
   width: 100%;
-  /* 720px of text and its padding; 설정 › 화면 › 대화 폭 widens it (--chat-column, below). */
-  max-width: var(--chat-column, 768px);
+  /* 720px of text and its padding; 설정 › 화면 › 대화 폭 widens it (--chat-column, below); 화면 밀도 sets the padding (--chat-pad). */
+  max-width: var(--chat-column, calc(720px + 2 * var(--chat-pad)));
   margin-inline: auto;
-  padding-inline: var(--space-lg);
+  padding-inline: var(--chat-pad);
 }
 .transcript { background: var(--bg); scrollbar-gutter: stable; }
 /* One column edge (Hallmark merge): the input under the record keeps the record's scrollbar gutter on
    its right (Transcript.tsx tells --transcript-gutter), so the transcript, its entries and the
    composer share both edges at every width. */
-.work-view > .composer-area.column { max-width: calc(var(--chat-column, 768px) + var(--transcript-gutter, 0px)); padding-right: calc(var(--space-lg) + var(--transcript-gutter, 0px)); }
+.work-view > .composer-area.column { max-width: calc(var(--chat-column, calc(720px + 2 * var(--chat-pad))) + var(--transcript-gutter, 0px)); padding-right: calc(var(--chat-pad) + var(--transcript-gutter, 0px)); }
 .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A click inside the conversation (or its 원문) focuses it too; that focus draws no ring, even when a key or a return to
    the window makes the browser count it as visible. Reached with Tab, the ring above (controls/pointer-focus.ts). */
@@ -27,7 +27,7 @@
 .transcript .markdown h2 { font-size: max(22px, 1.25em); color: var(--h2); }
 .transcript .markdown h3 { font-size: 1.125em; color: var(--h3); }
 .transcript .markdown h4 { font-size: 1em; color: var(--h4); margin-block: 20px var(--space-xs); }
-.transcript .markdown :is(p,ul,ol,blockquote) { margin-block: 0 var(--space-md); }
+.transcript .markdown :is(p,ul,ol,blockquote) { margin-block: 0 var(--block-gap); }
 .transcript .markdown > :last-child { margin-bottom: 0; }
 .transcript .markdown pre { padding: var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-muted); }
 .transcript .markdown :is(pre,code) { font-family: var(--font-outlier); }
@@ -59,6 +59,11 @@
 .transcript .entry .ref-chips { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-3xs); }
 .ref-chip-fact { margin-left: var(--space-2xs); padding-left: var(--space-xs); border-left: 1px solid var(--color-rule); color: var(--muted); font-variant-numeric: tabular-nums; }
 .transcript .work-summary-label { flex: none; }
+/* 0.6.4 W4: blocks the design can address — [data-role="user"] (.turn-request), [data-role="assistant"] (.turn-answer),
+   [data-role="log"] (.work-block, the folded 정함 n건). A folded run line is one line high; run lines that follow each
+   other sit in one .run-group (W9 draws them tight). */
+.transcript .work-summary { white-space: nowrap; }
+.transcript .run-group { display: flex; flex-direction: column; }
 .transcript .work-summary .entry-cells.inline { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
 .transcript .work-summary .entry-cell.now { overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-outlier); }
 .transcript .ref-chip { min-height: 28px; }
@@ -67,7 +72,7 @@
    is a band above it. The button keeps to the reading column, so it never covers a request's time
    or the words, whatever stands beside the pane. */
 .jump-band { position: absolute; left: 0; right: 0; bottom: 0; z-index: 7; background: var(--bg); animation: pending-arrive var(--dur-fast) var(--ease-out); }
-.jump-band-inner { box-sizing: border-box; display: flex; justify-content: flex-end; width: 100%; max-width: var(--chat-column, 768px); margin-inline: auto; padding: var(--space-2xs) var(--space-lg); }
+.jump-band-inner { box-sizing: border-box; display: flex; justify-content: flex-end; width: 100%; max-width: var(--chat-column, calc(720px + 2 * var(--chat-pad))); margin-inline: auto; padding: var(--space-2xs) var(--chat-pad); }
 .jump-end { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: var(--space-2xs) var(--space-sm) var(--space-2xs) 10px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font: 400 var(--text-sm)/20px var(--font-ui); white-space: nowrap; cursor: pointer; }
 .jump-end:hover { border-color: var(--line-strong); }
 @media (prefers-reduced-motion: reduce) { .jump-band { animation: none; } }
@@ -290,5 +295,12 @@
 .transcript .turns-earlier { display: flex; justify-content: center; padding-block: var(--space-sm); }
 
 /* 대화 폭 (설정 › 화면 › 대화 글자, theme.ts CHAT_WIDTHS, 0.5.7): a wider reading column and input on a wide window. */
-:root[data-chat-width="wide"] .work-view { --column: 880px; --chat-column: calc(880px + 2 * var(--space-lg)); }
-:root[data-chat-width="wider"] .work-view { --column: 1040px; --chat-column: calc(1040px + 2 * var(--space-lg)); }
+:root[data-chat-width="wide"] .work-view { --column: 880px; --chat-column: calc(880px + 2 * var(--chat-pad)); }
+:root[data-chat-width="wider"] .work-view { --column: 1040px; --chat-column: calc(1040px + 2 * var(--chat-pad)); }
+/* 0.6.4 W3 화면에 맞춤 (the default): the column follows its pane, about 72 % of it, between 720 and 1320 px of text.
+   cqi reads the pane (panes are inline-size containers: hig-workspace.css, companion.css); a narrower pane still
+   gives the column its own width (width 100 % under the max). */
+:root[data-chat-width="fit"] .work-view {
+  --column: clamp(720px, 72cqi, 1320px);
+  --chat-column: calc(clamp(720px, 72cqi, 1320px) + 2 * var(--chat-pad));
+}

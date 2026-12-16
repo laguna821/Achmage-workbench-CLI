@@ -193,3 +193,29 @@
   .attach-file-buttons button, .attach-retry { min-height: 44px; }
   .attach-lightbox button, .attach-lightbox a { min-height: 44px; }
 }
+
+/* 0.6.4 W5: pictures one after another are one strip of thumbnails of one height (--picture-h, 화면 밀도), scrolling
+   sideways when they do not fit; a lone picture is drawn at the same height, not the column's width. Drawn pictures
+   (.picture-cards) keep their card and its actions under the thumbnail. W9 draws the rest. */
+.picture-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.picture-strip > * { flex: none; }
+.picture-strip .message-image { margin-block: 0; }
+.picture-strip .attach-preview { max-width: none; }
+.picture-strip .attach-thumb img,
+.transcript .picture-strip .attach-thumb img,
+.transcript .turn-request .picture-strip .attach-thumb img {
+  height: var(--picture-h);
+  width: auto;
+  max-height: none;
+  max-width: none;
+}
+.transcript .picture-cards .image-card { width: max-content; max-width: none; }
+.transcript .picture-cards .image-card .image-card-picture img { height: var(--picture-h); width: auto; max-height: none; max-width: none; }

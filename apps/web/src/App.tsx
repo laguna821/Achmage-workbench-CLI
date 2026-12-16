@@ -129,7 +129,7 @@ import { ItemIcon } from "./components/ItemIcon.tsx";
 import { UsageLine } from "./components/UsageCard.tsx";
 import { MemoryReadout, useAppMemory } from "./components/MemoryReadout.tsx";
 import { ResourceLine, ResourceSettingsRows, ResourcesContext } from "./components/ResourceManager.tsx";
-import { readChatWidth, readMemoryShown, setRootChatWidth } from "./theme.ts";
+import { readChatWidth, readDensity, readMemoryShown, setRootChatWidth, setRootDensity } from "./theme.ts";
 import { LicenceList } from "./components/LicenceList.tsx";
 import type { EngineActions } from "./components/EngineSetup.tsx";
 import { SessionPicker } from "./components/SessionPicker.tsx";
@@ -176,7 +176,7 @@ import { PaneActionsContext, type PaneActions } from "./panedrag.ts";
 const DocumentView = lazy(() => import("./components/docs/DocumentView.tsx"));
 const Reader = lazy(() => import("./components/Reader.tsx"));
 const TerminalView = lazy(() => import("./components/TerminalView.tsx"));
-import { AppearanceContext, DEFAULT_APPEARANCE, engineTheme, lookStyle, readAppearance, type AppearanceApi } from "./appearance.ts";
+import { AppearanceContext, DEFAULT_APPEARANCE, engineTheme, lookStyle, patchLook, readAppearance, withDensity, type AppearanceApi } from "./appearance.ts";
 import { finishPreference, isThemePref, readFinish, readFinishPaint, readHigPalettes, readPalettes, readUiFont, readUsagePlace, resolveTheme, setRootFinish, setRootPalette, setRootTheme, setRootUiFont, useSystemTheme, type PaletteSet, type ThemePref } from "./theme.ts";
 
 const PREFS_CACHE_KEY = "workbench.prefsCache";
@@ -910,7 +910,10 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     setMemoryAgain((value) => value + 1);
     return closed;
   }, [api]);
-  const appearance = useMemo(() => readAppearance(prefs.appearance), [prefs.appearance]);
+  // 0.6.4 W3: 화면 밀도 (촘촘하게 by default); the chat text a person did not set follows it.
+  const density = readDensity(prefs.density);
+  useLayoutEffect(() => setRootDensity(density), [density]);
+  const appearance = useMemo(() => withDensity(readAppearance(prefs.appearance), density), [prefs.appearance, density]);
   // The sidebar is where many sessions live: open unless the user closed it (decision 2026-10-28).
   const [expandedEditorTab, setExpandedEditorTab] = useState<string | null>(null);
   const focusedTabId = activeTab(focusedPane(layout)).id;
@@ -1991,8 +1994,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
     themeOf: (provider) => engineTheme(appearance[provider], appTheme),
     lookOf: (provider) => appearance[provider][engineTheme(appearance[provider], appTheme)],
     updateLook: (provider, theme, patch) => {
-      const current = appearance[provider][theme];
-      const next = { ...current, ...patch, palette: { ...current.palette, ...(patch.palette ?? {}) } };
+      const next = patchLook(appearance[provider][theme], patch);
       savePrefs({ appearance: { ...appearance, [provider]: { ...appearance[provider], [theme]: next } } });
     },
     setMode: (provider, mode) => savePrefs({ appearance: { ...appearance, [provider]: { ...appearance[provider], mode } } }),
@@ -3464,7 +3466,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
           savePrefs({ shortcuts: saved });
         }} />}
         onOnboarding={fromSettings(() => setOnboardingAgain(true))} />;
-      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} higPaletteChoice={higPaletteChoice} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs((current) => finishPreference(next, current))} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })}
+      case "screen": return <AppearancePanel target={sheet ?? { provider: focusedProvider, theme: focusedTheme }} onTarget={setSheet} themePref={themePref} onThemePref={(pref) => savePrefs({ theme: pref })} palette={palette} higPaletteChoice={higPaletteChoice} onPalette={pickPalette} uiFont={uiFont} onUiFont={(next) => savePrefs({ uiFont: next })} finish={finish} onFinish={(next) => savePrefs((current) => finishPreference(next, current))} reduceTransparency={reduceTransparency} onReduceTransparency={(next) => savePrefs({ reduceTransparency: next })} finishPaint={finishPaint} onFinishPaint={(next) => savePrefs({ finishPaint: next })} usagePlace={usagePlace} onUsagePlace={(next) => savePrefs({ usagePlace: next })} memoryShown={memoryShown} onMemoryShown={(next) => savePrefs({ memoryShown: next })} chatWidth={chatWidth} onChatWidth={(next) => savePrefs({ chatWidth: next })} density={density} onDensity={(next) => savePrefs({ density: next })}
         foldingSidebar={{ enabled: folding, hover: foldHover, onEnabled: (next) => savePrefs({ foldingSidebar: next }), onHover: (next) => savePrefs({ foldingSidebarHover: next }) }}
         windowKeys={windowShell.shell ? { value: windowKeysPref, note: windowKeysNote(windowShell.shell), onChange: (next) => savePrefs({ windowKeys: next }) } : undefined} />;
       case "engines": return <EnginesSection api={api} providers={state.providers} connected={state.connected} engineActions={engineActions}

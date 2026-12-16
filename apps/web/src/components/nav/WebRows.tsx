@@ -91,6 +91,8 @@ export function WebRows({ shared, work, web, text, tabId, onKey }: {
             className={`side-row row-web${current ? " current" : ""}${item.open ? "" : " closed"}`}
             data-row-id={item.id}
             data-list-row=""
+            data-kind="web"
+            data-agent={item.agent ? "" : undefined}
             data-page-id={item.pageId ?? undefined}
             title={item.url ? `${item.title}\n${item.url}${item.open ? "" : "\n닫힘: 누르면 같은 페이지를 다시 엽니다"}` : item.title}
             onClick={() => activate(item)}
