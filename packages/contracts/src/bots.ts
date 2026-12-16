@@ -45,10 +45,20 @@ export type Expert = {
   memory: { revision: number; lineLimit: number };
   /** Projects it takes part in now. */
   projects: string[];
+  /**
+   * 0.6.4 E1: folders and files the person pointed it at (참고 자료) — read only; every conversation working as this
+   * expert is told them. Absent on an expert made before 0.6.4 (= none).
+   */
+  references?: ExpertReference[];
   createdAt: number;
   updatedAt: number;
   retiredAt: number | null;
 };
+
+/** 0.6.4 E1: one 참고 자료 of an expert (an absolute path that existed when it was added). */
+export type ExpertReference = { id: string; kind: "folder" | "file"; path: string; label: string; addedAt: number };
+/** At most this many 참고 자료 per expert. */
+export const EXPERT_REFERENCES_MAX = 20;
 
 export type ExpertInput = { name: string; provider: Provider | null; model: string | null; effort: string | null; role: string; skills?: string[] };
 

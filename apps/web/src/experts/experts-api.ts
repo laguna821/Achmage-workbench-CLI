@@ -22,6 +22,9 @@ export const expertsApi = (api: Api) => ({
   editLine: (expertId: string, index: number, before: string, text: string, expectedRevision: number) => api.request<ExpertView>("PUT", `/api/experts/${id(expertId)}/memory/lines/${index}`, { before, text, expectedRevision }),
   removeLine: (expertId: string, index: number, before: string, expectedRevision: number) => api.request<ExpertView>("DELETE", `/api/experts/${id(expertId)}/memory/lines/${index}`, { before, expectedRevision }),
   undo: (expertId: string, changeId: string) => api.request<ExpertView>("POST", `/api/experts/${id(expertId)}/memory/changes/${id(changeId)}/undo`, {}),
+  /** 0.6.4 E1: 참고 자료 (an absolute path the gateway checks exists). */
+  addReference: (expertId: string, kind: "folder" | "file", path: string) => api.request<ExpertView>("POST", `/api/experts/${id(expertId)}/references`, { kind, path }),
+  removeReference: (expertId: string, referenceId: string) => api.request<ExpertView>("DELETE", `/api/experts/${id(expertId)}/references/${id(referenceId)}`),
   promote: (profileId: string) => api.request<ExpertView>("POST", "/api/experts/promote", { profileId }),
   profiles: () => api.request<{ profiles: AgentProfile[] }>("GET", "/api/agent-profiles").then((answer) => answer.profiles),
   missions: (expertId: string) => api.request<{ missions: Mission[] }>("GET", `/api/experts/${id(expertId)}/missions`).then((answer) => answer.missions),

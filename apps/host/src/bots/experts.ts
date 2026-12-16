@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { modelChoiceFor } from "@workbench/contracts";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { EXPERT_REFERENCES_MAX, modelChoiceFor, type ExpertReference } from "@workbench/contracts";
 import type {
   AccessMode, AgentProfile, EvidenceRef, Expert, ExpertInput, ExpertView, MemoryCandidate, MemoryChange, Provider, RequestActor, RunSettings, Session,
 } from "@workbench/contracts";
@@ -53,6 +53,12 @@ export function slugOf(name: string, taken: (slug: string) => boolean): string {
 }
 
 const textOf = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** 0.6.4 E1: the 참고 자료 as the expert's conversations read them — one line each, after the memory; empty when none. */
+export function referenceBlock(references: readonly ExpertReference[], scrub: (text: string) => string = (text) => text): string {
+  if (!references.length) return "";
+  return `\n\n참고 자료 (사람이 고른 것, 읽기만):\n${references.map((entry) => `- ${entry.kind === "folder" ? "폴더" : "파일"} 「${scrub(entry.label)}」: ${scrub(entry.path)}`).join("\n")}`;
+}
 
 export class ExpertService {
   private readonly manager: SessionManager;
@@ -369,6 +375,35 @@ export class ExpertService {
     return this.role(id);
   }
 
+  // ── 참고 자료 (0.6.4 E1) ───────────────────────────────────────────────────────────────────────
+
+  /** Point the expert at a folder or a file (read only). The same path twice is kept once. */
+  addReference(id: string, input: { kind?: unknown; path?: unknown }): ExpertView {
+    const expert = this.get(id);
+    const kind = input.kind === "folder" || input.kind === "file" ? input.kind : null;
+    if (!kind) throw new HttpError(400, "reference_kind", "폴더 또는 파일을 골라 주세요.");
+    const raw = typeof input.path === "string" ? input.path.trim() : "";
+    if (!raw || raw.length > 1000 || !isAbsolute(raw)) throw new HttpError(400, "reference_path", "참고 자료는 전체 경로로 골라 주세요.");
+    const path = resolve(raw);
+    const found = (() => { try { return statSync(path); } catch { return null; } })();
+    if (kind === "folder" ? !found?.isDirectory() : !found?.isFile()) throw new HttpError(400, "reference_missing", `그 자리에 ${kind === "folder" ? "폴더가" : "파일이"} 없습니다. 경로를 확인해 주세요.`);
+    const inside = (root: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
+    if (this.store.list().some(({ expert: other }) => other.id !== expert.id && inside(this.dir(other)))) throw new HttpError(400, "reference_other_expert", "다른 전문가의 폴더는 참고 자료로 넣을 수 없습니다.");
+    const current = expert.references ?? [];
+    if (current.some((entry) => entry.path === path)) return this.view(id);
+    if (current.length >= EXPERT_REFERENCES_MAX) throw new HttpError(409, "reference_limit", `참고 자료는 ${EXPERT_REFERENCES_MAX}개까지입니다. 하나를 빼고 넣어 주세요.`);
+    const entry: ExpertReference = { id: randomUUID(), kind, path, label: basename(path) || path, addedAt: this.now() };
+    this.save(expert, expert.revision, (now) => ({ ...now, references: [...(now.references ?? []), entry] }));
+    return this.view(id);
+  }
+
+  removeReference(id: string, referenceId: string): ExpertView {
+    const expert = this.get(id);
+    if (!(expert.references ?? []).some((entry) => entry.id === referenceId)) throw new HttpError(404, "reference_missing", "그 참고 자료를 찾지 못했습니다.");
+    this.save(expert, expert.revision, (now) => ({ ...now, references: (now.references ?? []).filter((entry) => entry.id !== referenceId) }));
+    return this.view(id);
+  }
+
   // ── its place and desk ─────────────────────────────────────────────────────────────────────────
 
   /**
@@ -413,7 +448,7 @@ export class ExpertService {
       provider: session.provider,
       ...modelChoiceFor(session, same ? profile : null, session.modelDefault),
       access: chosen === "full" ? "auto" : chosen,
-      instructions: `${role}\n\n${block.text}`,
+      instructions: `${role}\n\n${block.text}${referenceBlock(expert.references ?? [], (text) => this.scrub(text))}`,
       profileId: profile.id, profileRevision: profile.revision, profileName: expert.name,
       expertId: expert.id, memoryRevision: expert.memory.revision,
     };

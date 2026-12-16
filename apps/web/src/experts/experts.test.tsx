@@ -207,6 +207,50 @@ describe("the expert's page", () => {
   });
 });
 
+describe("0.6.4 E1: 참고 자료 on the expert's page", () => {
+  const page = (api: Api, extra: Partial<Parameters<typeof ExpertPage>[0]> = {}) => render(<ExpertPage api={api} state={stateWith()} work={home} onOpenSession={vi.fn()} onOpenDocument={vi.fn()} onOpenProject={vi.fn()} {...extra} />);
+  const withRefs = viewOf({ expert: expert({ references: [{ id: "r1", kind: "folder", path: "/home/me/학회 원고", label: "학회 원고", addedAt: 1 }] }) });
+
+  it("shows the rows; 폴더 추가 and 파일 추가 use the pickers and post the path; a row is removed; a refusal is said", async () => {
+    const api = fakeApi(gateway((call) => {
+      if (call.method === "POST" && call.path === "/api/experts/e1/references" && (call.body as { path: string }).path === "/없는 곳") return refuse(400, "reference_missing", "그 자리에 파일이 없습니다. 경로를 확인해 주세요.");
+      if (call.path.startsWith("/api/experts/e1/references")) return withRefs;
+      return undefined;
+    }, { view: withRefs }));
+    const pickFolder = vi.fn(async () => "/home/me/새 자료");
+    const pickFile = vi.fn(async () => "/home/me/심사 기준.pdf");
+    page(api, { pickFolder, pickFile });
+    const section = await screen.findByRole("region", { name: "참고 자료" });
+    expect(within(section).getByText("학회 원고")).toBeTruthy();
+    expect(within(section).getByText("/home/me/학회 원고")).toBeTruthy();
+    fireEvent.click(within(section).getByRole("button", { name: "폴더 추가" }));
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "POST", path: "/api/experts/e1/references", body: { kind: "folder", path: "/home/me/새 자료" } }));
+    fireEvent.click(within(section).getByRole("button", { name: "파일 추가" }));
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "POST", path: "/api/experts/e1/references", body: { kind: "file", path: "/home/me/심사 기준.pdf" } }));
+    fireEvent.click(within(section).getByRole("button", { name: "「학회 원고」 빼기" }));
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "DELETE", path: "/api/experts/e1/references/r1", body: undefined }));
+    pickFile.mockResolvedValueOnce("/없는 곳");
+    fireEvent.click(within(section).getByRole("button", { name: "파일 추가" }));
+    expect(await within(section).findByText("그 자리에 파일이 없습니다. 경로를 확인해 주세요.")).toBeTruthy();
+  });
+
+  it("without a picker (a browser on the PC) a path is typed; on the phone the block only reads", async () => {
+    const api = fakeApi(gateway((call) => (call.path.startsWith("/api/experts/e1/references") ? withRefs : undefined), { view: withRefs }));
+    const first = page(api);
+    const section = await screen.findByRole("region", { name: "참고 자료" });
+    fireEvent.change(within(section).getByRole("textbox", { name: "참고 자료 경로" }), { target: { value: "/home/me/메모.md" } });
+    fireEvent.click(within(section).getByRole("button", { name: "파일 추가" }));
+    await waitFor(() => expect(api.calls).toContainEqual({ method: "POST", path: "/api/experts/e1/references", body: { kind: "file", path: "/home/me/메모.md" } }));
+    first.unmount();
+    forgetExpertReads();
+    const phone = fakeApi(gateway(() => undefined, { view: withRefs }), true);
+    page(phone);
+    const read = await screen.findByRole("region", { name: "참고 자료" });
+    expect(within(read).getByText("학회 원고")).toBeTruthy();
+    expect(within(read).queryByRole("button")).toBeNull();
+  });
+});
+
 describe("the expert plan on the creator's surface (PlanPanel)", () => {
   const revision: ProposalRevision = {
     hash: "c".repeat(64), at: 1, by: { kind: "person" }, kind: "new_expert", targetWorkId: null, title: "연구 전문가 만들기", why: "", understanding: [], goal: "새 문헌", doneCriteria: [], properties: {}, roles: [], steps: [],

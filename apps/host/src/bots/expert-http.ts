@@ -22,6 +22,8 @@ import type { MissionService } from "./missions.ts";
 //   GET    /api/experts/:id/role                          → { text, revision, path }
 //   PUT    /api/experts/:id/role       { text, expectedRevision } → { text, revision, path }
 //   POST   /api/experts/:id/desk       { provider? }      → { session }
+//   POST   /api/experts/:id/references { kind: folder|file, path } → ExpertView   (0.6.4 E1: 참고 자료)
+//   DELETE /api/experts/:id/references/:refId             → ExpertView
 //   POST   /api/experts/:id/memory/candidates/:cid/take   → ExpertView
 //   POST   /api/experts/:id/memory/candidates/:cid/drop   → ExpertView
 //   POST   /api/experts/:id/memory/candidates/take-all    → ExpertView
@@ -94,6 +96,11 @@ export async function handleExperts(experts: ExpertService, req: IncomingMessage
   if (part === "desk" && parts.length === 2 && method === "POST") {
     const body = await readJson(req, 1_000);
     return (sendJson(res, 200, { session: experts.desk(id, providerOf(body.provider)) }), true);
+  }
+  if (part === "references") {
+    if (parts.length === 2 && method === "POST") { const body = await readJson(req, 4_000); return (sendJson(res, 200, experts.addReference(id, { kind: body.kind, path: body.path })), true); }
+    if (parts.length === 3 && a && method === "DELETE") return (sendJson(res, 200, experts.removeReference(id, a)), true);
+    return false;
   }
   if (part === "memory") {
     if (a === "candidates" && b === "take-all" && parts.length === 4 && method === "POST") return (sendJson(res, 200, experts.takeAll(id)), true);

@@ -43,6 +43,9 @@ export type ExpertPageProps = {
   onOpenProject: (work: Work) => void;
   /** 상시 임무 더하기 through the creator (entrance A, a mission more for this expert). */
   onAddMission?: (expert: Expert) => void;
+  /** 0.6.4 E1: the PC's folder and file choosers (the desktop app's own, as the composer's); absent: a path is typed. */
+  pickFolder?: ((title: string) => Promise<string | null>) | null;
+  pickFile?: ((title: string) => Promise<string | null>) | null;
   onToast?: (text: string) => void;
 };
 
@@ -56,7 +59,7 @@ export function proposeRouteExists(api: Api): Promise<boolean> {
 /** Tests: probe again. */
 export const forgetProposeProbe = () => { proposeProbe = null; };
 
-export function ExpertPage({ api, state, work, onOpenSession, onOpenDocument, onOpenProject, onAddMission, onToast }: ExpertPageProps) {
+export function ExpertPage({ api, state, work, onOpenSession, onOpenDocument, onOpenProject, onAddMission, onToast, pickFolder = null, pickFile = null }: ExpertPageProps) {
   const expertId = work.expertHome?.expertId ?? null;
   const { data, status, error, reload } = useExpertPage(api, expertId, expertsVersion(state.pkm));
   const phone = api.isRemote;
@@ -71,13 +74,14 @@ export function ExpertPage({ api, state, work, onOpenSession, onOpenDocument, on
     );
   }
   const after = () => { forgetExpertReads(); reload(); };
-  return <ExpertPageBody api={api} state={state} data={data} phone={phone} onChanged={after} onOpenSession={onOpenSession} onOpenDocument={onOpenDocument} onOpenProject={onOpenProject} onAddMission={onAddMission} onToast={onToast} />;
+  return <ExpertPageBody api={api} state={state} data={data} phone={phone} onChanged={after} onOpenSession={onOpenSession} onOpenDocument={onOpenDocument} onOpenProject={onOpenProject} onAddMission={onAddMission} onToast={onToast} pickFolder={pickFolder} pickFile={pickFile} />;
 }
 
-function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onOpenDocument, onOpenProject, onAddMission, onToast }: {
+function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onOpenDocument, onOpenProject, onAddMission, onToast, pickFolder, pickFile }: {
   api: Api; state: State; data: ExpertPageData; phone: boolean; onChanged: () => void;
   onOpenSession: (session: Session, itemId?: string) => void; onOpenDocument: (artifactId: string) => void; onOpenProject: (work: Work) => void;
   onAddMission?: (expert: Expert) => void; onToast?: (text: string) => void;
+  pickFolder: ((title: string) => Promise<string | null>) | null; pickFile: ((title: string) => Promise<string | null>) | null;
 }) {
   const { view } = data;
   const expert = view.expert;
@@ -144,6 +148,8 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
             <RoleNote api={api} view={view} phone={phone} onChanged={onChanged} />
             <Memory api={api} view={view} phone={phone} names={names} onEvidence={openEvidence} onChanged={onChanged} onToast={onToast} />
           </div>
+          {/* 0.6.4 E1: 참고 자료 — folders and files the person points it at (read only; its conversations are told them). */}
+          <References api={api} expert={expert} phone={phone} pickFolder={pickFolder} pickFile={pickFile} onChanged={onChanged} onToast={onToast} />
           {/* 0.5.8 52b: 이야깃거리 — the topics it brought, 커피챗, how often it speaks first, past talks and their kept notes. */}
           <ExpertTalk api={api} state={state} expert={expert} phone={phone} deviceTalks={view.deviceEdits === true} onOpenSession={onOpenSession}
             onOpenNote={(path) => api.openFile(expert.homeWorkId, path).then((artifact) => artifact.id)} onOpenDocument={onOpenDocument} />
@@ -192,6 +198,60 @@ function ExpertPageBody({ api, state, data, phone, onChanged, onOpenSession, onO
 
 function Figure({ label, value, attention }: { label: string; value: string; attention?: boolean }) {
   return <div className="ui-stat" role="listitem" data-tone={attention ? "attention" : undefined}><span className="ui-stat-label">{label}</span><span className="ui-stat-value">{value}</span></div>;
+}
+
+// ── 참고 자료 (0.6.4 E1) ────────────────────────────────────────────────────────────────────────
+
+function References({ api, expert, phone, pickFolder, pickFile, onChanged, onToast }: {
+  api: Api; expert: Expert; phone: boolean; onChanged: () => void; onToast?: (text: string) => void;
+  pickFolder: ((title: string) => Promise<string | null>) | null; pickFile: ((title: string) => Promise<string | null>) | null;
+}) {
+  const calls = expertsApi(api);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [line, setLine] = useState<string | null>(null);
+  const [typed, setTyped] = useState("");
+  const references = expert.references ?? [];
+  const retired = expert.state === "retired";
+  const act = (key: string, action: () => Promise<unknown>, said: string) => {
+    setBusy(key); setLine(null);
+    void action().then(() => { onToast?.(said); setTyped(""); onChanged(); }, (reason) => setLine(errorLine(reason))).finally(() => setBusy(null));
+  };
+  const add = (kind: "folder" | "file") => {
+    const picker = kind === "folder" ? pickFolder : pickFile;
+    if (!picker) {
+      const path = typed.trim();
+      if (!path) { setLine("더할 폴더나 파일의 전체 경로를 적어 주세요."); return; }
+      act(kind, () => calls.addReference(expert.id, kind, path), "참고 자료를 더했습니다.");
+      return;
+    }
+    setLine(null);
+    void picker(kind === "folder" ? "참고 폴더 선택" : "참고 파일 선택").then((path) => {
+      if (path) act(kind, () => calls.addReference(expert.id, kind, path), "참고 자료를 더했습니다.");
+    }, (reason) => setLine(errorLine(reason)));
+  };
+  const editable = !phone && !retired;
+  return (
+    <section className="expert-section" aria-label="참고 자료" data-expert-references="">
+      <SectionLabel count={references.length} action={editable ? (
+        <span className="talk-expert-keys">
+          <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => add("folder")}><Icon name="folder" size={13} /> 폴더 추가</button>
+          <button type="button" className="text-button small" disabled={Boolean(busy)} onClick={() => add("file")}><Icon name="file" size={13} /> 파일 추가</button>
+        </span>
+      ) : null}>참고 자료</SectionLabel>
+      {editable && (!pickFolder || !pickFile) ? (
+        <input className="pn-input" aria-label="참고 자료 경로" placeholder="폴더나 파일의 전체 경로" value={typed} onChange={(event) => setTyped(event.target.value)} />
+      ) : null}
+      {references.length ? (
+        <ul className="expert-rows">{references.map((entry) => (
+          <li key={entry.id} data-reference={entry.id}>
+            <Icon name={entry.kind === "folder" ? "folder" : "file"} size={14} /> <span>{entry.label}</span> <span className="team-muted">{entry.path}</span>
+            {editable ? <> <button type="button" className="text-button small" aria-label={`「${entry.label}」 빼기`} disabled={Boolean(busy)} onClick={() => act(`remove:${entry.id}`, () => calls.removeReference(expert.id, entry.id), "참고 자료에서 뺐습니다.")}>빼기</button></> : null}
+          </li>
+        ))}</ul>
+      ) : <p className="team-muted expert-empty">이 전문가가 읽을 폴더나 파일을 골라 두면, 책상 · 상시 임무 · 커피챗의 대화가 그 자리를 압니다. 읽기만 하고 고치지 않습니다.</p>}
+      {line ? <p className="team-line" role="alert">{line}</p> : null}
+    </section>
+  );
 }
 
 // ── 역할 노트 ──────────────────────────────────────────────────────────────────────────────────
