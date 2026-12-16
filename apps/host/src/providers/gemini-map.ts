@@ -122,7 +122,7 @@ export function mapPlan(entries: AcpPlanEntry[]): PlanStep[] {
   return entries.map((entry) => ({ text: entry.content, status: entry.status === "completed" ? "completed" : entry.status === "in_progress" ? "inProgress" : "pending" }));
 }
 
-const selectValues = (option: AcpConfigOption | undefined): AcpSelectOption[] =>
+export const selectValues = (option: AcpConfigOption | undefined): AcpSelectOption[] =>
   (option?.options ?? []).flatMap((entry) => ("options" in entry ? entry.options : [entry]));
 
 export const configByCategory = (options: AcpConfigOption[] | null | undefined, category: string) => (options ?? []).find((option) => option.category === category && option.type === "select");

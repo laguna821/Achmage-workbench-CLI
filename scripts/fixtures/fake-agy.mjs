@@ -61,7 +61,12 @@ if (args[0] === "--version" || args[0] === "-v") {
 if (args[0] === "--help") { console.log("  models    List available models\n  update    Update CLI"); process.exit(0); }
 if (args[0] === "models") {
   if (authDir && !existsSync(join(authDir, "agy"))) { console.error("Please sign in to view available models."); process.exit(1); }
-  console.log("standin-pro\nstandin-flash"); process.exit(0);
+  // FAKE_AGY_MODELS_FAIL: the read fails (a network error), FAKE_AGY_MODELS_PLAIN: the bare ids older CLIs printed.
+  if (process.env.FAKE_AGY_MODELS_FAIL) { console.error("Error: could not reach the model service."); process.exit(1); }
+  if (process.env.FAKE_AGY_MODELS_PLAIN) { console.log("standin-pro\nstandin-flash"); process.exit(0); }
+  // As agy 1.5 prints it: a progress line, then `<id><TAB><name>` rows whose ids carry the thinking level.
+  console.log(["Fetching available models...", "standin-pro-low\tStand-in Pro (Low)", "standin-pro-medium\tStand-in Pro (Medium)", "standin-pro-high\tStand-in Pro (High)", "standin-flash-low\tStand-in Flash (Low)", "standin-flash-medium\tStand-in Flash (Medium)"].join("\n"));
+  process.exit(0);
 }
 if (args[0] === "update") {
   if (process.env.FAKE_AGY_VERSION_FILE) writeFileSync(process.env.FAKE_AGY_VERSION_FILE, "1.5.25");
@@ -118,8 +123,9 @@ function server() {
       { value: "standin-pro", name: "Stand-in Pro", description: "The stand-in's larger model (fixture)" },
       { value: "standin-flash", name: "Stand-in Flash", description: "The stand-in's fast model (fixture)" },
     ] },
+    // The levels are the current model's, as with the real agy (Flash offers no "high").
     { id: "thinking", name: "Thinking level", category: "thought_level", type: "select", currentValue: session.thought, options: [
-      { value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" },
+      { value: "low", name: "Low" }, { value: "medium", name: "Medium" }, ...(session.model === "standin-flash" ? [] : [{ value: "high", name: "High" }]),
     ] },
   ];
   const usage = (session) => update(session.id, { sessionUpdate: "usage_update", used: 1200 + session.history.length * 800, size: 1_000_000 });
@@ -382,6 +388,8 @@ function server() {
       const option = config(session).find((entry) => entry.id === params.configId);
       if (!key || !option?.options.some((entry) => entry.value === params.value)) throw Object.assign(new Error(`Unknown value ${params.value}`), { code: -32602 });
       session[key] = params.value;
+      // A model that does not offer the level in use falls to its own default, as agy does.
+      if (key === "model" && session.model === "standin-flash" && session.thought === "high") session.thought = "medium";
       setTimeout(() => usage(session), 5);
       return { configOptions: config(session) };
     },

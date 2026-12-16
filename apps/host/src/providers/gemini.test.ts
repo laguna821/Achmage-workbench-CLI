@@ -413,12 +413,78 @@ describe("Gemini ACP client — against the stand-in agy", () => {
 
   it("the model and thinking level the picker chose are set through the session's own selectors", async () => {
     const adapter = make();
-    await adapter.send(session({ model: "standin-flash", effort: "high" }), work(), "안녕", "k1");
+    // 0.6.4: the stand-in's Flash offers 낮음 and 중간 only, as the real agy's models differ in their levels.
+    await adapter.send(session({ model: "standin-flash", effort: "low" }), work(), "안녕", "k1");
     expect(await until(() => ended().length === 1)).toBe(true);
     const sets = log().filter((entry) => entry.method === "session/set_config_option").map((entry) => `${entry.params?.configId}=${entry.params?.value}`);
-    expect(sets).toEqual(expect.arrayContaining(["model=standin-flash", "thinking=high"]));
+    expect(sets).toEqual(expect.arrayContaining(["model=standin-flash", "thinking=low"]));
     const answer = items.get("s1")!.find((item) => item.kind === "assistant");
-    expect(answer?.kind === "assistant" && answer.text).toContain("standin-flash · high");
+    expect(answer?.kind === "assistant" && answer.text).toContain("standin-flash · low");
+  }, 60_000);
+
+  // ── 0.6.4 G1 · G2: the model list without asking, and the thinking level ───────────────────────────────
+  const answersText = () => items.get("s1")!.filter((item) => item.kind === "assistant").map((item) => (item.kind === "assistant" ? item.text : ""));
+  const notices = () => items.get("s1")!.filter((item) => item.kind === "notice").map((item) => (item.kind === "notice" ? item.text : ""));
+
+  it("reads the model list by itself at start, each model with its thinking levels, and keeps it for the next start", async () => {
+    const cache = join(dir, "gemini-models.json");
+    const adapter = make({}, {}, { modelCacheFile: cache });
+    await adapter.init();
+    await adapter.autoReading;
+    const status = adapter.status();
+    expect(status.catalog?.source).toBe("agy models");
+    expect(status.catalog?.error).toBeUndefined();
+    expect(status.models.map((model) => [model.id, model.label, model.efforts])).toEqual([["standin-pro", "Stand-in Pro", ["low", "medium", "high"]], ["standin-flash", "Stand-in Flash", ["low", "medium"]]]);
+    expect(existsSync(cache)).toBe(true);
+    // The next start, seven hours on (a kept list younger than six hours is not read again): the kept list is shown,
+    // and a read that fails keeps it and says why.
+    const kept = JSON.parse(readFileSync(cache, "utf8")) as { at: number };
+    writeFileSync(cache, JSON.stringify({ ...kept, at: kept.at - 7 * 60 * 60_000 }));
+    const next = make({}, { FAKE_AGY_MODELS_FAIL: "1" }, { modelCacheFile: cache });
+    await next.init();
+    await next.autoReading;
+    expect(next.status().models.map((model) => [model.id, model.efforts])).toEqual([["standin-pro", ["low", "medium", "high"]], ["standin-flash", ["low", "medium"]]]);
+    expect(next.status().catalog?.error).toContain("could not reach");
+  }, 60_000);
+
+  it("a conversation's selectors add to the list (which model is current), they do not take the other models' levels away", async () => {
+    const adapter = make();
+    await adapter.init();
+    await adapter.autoReading;
+    await adapter.send(session(), work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(adapter.status().models.map((model) => [model.id, model.efforts, model.isDefault])).toEqual([["standin-pro", ["low", "medium", "high"], true], ["standin-flash", ["low", "medium"], false]]);
+  }, 60_000);
+
+  it("an id that carries its level is the model and the level; a level the model lacks is lowered, said once", async () => {
+    const adapter = make();
+    await adapter.send(session({ model: "standin-pro-high" }), work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(answersText().at(-1)).toContain("standin-pro · high");
+    const next = (over: Partial<Session>) => session({ nativeSessionId: sessions.get("s1")!.nativeSessionId!, ...over });
+    await adapter.send(next({ model: "standin-flash", effort: "high" }), work(), "또 안녕", "k2");
+    expect(await until(() => ended().length === 2)).toBe(true);
+    expect(answersText().at(-1)).toContain("standin-flash · medium");
+    expect(notices()).toEqual(["이 모델은 추론 강도 '높음'을(를) 제공하지 않아 '중간'(으)로 진행합니다."]);
+    expect(sessions.get("s1")).toMatchObject({ engineModel: "standin-flash", engineEffort: "medium" });
+    await adapter.send(next({ model: "standin-flash", effort: "high" }), work(), "한 번 더", "k3");
+    expect(await until(() => ended().length === 3)).toBe(true);
+    expect(notices()).toHaveLength(1);
+  }, 60_000);
+
+  it("a model agy does not offer does not fail the request: agy's own model answers and the conversation is told", async () => {
+    const adapter = make();
+    await adapter.send(session({ model: "gone-model", effort: "medium" }), work(), "안녕", "k1");
+    expect(await until(() => ended().length === 1)).toBe(true);
+    expect(answersText().at(-1)).toContain("standin-pro");
+    expect(notices()).toEqual(["Gemini가 'gone-model' 모델을 제공하지 않아 'Stand-in Pro' 모델로 진행합니다. 입력창 아래에서 모델을 다시 고를 수 있습니다."]);
+  }, 60_000);
+
+  it("older CLIs' bare ids still fill the list (no levels to offer)", async () => {
+    const adapter = make({}, { FAKE_AGY_MODELS_PLAIN: "1" });
+    await adapter.init();
+    await adapter.autoReading;
+    expect(adapter.status().models.map((model) => [model.id, model.efforts])).toEqual([["standin-pro", []], ["standin-flash", []]]);
   }, 60_000);
 
   it("an attached picture goes as ACP image content", async () => {

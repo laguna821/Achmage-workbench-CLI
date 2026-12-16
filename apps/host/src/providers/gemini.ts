@@ -1,19 +1,19 @@
 import { execFile } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
-import { agyModelList } from "./gemini-model-list.ts";
-import { MODEL_CACHE_TTL } from "./model-cache.ts";
+import { agyModelList, EFFORT_ORDER, splitEffort } from "./gemini-model-list.ts";
+import { MODEL_CACHE_TTL, modelCacheKey, readModelCache } from "./model-cache.ts";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AccessMode, ApprovalDecision, EngineCommand, GeminiSetup, ProviderStatus, Session, TranscriptItem, Work } from "@workbench/contracts";
+import { EFFORT_LABEL, type AccessMode, type ApprovalDecision, type EngineCommand, type GeminiSetup, type ModelOption, type ProviderStatus, type Session, type TranscriptItem, type Work } from "@workbench/contracts";
 const runAgy = promisify(execFile);
 import type { BrowserEngineHooks } from "../browse.ts";
 import { spawnEngine } from "../resources/engine-scope.ts";
 import { AcpConnection, AcpError, isAuthRequired, type AcpNotification, type AcpServerRequest, type AcpSpawn } from "./gemini-acp.ts";
 import { AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, GEMINI_LINKS, agySupports, agyEnv, agyInstallCommand, agyVersionOk, resolveAgy, strippedAgyVars, type AgyBinary } from "./gemini-locate.ts";
 import {
-  VAULT_DECLINED, VAULT_EXISTING_DECLINED, approvalCard, contentText, editTargets, insideAny, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
+  VAULT_DECLINED, VAULT_EXISTING_DECLINED, approvalCard, configByCategory, contentText, editTargets, insideAny, selectValues, suspensionOf, effectiveAccess, mapPlan, mapToolCall, mergeToolCall, modeFor, modelsFromConfig, permissionOption, permissionVerdict, promptBlocks,
   type AcpConfigOption, type AcpContent, type AcpPermissionOption, type AcpPlanEntry, type AcpToolCall,
 } from "./gemini-map.ts";
 import { PictureWatch, agyBrainRoot, isImageSubagent, looksLikeQuota, parseAgyUsage, quotaLine, subagentBrief, type AgyQuota } from "./gemini-images.ts";
@@ -42,6 +42,26 @@ export const GEMINI_CLIENT_NAME = "achmage-workbench";
 /** `agy acp` and its flags: telemetry off, nothing else (no -p, no --print, no skip-permissions). */
 export const AGY_ACP_ARGS = ["acp", "--disable-telemetry"] as const;
 export const AGY_LOGIN_ARGS = ["acp", "--login"] as const;
+
+/** The level to use where a model does not offer the one chosen: the nearest one below it, else its lowest. */
+export function nearestEffort(wanted: string, offered: string[]): string {
+  const order = EFFORT_ORDER as readonly string[];
+  const rank = (level: string) => { const at = order.indexOf(level); return at < 0 ? order.length : at; };
+  const sorted = [...offered].sort((a, b) => rank(a) - rank(b));
+  return [...sorted].reverse().find((level) => rank(level) <= rank(wanted)) ?? sorted[0] ?? wanted;
+}
+
+/** How old the model list may be before it is read again without asking (0.6.4 G1). */
+const MODEL_AUTO_AGE = 6 * 60 * 60_000;
+
+/**
+ * One model as `agy models` listed it, with what an open conversation's selectors say of it: the conversation knows
+ * which model is current and how it names that model's levels; the list knows every model's levels.
+ */
+export function mergeModel(listed: ModelOption, selector: ModelOption | undefined): ModelOption {
+  if (!selector) return listed;
+  return { ...listed, description: selector.description ?? listed.description, efforts: selector.efforts.length ? selector.efforts : listed.efforts, defaultEffort: selector.defaultEffort ?? listed.defaultEffort, isDefault: selector.isDefault };
+}
 
 /** What 설정 › AI 엔진 › Gemini decided (engine-prefs.json); `unattended` absent = on (0.5.7 default). */
 export type GeminiSettings = { googleOptIn: boolean; unattended?: boolean };
@@ -136,6 +156,8 @@ type Runtime = {
   set: { mode: string | null; model: string | null; effort: string | null };
   turn: Turn | null;
   approvals: Map<string, PendingApproval>;
+  /** Settings that could not be applied as chosen and were already said (0.6.4 G2). */
+  settingNotices: Set<string>;
   calls: Map<string, AcpToolCall>;
   mapped: Map<string, Extract<TranscriptItem, { kind: "tool" }>>;
   text: { id: string; body: string } | null;
@@ -291,7 +313,10 @@ export class GeminiAdapter implements ProviderAdapter {
 
   async init() {
     await this.locate();
+    // 0.6.4 G1: the list read last time is there at once; a signed-in agy is then asked again by itself (not awaited).
+    if (this.mayProbe()) this.showKeptModels();
     if (this.mayProbe()) await this.probe().catch(() => undefined);
+    this.autoModels();
   }
 
   /** agy is not even probed before the person accepted the warning. */
@@ -327,8 +352,44 @@ export class GeminiAdapter implements ProviderAdapter {
     if (this.mayProbe()) await this.probe().catch(() => undefined);
     else this.publish({ loggedIn: null, loginMethod: null, account: null });
     if (forceCatalog && this.mayProbe() && !this.suspended && this.current.loggedIn !== false) await this.readModels();
-    if (this.current.loggedIn === false || !this.mayProbe()) this.clearModels();
+    else this.autoModels();
+    if (this.current.loggedIn === false || !this.mayProbe()) this.clearModels(true);
     return this.current;
+  }
+
+  /** The read that needs no asking (0.6.4 G1), when one is running; tests wait on it. */
+  autoReading: Promise<void> | null = null;
+
+  /**
+   * The model list is read without the person asking: at start, after a sign-in and whenever the status is looked at,
+   * when agy is signed in and the list is missing, failed, came only from a conversation's selectors, or is older than
+   * six hours. Before, the list stayed empty until 「모델 목록 새로고침」 was pressed.
+   */
+  private autoModels() {
+    if (this.autoReading || !this.mayProbe() || this.suspended || this.current.loggedIn !== true) return;
+    const catalog = this.current.catalog;
+    const fresh = catalog?.source === "agy models" && !catalog.error && this.current.models.length > 0 && Date.now() - catalog.checkedAt < MODEL_AUTO_AGE;
+    if (fresh) return;
+    this.autoReading = this.readModels().catch(() => undefined).finally(() => { this.autoReading = null; });
+  }
+
+  private modelCacheKey() { return modelCacheKey(["gemini", this.binary?.path ?? null, this.binary?.version ?? null]); }
+
+  /** The list kept on disk by the last successful read of this same agy (path and version), at most a day old. */
+  private showKeptModels() {
+    const file = this.options.modelCacheFile;
+    if (!file || this.current.models.length) return;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8")) as { at?: number };
+      const models = readModelCache(raw, this.modelCacheKey());
+      if (models) this.publish({ models, catalog: { source: "agy models", checkedAt: raw.at ?? 0 } });
+    } catch { /* no kept list */ }
+  }
+
+  private keepModels(models: ModelOption[], at: number) {
+    const file = this.options.modelCacheFile;
+    if (!file) return;
+    try { writeFileSync(file, JSON.stringify({ key: this.modelCacheKey(), at, models })); } catch { /* the list is still shown */ }
   }
 
   /** The opt-in changed: idle engines close so the next message uses it. */
@@ -403,7 +464,7 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   async setupLaunch(action: "install" | "update" | "login") {
-    if (action === "login") this.clearModels();
+    if (action === "login") this.clearModels(true);
     if (action !== "update") return this.terminalLaunch(action);
     await this.locate();
     const binary = this.binary;
@@ -454,8 +515,10 @@ export class GeminiAdapter implements ProviderAdapter {
 
   // ── models ────────────────────────────────────────────────────────────────────────────────────
 
-  private clearModels() {
+  /** `forget`: the sign-in changed or ended, so the list kept on disk is another account's — it goes too. */
+  private clearModels(forget = false) {
     this.catalogEpoch++;
+    if (forget && this.options.modelCacheFile) { try { rmSync(this.options.modelCacheFile, { force: true }); } catch { /* nothing kept */ } }
     if (this.current.models.length || this.current.catalog) this.publish({ models: [], catalog: null });
   }
 
@@ -475,12 +538,14 @@ export class GeminiAdapter implements ProviderAdapter {
       if (!models.length) throw new Error("CLI에서 선택 가능한 모델 ID를 확인하지 못했습니다. Gemini 대화를 열면 ACP 선택지를 확인할 수 있습니다.");
       const live = [...this.runtimes.values()].find(r => r.catalogEpoch === epoch);
       const options = live ? modelsFromConfig(live.config, live.legacyModels) : [];
-      this.publish({ models: models.map(m => options.find(o => o.id === m.id) ?? m), catalog: { source: "agy models", checkedAt: now } });
+      const merged = models.map(m => mergeModel(m, options.find(o => o.id === m.id)));
+      this.publish({ models: merged, catalog: { source: "agy models", checkedAt: now } });
+      this.keepModels(models, now);
     } catch (error) {
       if (epoch !== this.catalogEpoch) return;
       const message = error instanceof Error ? error.message : String(error);
       if (/please sign in|authentication required/i.test(message)) {
-        this.clearModels();
+        this.clearModels(true);
         this.publish({ loggedIn: false, account: null, loginMethod: null });
         return;
       }
@@ -496,10 +561,9 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!models.length) return;
     if (this.current.catalog?.source === "agy models") {
       const reported = new Map(models.map(model => [model.id, model]));
-      this.publish({ models: this.current.models.map(model => {
-        const option = reported.get(model.id);
-        return option?.isDefault ? option : model;
-      }) });
+      const listed = new Set(this.current.models.map(model => model.id));
+      // The list keeps each model's levels; the conversation says which model is current and names its levels.
+      this.publish({ models: [...this.current.models.map(model => mergeModel(model, reported.get(model.id))), ...models.filter(model => !listed.has(model.id))] });
     } else {
       this.publish({ models, catalog: { source: "Gemini ACP", checkedAt: Date.now() } });
     }
@@ -544,7 +608,7 @@ export class GeminiAdapter implements ProviderAdapter {
       catalogEpoch: this.catalogEpoch,
       sessionId: session.id, conn: undefined as unknown as AcpConnection, ready: Promise.resolve(), acpSessionId: session.nativeSessionId, cwd: work.cwd,
       access: effectiveAccess(session.access), readOnly: guard.readOnly, vault: false, planning: false, role: "", init: {}, config: [], modes: [],
-      set: { mode: null, model: null, effort: null }, turn: null, approvals: new Map(), calls: new Map(), mapped: new Map(), text: null, thought: null, seq: 0,
+      set: { mode: null, model: null, effort: null }, settingNotices: new Set(), turn: null, approvals: new Map(), calls: new Map(), mapped: new Map(), text: null, thought: null, seq: 0,
       replaying: false, commands: [], idleTimer: null, idleSince: Date.now(), closing: false,
     };
     runtime.tools = { key: planKey(plan), plan };
@@ -637,7 +701,15 @@ export class GeminiAdapter implements ProviderAdapter {
         return false;
       }
       const answer = await runtime.conn.request<{ configOptions?: AcpConfigOption[] }>("session/set_config_option", { sessionId: runtime.acpSessionId, configId: option.id, value });
-      if (answer?.configOptions) { runtime.config = answer.configOptions; this.noteModels(runtime); }
+      if (answer?.configOptions) {
+        runtime.config = answer.configOptions;
+        // Another model may have moved the level to its own (agy keeps a level only where the new model offers it).
+        if (category === "model") {
+          const level = configByCategory(runtime.config, "thought_level")?.currentValue;
+          if (typeof level === "string" && runtime.set.effort !== null) runtime.set.effort = level;
+        }
+        this.noteModels(runtime);
+      }
       return true;
     }
     if (category === "mode") { await runtime.conn.request("session/set_mode", { sessionId: runtime.acpSessionId, modeId: value }); return true; }
@@ -668,11 +740,49 @@ export class GeminiAdapter implements ProviderAdapter {
     runtime.planning = Boolean(session.plan);
     const mode = this.modeOf(runtime, access, runtime.planning);
     if (mode && mode !== runtime.set.mode && (await this.setOption(runtime, "mode", mode))) runtime.set.mode = mode;
-    const models = modelsFromConfig(runtime.config);
-    const model = session.model ?? models.find((entry) => entry.isDefault)?.id ?? null;
-    if (session.model && session.model !== runtime.set.model && (await this.setOption(runtime, "model", session.model))) runtime.set.model = session.model;
-    if (session.effort && session.effort !== runtime.set.effort && (await this.setOption(runtime, "thought_level", session.effort))) runtime.set.effort = session.effort;
-    this.sink.updateSession(session.id, { engineModel: runtime.set.model ?? model, engineEffort: runtime.set.effort });
+    const offered = modelsFromConfig(runtime.config, runtime.legacyModels);
+    const current = offered.find((entry) => entry.isDefault) ?? null;
+    // 0.6.4 G2: an id that carries its level (`gemini-4-neon-xhigh`, as `agy models` prints it and as it could be typed
+    // in 0.6.3) is the model and the level the conversation's selectors take.
+    const picked = session.model ? splitEffort(session.model, this.current.models.length ? this.current.models : offered) : { model: null, effort: null };
+    let wantModel = picked.model;
+    if (wantModel && offered.length && !this.modelTarget(runtime, wantModel, session.effort ?? picked.effort)) {
+      // agy does not offer it (any more): the request goes on with agy's own model, and the conversation is told once.
+      this.settingNotice(runtime, `model:${wantModel}`, `Gemini가 '${wantModel}' 모델을 제공하지 않아 ${current ? `'${current.label}'` : "기본"} 모델로 진행합니다. 입력창 아래에서 모델을 다시 고를 수 있습니다.`);
+      wantModel = null;
+    }
+    if (wantModel && wantModel !== runtime.set.model && (await this.setOption(runtime, "model", this.modelTarget(runtime, wantModel, session.effort ?? picked.effort) ?? wantModel))) runtime.set.model = wantModel;
+    let wantEffort = session.effort ?? picked.effort;
+    const levels = selectValues(configByCategory(runtime.config, "thought_level")).map((entry) => entry.value);
+    if (wantEffort && levels.length && !levels.includes(wantEffort)) {
+      // The model does not offer this level (Carbon has no "매우 높음"): the nearest one below it, said once.
+      const lowered = nearestEffort(wantEffort, levels);
+      this.settingNotice(runtime, `effort:${runtime.set.model ?? ""}:${wantEffort}`, `이 모델은 추론 강도 '${EFFORT_LABEL[wantEffort] ?? wantEffort}'을(를) 제공하지 않아 '${EFFORT_LABEL[lowered] ?? lowered}'(으)로 진행합니다.`);
+      wantEffort = lowered;
+    }
+    // A model with no level selector takes none (an orchestrator; or an agy whose level is part of the model id).
+    if (wantEffort && levels.length && wantEffort !== runtime.set.effort && (await this.setOption(runtime, "thought_level", wantEffort))) runtime.set.effort = wantEffort;
+    this.sink.updateSession(session.id, { engineModel: runtime.set.model ?? current?.id ?? null, engineEffort: runtime.set.effort });
+  }
+
+  /**
+   * What to send for a model: its id where the conversation offers it as it is; on an agy without selectors, whose
+   * models are listed with the level in the id, the id with the wanted level (else any id of that model). Null: not offered.
+   */
+  private modelTarget(runtime: Runtime, model: string, effort: string | null): string | null {
+    const selector = configByCategory(runtime.config, "model");
+    if (selector) return selectValues(selector).some((entry) => entry.value === model) ? model : null;
+    const ids = (runtime.legacyModels?.availableModels ?? []).map((entry) => entry.modelId);
+    if (!ids.length) return model;
+    if (effort && ids.includes(`${model}-${effort}`)) return `${model}-${effort}`;
+    return ids.includes(model) ? model : (ids.find((id) => id.startsWith(`${model}-`)) ?? null);
+  }
+
+  /** One line about a setting that could not be applied as chosen, said once per conversation and cause. */
+  private settingNotice(runtime: Runtime, key: string, text: string) {
+    if (runtime.settingNotices.has(key)) return;
+    runtime.settingNotices.add(key);
+    this.sink.upsertItem(runtime.sessionId, { kind: "notice", id: `gemini-setting:${runtime.sessionId}:${key}`, level: "info", text, at: Date.now() });
   }
 
   /**
