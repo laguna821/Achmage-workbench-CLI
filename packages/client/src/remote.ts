@@ -49,6 +49,9 @@ export type RemotePeerStatus = {
   status: "idle" | "connecting" | "connected" | "disconnected" | "closed";
   authenticated: boolean;
   reason?: string;
+  /** Why the link ended (0.6.4): "device_expired" | "device_revoked" | "grant_changed" when the PC ended it;
+   * "remote_disconnected" / "remote_timeout" for the network. */
+  code?: string;
   nextRetryAt?: number;
 };
 
@@ -331,9 +334,14 @@ export class RemotePeer {
           if (generation !== this.generation) return;
           const securityFailure = describeEndpointSecurityClose(event);
           const grantFailure = isRecord(event) && event.code === 4001;
-          this.connectionLost(new RemoteRequestError(securityFailure ?? describeTransportClose(event), {
-            code: securityFailure ? "endpoint_security" : grantFailure ? "device_revoked" : "remote_disconnected",
-          }), Boolean(securityFailure) || grantFailure);
+          // 0.6.4: the PC names why it ended the link. A changed approval reconnects (and the screen reloads what
+          // it may see now); an expired or revoked one does not retry. An older PC's 4001 means revoked.
+          const why = grantFailure && isRecord(event) && typeof event.reason === "string" ? event.reason : "";
+          const changed = grantFailure && why === "changed";
+          this.connectionLost(new RemoteRequestError(securityFailure ?? (changed ? "승인 범위가 바뀌었습니다. 다시 연결합니다." : grantFailure && why === "expired" ? "이 기기의 승인이 만료되었습니다." : grantFailure ? "PC에서 이 기기의 승인을 거두었습니다." : describeTransportClose(event)), {
+            code: securityFailure ? "endpoint_security" : changed ? "grant_changed" : grantFailure ? (why === "expired" ? "device_expired" : "device_revoked") : "remote_disconnected",
+          }), Boolean(securityFailure) || (grantFailure && !changed));
+          if (changed && this.subscription) this.resync(this.subscription);
         },
         onError: (event) => {
           if (generation === this.generation) this.connectionLost(new RemoteRequestError(describeTransportError(event)));
@@ -604,6 +612,7 @@ export class RemotePeer {
     this.updateStatus({
       status: this.closed ? "closed" : "disconnected", authenticated: false,
       reason: error instanceof Error ? error.message : String(error),
+      ...(error instanceof RemoteRequestError ? { code: error.code } : {}),
       ...(delay === undefined ? {} : { nextRetryAt: Date.now() + delay }),
     });
     if (delay !== undefined && !this.closed && this.credential) {

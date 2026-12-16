@@ -1021,3 +1021,26 @@ test("R3: a project moved on the PC into a folder the device has not seen brings
   expect(watch.events.filter(event => event.type === "folder.upserted")).toHaveLength(2);
   watch.release();
 }, 30_000);
+
+test("R4: the PC says why it ended the link — a changed approval reconnects by itself and reloads, a revoked one stops", async () => {
+  const f = await fixture();
+  const device = await f.enroll(f.ownWork.id, ["read", "send"]);
+  const watch = observe(device.peer, device.authentication.cursor);
+  await until(() => watch.statuses.includes(true), "the device did not subscribe");
+  const first = device.sockets.at(-1)!, opened = device.sockets.length;
+  f.devices.registry.update(device.claim.grant.deviceId, { permissions: ["read"], workIds: [f.ownWork.id] });
+  await bounded(first.closed, "a changed approval kept its connection");
+  await until(() => device.statuses.some(status => status.status === "disconnected" && status.code === "grant_changed"), "the change was not named");
+  expect(device.statuses.find(status => status.code === "grant_changed")?.reason).toBe("승인 범위가 바뀌었습니다. 다시 연결합니다.");
+  expect(watch.resyncs()).toBe(1); // the screen reloads what it may now see
+  await until(() => device.sockets.length > opened && device.statuses.at(-1)?.status === "connected" && device.statuses.at(-1)?.authenticated === true, "the device did not reconnect by itself", 10_000);
+  const live = device.sockets.at(-1)!;
+  await f.local("/api/devices/" + device.claim.grant.deviceId + "/revoke", { method: "POST" });
+  await bounded(live.closed, "a revoked device stayed connected");
+  await until(() => device.statuses.some(status => status.code === "device_revoked"), "the revocation was not named");
+  await new Promise(resolve => setTimeout(resolve, 2_000));
+  expect(device.sockets.at(-1)).toBe(live); // no retry with an ended approval
+  // Signing in again with it says the approval was taken back, not that it ran out.
+  await expect(device.peer.connect(device.claim.credential)).rejects.toMatchObject({ status: 401, code: "DEVICE_REVOKED" });
+  watch.release();
+}, 30_000);

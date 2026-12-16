@@ -20,6 +20,8 @@ export type HostConnectionsSnapshot = {
   activeHostId: string | null;
   phase: "local" | "connecting" | "awaiting-approval" | "connected" | "offline" | "error";
   message?: string;
+  /** 0.6.4: the PC ended this device's approval (it ran out, or was taken back): 「다시 승인 요청」 is offered. */
+  ended?: "expired" | "revoked";
   verificationCode?: string;
   credentialStorage: "native" | "session";
   /** A browser can keep a credential after its tab closes when the person asks for it. */

@@ -71,9 +71,12 @@ export class DeviceGateway {
     };
     const authenticated = () => {
       const grant = registry.authenticate(credential);
-      if (!grant) throw new HttpError(401, "DEVICE_REVOKED", "이 기기 연결이 만료되거나 해제되었습니다.");
+      if (!grant) throw registry.ended(credential) === "expired" ? new HttpError(401, "DEVICE_EXPIRED", "이 기기의 승인이 만료되었습니다.")
+        : new HttpError(401, "DEVICE_REVOKED", "이 기기 연결이 만료되거나 해제되었습니다.");
       return grant;
     };
+    /** 0.6.4: the close says why (expired | revoked | changed), so the device shows the right words and knows whether to retry. */
+    const end = (why: "expired" | "revoked" | "changed") => { socket.close(4001, why); stop(); };
     const stop = () => {
       if (closed) return; closed = true; releaseEvents?.(); releaseRegistry();
       clearInterval(expiry); this.sockets.delete(socket); this.anonymous.delete(socket);
@@ -83,12 +86,16 @@ export class DeviceGateway {
     const releaseRegistry = registry.subscribe(event => {
       // Abort streams too when the owner narrows a still-valid grant. Reconnect
       // obtains a fresh scoped snapshot rather than retaining old project data.
-      if (!rotating && credential && ((event.type === "updated" && event.deviceId === deviceId) || !registry.authenticate(credential))) { socket.close(4001, "device grant changed"); stop(); }
+      if (!rotating && credential && !registry.authenticate(credential)) end(registry.ended(credential) ?? "revoked");
+      else if (!rotating && credential && event.type === "updated" && event.deviceId === deviceId) end("changed");
       // The owner gave this approval more (0.6.4 설정 › 기기): the connection stays and reloads its list.
       else if (credential && event.type === "widened" && event.deviceId === deviceId) void send({ op: "resync" }).catch(() => {});
     });
     const expiry = setInterval(() => {
-      if (credential && !registry.authenticate(credential)) { socket.close(4001, "device grant expired"); stop(); }
+      if (!credential) return;
+      if (!registry.authenticate(credential)) end(registry.ended(credential) ?? "revoked");
+      // A device in use does not run out (sliding expiry; the registry writes at most hourly).
+      else try { registry.touch(credential); } catch { /* the next tick tries again */ }
     }, 15_000);
     expiry.unref();
     const response = async (id: string, result: Response) => {
@@ -265,8 +272,10 @@ export class DeviceGateway {
       if (message.op === "authenticate") {
         compatibility = handshakeFromHeader(message.protocol === undefined ? undefined : JSON.stringify(message.protocol));
         credential = String(message.credential ?? ""); const grant = authenticated();
-        deviceId = grant.deviceId; this.anonymous.delete(socket); this.options.onAuthenticated?.(origin);
-        return reply(id, { grant, compatibility, hostId: manager.snapshot().hostId, cursor: { epoch: bus.epoch, seq: bus.currentSeq } });
+        deviceId = grant.deviceId;
+        // Each sign-in moves this device's expiry to 30 days from now (0.6.4): only an unused device expires.
+        try { registry.touch(credential); } catch { /* signing in does not fail on it */ } this.anonymous.delete(socket); this.options.onAuthenticated?.(origin);
+        return reply(id, { grant: registry.authenticate(credential) ?? grant, compatibility, hostId: manager.snapshot().hostId, cursor: { epoch: bus.epoch, seq: bus.currentSeq } });
       }
       if (message.op === "unsubscribe") { releaseEvents?.(); releaseEvents = undefined; return; }
       // The heartbeat (0.6.4): an answer says only that this link is alive; nothing is read or granted.
@@ -308,7 +317,7 @@ export class DeviceGateway {
         // Subscribe before yielding; append replay and new events to one ordered queue.
         let delivery = Promise.resolve();
         for (const event of events) delivery = delivery.then(() => emit(event));
-        releaseEvents = bus.subscribe(event => { delivery = delivery.then(() => emit(event)).catch(() => { socket.close(4001, "event connection ended"); stop(); }); });
+        releaseEvents = bus.subscribe(event => { delivery = delivery.then(() => emit(event)).catch(() => { if (!closed) end(registry.ended(credential) ?? "changed"); }); });
         await send({ op: "cursor", cursor: { epoch: bus.epoch, seq: cursor!.seq } });
         return reply(id, { subscribed: true });
       }

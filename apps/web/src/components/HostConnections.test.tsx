@@ -141,6 +141,22 @@ it("R1: a connected device's projects are changed on this PC without pairing aga
   expect(setScope).toHaveBeenLastCalledWith("device-every", { allProjects: false, workIds: ["work-b"] });
 });
 
+it("R4: when the PC ended this device's approval, 「다시 승인 요청」 leads to a new link, without the Tailscale line", async () => {
+  const f = fixture(true, { snapshot: { phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." } });
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} localAvailable={false} onClose={() => {}} />); });
+  expect(screen.getByRole("status", { name: "" }).textContent ?? "").toContain("이 기기의 승인이 만료되었습니다.");
+  expect(document.body.textContent).not.toMatch(/테일스케일이 켜져 있는지/);
+  fireEvent.click(screen.getByRole("button", { name: "다시 승인 요청" }));
+  expect(document.activeElement).toBe(screen.getByLabelText("연결 링크"));
+  expect(screen.getByText(/PC의 기기 연결에서 새 연결 QR이나 링크를 만들어/)).toBeTruthy();
+});
+
+it("R4: the approval says an unused device's approval ends after 30 days", async () => {
+  const f = fixture();
+  await act(async () => { render(<HostConnections open api={f.api} controller={f.controller} onClose={() => {}} />); });
+  expect(screen.getByText("30일 동안 연결하지 않으면 승인이 끝납니다. 쓰는 동안에는 끝나지 않습니다.")).toBeTruthy();
+});
+
 // ── M01: the phone stays approved, the same phone registers again, no address a phone can reach ──
 
 async function open(f: ReturnType<typeof fixture>, props: Partial<Parameters<typeof HostConnections>[0]> = {}) {
@@ -197,7 +213,7 @@ it("tells the owner before approving that the device will stay connected, and sh
   await open(f);
   // Said as what the device declared, with the bounds the PC really enforces.
   const banner = within(screen.getByRole("form", { name: "새 태블릿 연결 승인" })).getByText(/이 기기는 연결을 기억하겠다고 알려 왔습니다/);
-  expect(banner.textContent).toContain("30일이 지나거나 연결을 끊기 전까지");
+  expect(banner.textContent).toContain("30일 동안 쓰지 않거나 연결을 끊기 전까지");
   const kept = screen.getByText("내 휴대폰").closest("li")!, plain = screen.getByText("회의실 PC").closest("li")!;
   const line = within(kept).getByText(/연결을 기억하겠다고 알린 기기/).textContent!;
   expect(line).toContain(new Date(since).toLocaleString("ko-KR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));

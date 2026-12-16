@@ -102,7 +102,9 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
   const [link, setLink] = useState(initialOffer), [deviceName, setDeviceName] = useState("");
   const [scanOpen, setScanOpen] = useState(false), [remember, setRemember] = useState(false);
   const [otherOpen, setOtherOpen] = useState(false);
-  const network = useRef<HTMLDetailsElement>(null), publicAddress = useRef<HTMLInputElement>(null);
+  const network = useRef<HTMLDetailsElement>(null), publicAddress = useRef<HTMLInputElement>(null), linkInput = useRef<HTMLTextAreaElement>(null);
+  // 다시 승인 요청 (0.6.4): the PC ended this device's approval; a new one starts from a new link made on the PC.
+  const askAgain = () => { setOtherOpen(true); setError(""); setNotice("PC의 기기 연결에서 새 연결 QR이나 링크를 만들어, 찍거나 아래에 붙여 넣은 뒤 ‘연결 요청’을 누르세요."); requestAnimationFrame(() => linkInput.current?.focus()); linkInput.current?.focus(); };
   // Remembering is asked of a browser only; the desktop app's keychain always keeps the credential.
   const canRemember = snapshot.canRemember === true;
   // Plain http is not a secure context: the browser withholds the camera and notifications there.
@@ -209,7 +211,7 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
         setScanOpen(false);
         void perform("connect", () => controller.connectOffer(link.trim(), deviceName.trim(), { remember: remember && canRemember }), () => { setLink(""); setNotice("그 PC에 연결했습니다."); });
       }}>
-        <label>연결 링크<textarea value={link} onChange={event => setLink(event.target.value)} placeholder="그 PC에서 만든 연결 링크를 붙여넣으세요" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={!!busy || connecting} required /></label>
+        <label>연결 링크<textarea ref={linkInput} value={link} onChange={event => setLink(event.target.value)} placeholder="그 PC에서 만든 연결 링크를 붙여넣으세요" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={!!busy || connecting} required /></label>
         <label>이 기기의 이름<input value={deviceName} onChange={event => setDeviceName(event.target.value)} placeholder="예: 내 휴대폰" autoComplete="off" maxLength={80} disabled={!!busy || connecting} required /></label>
         {preview ? <details className="settings-path"><summary>연결할 PC 확인</summary><code>{`PC ${preview.hostId}\n공개키 ${preview.daemonPublicKeyB64}`}</code></details> : null}
         {snapshot.credentialStorage === "session" ? <>
@@ -317,6 +319,7 @@ export function HostConnectionsPanel({ api, controller, localLabel = "현재 PC"
 
   return <div className="host-connections-panel">
     <p className="host-connections-phase" role="status">{!localAvailable && snapshot.phase === "local" ? "연결할 PC를 고르세요." : `${PHASE_LABELS[snapshot.phase]}${snapshot.message ? `: ${snapshot.message}` : ""}`}</p>
+    {snapshot.ended ? <div className="host-connection-actions"><button type="button" className="button small" onClick={askAgain}>다시 승인 요청</button></div> : null}
     {error ? <p className="host-connections-error" role="alert">{error}</p> : null}
     {notice ? <p className="host-connections-notice" role="status">{notice}</p> : null}
     {localAvailable ? <>
@@ -363,7 +366,7 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
     event.preventDefault(); if (!busy && !expired && confirmed && covered && permissions.length) onApprove({ permissions, workIds: scope.allProjects ? [] : selected, ...(scope.allProjects ? { allProjects: true } : {}), ...(removing.length ? { replaces: removing } : {}) });
   }}>
     <div className="host-connection-section-head"><strong>{request.name}</strong><span>{request.platform ?? "기기 종류 모름"}</span></div>
-    {request.remember ? <NoteBanner label="연결을 기억하겠다고 알린 기기">이 기기는 연결을 기억하겠다고 알려 왔습니다. 승인하면 30일이 지나거나 연결을 끊기 전까지 다시 승인 없이 연결할 수 있습니다.</NoteBanner> : null}
+    {request.remember ? <NoteBanner label="연결을 기억하겠다고 알린 기기">이 기기는 연결을 기억하겠다고 알려 왔습니다. 승인하면 30일 동안 쓰지 않거나 연결을 끊기 전까지 다시 승인 없이 연결할 수 있습니다.</NoteBanner> : null}
     <div className="host-connection-verification"><span>휴대폰에 나온 숫자와 같은지 보세요</span><strong>{request.verificationCode}</strong><small>{expired ? "시간이 지난 요청입니다. 휴대폰에서 다시 요청하세요." : `${time(request.expiresAt)}까지 승인할 수 있습니다`}</small></div>
     <fieldset disabled={busy || expired}>
       <label className="host-connection-check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />새 기기에도 같은 확인번호가 표시되는 것을 확인했습니다</label>
@@ -377,7 +380,7 @@ function PendingDevice({ request, projects, devices, busy, now, onApprove, onRej
           : "이름이 같은 기기입니다. 같은 기기인지는 알 수 없습니다. "}고른 항목은 승인과 함께 목록에서 지워지고 그 기기의 연결은 끊깁니다. 이전 권한은 넘겨받지 않습니다.</p>
       </fieldset> : null}
     </fieldset>
-    <p className="muted">승인한 권한은 30일 뒤 끝납니다.</p>
+    <p className="muted">30일 동안 연결하지 않으면 승인이 끝납니다. 쓰는 동안에는 끝나지 않습니다.</p>
     <div className="host-connection-actions"><button type="button" className="button small" disabled={busy} onClick={onReject}>거절</button><button type="submit" className="button primary small" disabled={busy || expired || !confirmed || !covered || !permissions.length}>선택한 범위로 승인</button></div>
   </form>;
 }

@@ -285,6 +285,36 @@ export class DeviceRegistry {
     return structuredClone(stored.grant);
   }
 
+  /**
+   * A device signed in (or is still connected): its expiry moves to 30 days from now (0.6.4, sliding), so only a
+   * device nobody uses runs out. No expiry stays none, a later one is not shortened, and an ended approval stays
+   * ended. Written at most once an hour per device; announces nothing (a live connection is not touched).
+   */
+  touch(credential: string): void {
+    if (this.closed) return;
+    const grant = this.authenticate(credential);
+    if (!grant || grant.expiresAt === null) return;
+    const now = this.now(), until = now + DEFAULT_GRANT_TTL;
+    if (until - grant.expiresAt < 60 * 60_000) return;
+    const next = structuredClone(this.state), stored = this.device(next, grant.deviceId);
+    stored.grant.expiresAt = until;
+    this.commit(next);
+  }
+
+  /**
+   * Why a credential no longer signs in: "expired" only when it is still this device's own current credential and
+   * its time ran out; "revoked" for anything else that fails (revoked, removed, replaced, rotated or never valid), so
+   * a guessed credential learns nothing. null while it still signs in.
+   */
+  ended(credential: string): "expired" | "revoked" | null {
+    if (this.authenticate(credential)) return null;
+    const match = typeof credential === "string" ? /^wbd\.([a-f0-9-]{36})\.([1-9][0-9]{0,9})\.([A-Za-z0-9_-]{43})$/.exec(credential) : null;
+    const stored = match ? this.state.devices.find((entry) => entry.grant.deviceId === match[1]) : undefined;
+    const own = !!stored && stored.grant.revokedAt === null && stored.grant.credentialVersion === Number(match![2])
+      && !!stored.credentialHash && this.matches(stored.credentialHash, "credential", credential);
+    return own && stored!.grant.expiresAt !== null && stored!.grant.expiresAt <= this.now() ? "expired" : "revoked";
+  }
+
   update(deviceId: string, input: DeviceApproval): DeviceGrant {
     this.requireOpen();
     const now = this.now(), next = structuredClone(this.state), stored = this.device(next, deviceId);

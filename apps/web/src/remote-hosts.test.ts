@@ -255,3 +255,51 @@ it("R2: with this PC shown (no other PC chosen) there is nothing to check", asyn
   expect(await connections.check()).toBe(false);
   stop();
 });
+
+// ── 0.6.4 track R4: the right words when the PC ends the link ──
+
+function tailnet() {
+  const data = { v: 2, serverId: "desk", daemonPublicKeyB64: KEY, relay: { endpoint: "desk.tail1a2b.ts.net:443", useTls: true }, minimumSecurityMode: "protected",
+    workbench: { version: 1, endpoint: "wss://desk.tail1a2b.ts.net/workbench", offerId: "offer-1", token: "single-use-token-0123456789", expiresAt: Date.now() + 60_000, label: "연구실 PC" } };
+  return "https://desk.tail1a2b.ts.net/#offer=" + Buffer.from(JSON.stringify(data)).toString("base64url");
+}
+async function connectedOverTailnet() {
+  const live = pc({ rememberedAt: 1_000 }); let report: ((status: { status: string; code?: string; reason?: string }) => void) | undefined;
+  live.onStatus.mockImplementation(((listener: typeof report) => { report = listener; return () => {}; }) as never);
+  const connections = tab(live);
+  await connections.connectOffer(tailnet(), "연구실 노트북", { remember: true });
+  return { connections, report: (status: { status: string; code?: string; reason?: string }) => report!(status) };
+}
+
+it("R4: an approval that ran out says so, offers a new approval and drops the dead credential — not the Tailscale line", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  expect(everything(localStorage)).toContain(CREDENTIAL);
+  report({ status: "disconnected", code: "device_expired" });
+  await Promise.resolve();
+  expect(connections.getSnapshot()).toMatchObject({ phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." });
+  await vi.waitFor(() => expect(everything(localStorage)).not.toContain(CREDENTIAL));
+});
+
+it("R4: an approval the PC took back says so", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  report({ status: "disconnected", code: "device_revoked" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "error", ended: "revoked", message: "PC에서 이 기기의 승인을 거두었습니다." });
+});
+
+it("R4: a changed approval says it reconnects, and the Tailscale line is kept for a network failure only", async () => {
+  const { connections, report } = await connectedOverTailnet();
+  report({ status: "disconnected", code: "grant_changed" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "connecting", message: "승인 범위가 바뀌었습니다. 다시 연결합니다." });
+  expect(connections.getSnapshot().ended).toBeUndefined();
+  report({ status: "connected", authenticated: true } as never);
+  report({ status: "disconnected", code: "remote_disconnected" });
+  expect(connections.getSnapshot()).toMatchObject({ phase: "offline", message: expect.stringContaining("테일스케일이 켜져 있는지") });
+});
+
+it("R4: choosing a PC whose approval ran out says it ran out", async () => {
+  await tab(pc({ rememberedAt: 1_000 })).connectOffer(link(), "내 휴대폰", { remember: true });
+  sessionStorage.clear();
+  const ended = tab(pc({ connect: async () => { throw Object.assign(new Error("이 기기의 승인이 만료되었습니다."), { status: 401, code: "DEVICE_EXPIRED" }); } }));
+  await expect(ended.selectHost("desk")).rejects.toThrow();
+  expect(ended.getSnapshot()).toMatchObject({ phase: "error", ended: "expired", message: "이 기기의 승인이 만료되었습니다." });
+});
