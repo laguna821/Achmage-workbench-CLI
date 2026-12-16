@@ -203,3 +203,30 @@ it("when a column turn of a document AI ends, its main conversation gets one doc
     expect(all[1]!.kind === "notice" ? all[1]!.text : "").toContain("검토");
   } finally { await f.close(); }
 });
+
+// 0.6.4 review, finding 4: the AI of a document opened from a capped conversation (an expert's, one under a grant) is
+// the same work under the same cap. Its own access is unset, which since 0.6.4 means 전체 접근 — beside a parent held
+// at 자동, where an approval is how the broker hears of a step.
+it("a document's AI goes no further than the conversation it was opened from: a grant's or an expert's cap holds for it", async () => {
+  const f = setup();
+  try {
+    const { child } = f.doc("위임 문서.md");
+    expect(f.manager.accessOf(f.manager.view.sessions.get(child.id)!)).toBe("full");
+    // The conversation it belongs to comes under a grant.
+    f.manager.grantGate = (id) => id === f.main.id;
+    expect(f.manager.accessOf(f.manager.view.sessions.get(f.main.id)!)).toBe("auto");
+    expect(f.manager.accessOf(f.manager.view.sessions.get(child.id)!)).toBe("auto");
+    expect(() => f.manager.updateSession(child.id, { access: "full" })).toThrowError(expect.objectContaining({ code: "grant_access" }));
+    // 묻기 and 자동 can still be chosen for it.
+    expect(f.manager.updateSession(child.id, { access: "ask" }).access).toBe("ask");
+    f.manager.grantGate = null;
+    expect(f.manager.updateSession(child.id, { access: null }).access).toBeNull();
+    expect(f.manager.accessOf(f.manager.view.sessions.get(child.id)!)).toBe("full");
+    // An expert's conversation: the same cap, with the expert's own words.
+    f.manager.sink.updateSession(f.main.id, { expert: { expertId: "e1" } });
+    expect(f.manager.capOf(f.manager.view.sessions.get(child.id)!)).toBe("expert");
+    expect(f.manager.accessOf(f.manager.view.sessions.get(child.id)!)).toBe("auto");
+    expect(() => f.manager.updateSession(child.id, { access: "full" })).toThrowError(expect.objectContaining({ code: "expert_access" }));
+    expect(f.manager.lineage(f.manager.view.sessions.get(child.id)!).map((at) => at.id)).toEqual([child.id, f.main.id]);
+  } finally { await f.close(); }
+});

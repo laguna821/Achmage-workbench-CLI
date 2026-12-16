@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { Artifact, Session, Work } from "@workbench/contracts";
 import { initialState } from "../../state.ts";
 import type { Row } from "../../tree.ts";
-import { TreeRow, type RowContext } from "./rows.tsx";
+import { TreeRow, sectionLead, type RowContext } from "./rows.tsx";
 import { LinkContext, type LinkApi } from "../../links.ts";
 
 afterEach(cleanup);
@@ -142,5 +142,22 @@ describe("W2: a row's kind", () => {
     expect(label.textContent).toBe(long.name);
     const title = container.querySelector<HTMLElement>('[data-row-id="doc"]')!.title;
     expect(title.split("\n").slice(0, 2)).toEqual([long.name, "발표"]);
+  });
+});
+
+// 0.6.4 review, finding 6: since a document's AI is drawn with its document (W1), an AI that waits for an approval can
+// sit inside the folded 「AI 작업 산출물」; the folded section must still say so.
+describe("what a folded section says of its rows", () => {
+  const artifact = { id: "doc", workId: "w", name: "계획.md", path: "/w/계획.md", format: "markdown", revision: 1 } as Artifact;
+  const work = { id: "w", title: "강의" } as Work;
+  const agent = (status: Session["status"]) => ({ id: `a-${status}`, workId: "w", provider: "codex", purpose: "계획.md · 문서 AI", status, queued: [], documentAgent: { artifactId: "doc", parentSessionId: null } }) as unknown as Session;
+  const docRow = (agents: Session[]): Row => ({ type: "doc", id: "doc", depth: 2, artifact, work, agents });
+  it("the most pressing state of a document's AI shows through, and nothing is said for one that is idle or done", () => {
+    expect(sectionLead([docRow([agent("awaitingApproval")])], null)?.id).toBe("attention");
+    expect(sectionLead([docRow([agent("idle")])], null)).toBeNull();
+    expect(sectionLead([docRow([])], null)).toBeNull();
+    // A running one says it runs; one that waits for the person outranks it.
+    expect(sectionLead([docRow([agent("running")])], null)?.id).toBe("running");
+    expect(sectionLead([docRow([agent("running")]), docRow([agent("awaitingApproval")])], null)?.id).toBe("attention");
   });
 });

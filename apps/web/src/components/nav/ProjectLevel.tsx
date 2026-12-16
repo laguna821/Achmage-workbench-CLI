@@ -6,8 +6,7 @@ import type { NavSectionId, Work } from "@workbench/contracts";
 import { workPages, type Row } from "../../tree.ts";
 import { Icon } from "../Icon.tsx";
 import { folderPath, insideSections } from "./model.ts";
-import { TreeRow, leadAgentState, rowLabel, sessionState, type RowContext } from "./rows.tsx";
-import { leadState } from "../../row-state.ts";
+import { TreeRow, rowLabel, sectionLead, type RowContext } from "./rows.tsx";
 import { LinkLines } from "../LinkSidebar.tsx";
 import type { NavShared } from "./shared.ts";
 import { ListEmpty } from "./Lists.tsx";
@@ -81,10 +80,7 @@ export function ProjectLevel({ shared, work, query, setQuery, onBack }: {
     // About 100 rows, then "N개 더 보기" (tech review P1); the row on screen always shows; finding searches all.
     const { shown, hidden } = capRows(rows.filter(match), LIST_SHOWN, Boolean(allIn[id]), (row) => row.id === shared.visibleSessionId || row.id === shared.currentDocId);
     // Folded, a section still says where the person is and its most pressing state (as the 문서 row did).
-    const lead = leadState(rows, (row) => {
-      const state = row.type === "session" ? sessionState(row.session, shared.visibleSessionId) : row.type === "doc" ? (leadAgentState(row.agents, shared.visibleSessionId)?.state ?? null) : null;
-      return state && state.id !== "done" && state.id !== "queued" ? state : null;
-    })?.state ?? null;
+    const lead = sectionLead(rows, shared.visibleSessionId);
     const here = folded && rows.some((row) => row.id === shared.visibleSessionId || row.id === shared.currentDocId);
     return (
       <InsideSection key={id} id={id} label={label} count={rows.length} folded={folded} here={here} lead={lead}

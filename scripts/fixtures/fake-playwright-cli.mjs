@@ -142,6 +142,8 @@ switch (command) {
     break;
   }
   default:
+    // A click that leads to another site (FAKE_PWCLI_CLICK_GOES=<url>): the page is somewhere else afterwards.
+    if (command === "click" && process.env.FAKE_PWCLI_CLICK_GOES) { state.url = new URL(process.env.FAKE_PWCLI_CLICK_GOES).href; state.title = titleOf(state.url); }
     console.log(`### Ran Playwright code\n\`\`\`js\nawait page.${command}(${rest.slice(1).map((arg) => JSON.stringify(arg)).join(", ")});\n\`\`\`\n${page(state)}`);
 }
 writeFileSync(stateFile, JSON.stringify(state));

@@ -142,6 +142,19 @@ export type RowContext = {
 /** A conversation's state for a row: its one state (row-state.ts), the one on screen never "새 답". */
 export const sessionState = (session: Session, visibleSessionId: string | null) => rowState(session, { onScreen: session.id === visibleSessionId });
 
+/**
+ * What a folded section says of its rows: the most pressing state among them — a conversation's own, or that of a
+ * document's AI — and nothing for 완료 or 대기열 (they are no reason to open it). Used by every section of a project,
+ * 「AI 작업 산출물」 too: since a document's AI is drawn with its document (0.6.4 W1), one that waits for an approval
+ * can sit inside that folded section.
+ */
+export function sectionLead(rows: Row[], visibleSessionId: string | null): RowStateInfo | null {
+  return leadState(rows, (row) => {
+    const state = row.type === "session" ? sessionState(row.session, visibleSessionId) : row.type === "doc" ? (leadAgentState(row.agents, visibleSessionId)?.state ?? null) : null;
+    return state && state.id !== "done" && state.id !== "queued" ? state : null;
+  })?.state ?? null;
+}
+
 export { StateMark } from "../StateMark.tsx";
 
 export function TreeRow({ row, ctx }: { row: Row; ctx: RowContext }) {

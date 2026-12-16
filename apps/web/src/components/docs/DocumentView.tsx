@@ -1,3 +1,4 @@
+import { cappedHere, shownAccess } from "../../session-cap.ts";
 import { StaleProposal } from "./StaleProposal.tsx";
 import type { ProposalMergePreview } from "@workbench/contracts";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -594,7 +595,18 @@ export default function DocumentView({
   // Load the latest revision; recover a draft the app kept if the window closed before saving.
   const load = useCallback(async (recoverDraft = true) => {
     if (!textual) return;
+    // What the view shows when the read begins.
+    const shownAtStart = latestText.current;
     const result = await api.artifactText(artifactId);
+    // 0.6.4 review (finding 5): a re-read that follows a newer revision can arrive while the person is already typing
+    // — after the rich editor the source view shows the kept copy first, and a large file is slow to read. What was
+    // typed meanwhile is theirs: it stays, against the revision it was typed on, and the newer revision is a conflict
+    // to settle (as when another window saved under unsaved edits). The first read of a tab has nothing typed yet.
+    if (!recoverDraft && latestText.current !== shownAtStart) {
+      setConflict({ code: "revision_conflict", message: `다른 곳에서 새 판(${revisionWord(result.revision)})이 생겼습니다. 내 편집은 그대로 두었습니다.` });
+      setSaveState("conflict");
+      return;
+    }
     setBase({ revision: result.revision, text: result.text });
     if ((artifact?.format === "xmind" || artifact?.format === "epub")) {
       setText(result.text); setSaveState("idle"); setConflict(null); return;
@@ -1583,7 +1595,7 @@ export default function DocumentView({
           enterWhileBusy={enterWhileBusyOf(state.prefs)}
           onStop={session && onStop ? () => onStop(session) : undefined}
           left={session && onAccess && !handoffTo
-            ? <AccessPicker provider={session.provider} value={accessFor(session.provider, session.access, state.prefs, state.providers[session.provider]?.configuredAccess)} allowFull={!session.expert && !session.ask} onChange={(mode) => onAccess(session, mode)} />
+            ? <AccessPicker provider={session.provider} value={shownAccess(accessFor(session.provider, session.access, state.prefs, state.providers[session.provider]?.configuredAccess), cappedHere(state.sessions, session))} allowFull={!cappedHere(state.sessions, session)} onChange={(mode) => onAccess(session, mode)} />
             : undefined}
           header={
             <div className="doc-chips">
