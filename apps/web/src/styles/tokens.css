@@ -1429,3 +1429,26 @@
   --fin-lit-12: oklch(100% 0 0 / 0.35);
   --fin-lit-13: oklch(100% 0 0 / 0.9);
 }
+
+/* HIG concept skin hooks: let hig-concept.css supply gradients and rims to mapped controls via custom properties. */
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) :is(.button.primary, .icon-button.primary, .hk-btn--filled):not(:hover, :active, :disabled, [aria-disabled="true"], [aria-invalid="true"]),
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] :is(.button.primary, .icon-button.primary, .hk-btn--filled):not(:hover, :active, :disabled, [aria-disabled="true"], [aria-invalid="true"]),
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] :is(.button.primary, .icon-button.primary, .hk-btn--filled):not(:hover, :active, :disabled, [aria-disabled="true"], [aria-invalid="true"]) {
+  background-image: var(--hig-key-grad, none);
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
+  background-image: var(--hig-row-grad, none);
+  box-shadow: var(--hig-row-shadow, var(--fin-rim));
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active,
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active {
+  background-image: var(--hig-tab-grad, none);
+  box-shadow: var(--hig-tab-shadow, none);
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .group-tabs .group-tab:not(.active):hover {
+  background-color: var(--hig-wash-2, var(--hover));
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) :is(.hk-seg, .segmented) {
+  box-shadow: var(--hig-tray-shadow, var(--fin-ctl-rim));
+}

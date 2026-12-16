@@ -1,5 +1,5 @@
-/* One paint-contained wallpaper per window. The body panel takes its paper, ink, hairlines and accent from the active
-   HIG palette; embedded document editors (iframes) keep their own surfaces. */
+/* One paint-contained wallpaper per window. The body panel takes its paper, ink, hairlines, hues and washes
+   from the active HIG palette; embedded document editors (iframes) keep their own surfaces. */
 :root[data-finish="hig"] .app {
   position: relative;
   isolation: isolate;
@@ -48,89 +48,156 @@
 /* Hand down the active HIG palette to every .look-scope (appearance.ts lookStyle inline var(--palette-look-*))
    independently per mode, so the body panel, composer, menus and mixed light/dark panes share one colour system. */
 :root[data-finish="hig"][data-finish="hig"][data-hig-light][data-hig-light] {
-  --palette-look-light-sheet: color-mix(in srgb, var(--hig-light-paper) 34%, var(--fin-lit-1));
-  --palette-look-light-field: color-mix(in srgb, var(--hig-light-paper) 14%, var(--fin-lit-1));
-  --palette-look-light-well: color-mix(in srgb, var(--hig-light-paper) 68%, var(--hig-light-tint));
+  --palette-look-light-sheet: color-mix(in srgb, var(--hig-light-paper) 56%, var(--fin-lit-1));
+  --palette-look-light-field: color-mix(in srgb, var(--hig-light-paper) 18%, var(--fin-lit-1));
+  --palette-look-light-well: color-mix(in srgb, var(--hig-light-paper) 66%, var(--hig-light-glow));
   --palette-look-light-ink: var(--hig-light-ink);
-  --palette-look-light-muted: color-mix(in srgb, var(--hig-light-ink) 76%, var(--hig-light-paper));
-  --palette-look-light-rule: color-mix(in srgb, var(--hig-light-ink) 12%, color-mix(in srgb, var(--hig-light-paper) 34%, var(--fin-lit-1)));
+  --palette-look-light-muted: color-mix(in srgb, var(--hig-light-ink) 85%, var(--hig-light-paper));
+  --palette-look-light-rule: color-mix(in srgb, var(--hig-light-ink) 13%, color-mix(in srgb, var(--hig-light-paper) 56%, var(--fin-lit-1)));
 }
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark][data-hig-dark] {
-  --palette-look-dark-paper: color-mix(in srgb, var(--hig-dark-tint) 97%, var(--hig-dark-ink));
-  --palette-look-dark-sheet: color-mix(in srgb, var(--hig-dark-tint) 94%, var(--hig-dark-ink));
-  --palette-look-dark-field: color-mix(in srgb, var(--hig-dark-tint) 91%, var(--hig-dark-ink));
-  --palette-look-dark-well: var(--hig-dark-tint);
+  --palette-look-dark-paper: color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, var(--hig-dark-paper) 88%, var(--hig-dark-tint)) 90%, var(--hig-dark-glow)) 97%, var(--hig-dark-ink));
+  --palette-look-dark-sheet: color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, var(--hig-dark-paper) 88%, var(--hig-dark-tint)) 90%, var(--hig-dark-glow)) 97%, var(--hig-dark-ink)) 97%, var(--hig-dark-ink));
+  --palette-look-dark-field: color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, var(--hig-dark-paper) 88%, var(--hig-dark-tint)) 90%, var(--hig-dark-glow)) 97%, var(--hig-dark-ink)) 97%, var(--hig-dark-ink)) 96%, var(--hig-dark-ink));
+  --palette-look-dark-well: color-mix(in srgb, var(--hig-dark-paper) 72%, var(--hig-dark-tint));
   --palette-look-dark-ink: var(--hig-dark-ink);
-  --palette-look-dark-muted: color-mix(in srgb, var(--hig-dark-ink) 72%, var(--hig-dark-paper));
-  --palette-look-dark-rule: color-mix(in srgb, var(--hig-dark-ink) 14%, color-mix(in srgb, var(--hig-dark-tint) 94%, var(--hig-dark-ink)));
+  --palette-look-dark-muted: color-mix(in srgb, var(--hig-dark-ink) 78%, var(--hig-dark-paper));
+  --palette-look-dark-rule: color-mix(in srgb, var(--hig-dark-ink) 14%, color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, var(--hig-dark-paper) 88%, var(--hig-dark-tint)) 90%, var(--hig-dark-glow)) 97%, var(--hig-dark-ink)) 97%, var(--hig-dark-ink)));
 }
 
-/* Light material ladder (Backdrop -> Rail -> List -> Body) and derived surfaces in sRGB. */
+/* Light material ladder (Backdrop -> Rail -> List -> Body -> Field) with full-chroma stops, four hues and four washes. */
 :root[data-finish="hig"][data-finish="hig"][data-hig-light]:not([data-theme="dark"]),
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] :is(.pane, .look-scope)[data-theme="light"] {
   --hig-wall-ground: color-mix(in srgb, var(--hig-tint) 50%, var(--hig-edge));
-  --hig-wall-base: color-mix(in srgb, var(--hig-paper) 55%, var(--hig-tint));
-  --hig-wall-glow: color-mix(in srgb, var(--hig-glow) 72%, var(--hig-paper));
-  --hig-wall-tint: color-mix(in srgb, var(--hig-tint) 76%, var(--hig-paper));
-  --hig-wall-edge: color-mix(in srgb, var(--hig-edge) 76%, var(--hig-paper));
-  --hig-rail: color-mix(in srgb, var(--hig-paper) 56%, var(--hig-edge));
-  --hig-glass: var(--hig-paper);
-  --hig-body: color-mix(in srgb, var(--hig-paper) 34%, var(--fin-lit-1));
-  --hig-field: color-mix(in srgb, var(--hig-paper) 14%, var(--fin-lit-1));
-  --hig-well: color-mix(in srgb, var(--hig-paper) 68%, var(--hig-tint));
-  --hig-quiet: color-mix(in srgb, var(--hig-ink) 76%, var(--hig-paper));
-  --hig-hover: color-mix(in srgb, var(--hig-glass) 92%, var(--hig-ink));
-  --hig-press: color-mix(in srgb, var(--hig-glass) 85%, var(--hig-ink));
-  --hig-rail-hover: color-mix(in srgb, var(--hig-rail) 91%, var(--hig-ink));
-  --hig-rail-press: color-mix(in srgb, var(--hig-rail) 84%, var(--hig-ink));
-  --hig-current: color-mix(in srgb, var(--hig-glass) 84%, var(--hig-accent));
-  --hig-current-press: color-mix(in srgb, var(--hig-glass) 78%, var(--hig-accent));
+  --hig-wall-base: var(--hig-paper);
+  --hig-wall-glow: var(--hig-glow);
+  --hig-wall-tint: var(--hig-tint);
+  --hig-wall-edge: var(--hig-edge);
+  --hig-rail: color-mix(in srgb, var(--hig-paper) 70%, var(--hig-edge));
+  --hig-glass: color-mix(in srgb, var(--hig-paper) 84%, var(--hig-tint));
+  --hig-body: color-mix(in srgb, var(--hig-paper) 56%, var(--fin-lit-1));
+  --hig-field: color-mix(in srgb, var(--hig-paper) 18%, var(--fin-lit-1));
+  --hig-well: color-mix(in srgb, var(--hig-paper) 66%, var(--hig-glow));
+  --hig-capsule: color-mix(in srgb, var(--hig-paper) 44%, var(--fin-lit-1));
+  --hig-quiet: color-mix(in srgb, var(--hig-ink) 85%, var(--hig-paper));
+  --hig-hue-1: color-mix(in oklab, var(--hig-glow) 18%, var(--hig-ink));
+  --hig-hue-2: color-mix(in oklab, var(--hig-tint) 18%, var(--hig-ink));
+  --hig-hue-3: color-mix(in oklab, var(--hig-edge) 24%, var(--hig-ink));
+  --hig-hue-4: var(--hig-accent);
+  --hig-wash-1: color-mix(in srgb, var(--hig-glow) 56%, var(--hig-body));
+  --hig-wash-2: color-mix(in srgb, var(--hig-tint) 44%, var(--hig-body));
+  --hig-wash-3: color-mix(in srgb, var(--hig-edge) 26%, var(--hig-body));
+  --hig-wash-4: color-mix(in srgb, var(--hig-accent) 14%, var(--hig-body));
+  --hig-strip-a: color-mix(in srgb, var(--hig-wash-1) 46%, var(--hig-body));
+  --hig-strip-b: color-mix(in srgb, var(--hig-wash-2) 44%, var(--hig-body));
+  --hig-strip-c: color-mix(in srgb, var(--hig-wash-3) 42%, var(--hig-body));
+  --hig-pin-bg: color-mix(in srgb, var(--hig-body) 64%, var(--hig-wash-1));
+  --hig-empty-bg: color-mix(in srgb, var(--hig-glass) 56%, var(--hig-wash-1));
+  --hig-hover: color-mix(in srgb, var(--hig-glass) 91%, var(--hig-ink));
+  --hig-press: color-mix(in srgb, var(--hig-glass) 84%, var(--hig-ink));
+  --hig-rail-hover: color-mix(in srgb, var(--hig-rail) 90%, var(--hig-ink));
+  --hig-rail-press: color-mix(in srgb, var(--hig-rail) 83%, var(--hig-ink));
+  --hig-current: color-mix(in srgb, var(--hig-glass) 86%, var(--hig-accent));
+  --hig-current-press: color-mix(in srgb, var(--hig-glass) 79%, var(--hig-accent));
+  --hig-row-a: color-mix(in srgb, var(--hig-glass) 85%, var(--hig-accent));
+  --hig-row-b: color-mix(in srgb, var(--hig-glass) 72%, var(--hig-edge));
+  --hig-tab-a: color-mix(in srgb, var(--hig-body) 38%, var(--hig-glow));
+  --hig-tab-b: color-mix(in srgb, var(--hig-body) 76%, var(--hig-edge));
+  --hig-rail-tile-a: color-mix(in srgb, var(--hig-body) 36%, var(--hig-glow));
+  --hig-rail-tile-b: color-mix(in srgb, var(--hig-body) 52%, var(--hig-tint));
   --hig-on-key: var(--hig-body);
-  --hig-key-hover: color-mix(in srgb, var(--hig-accent) 86%, var(--hig-ink));
-  --hig-key-press: color-mix(in srgb, var(--hig-accent) 72%, var(--hig-ink));
-  --hig-rule: color-mix(in srgb, var(--hig-ink) 12%, var(--hig-body));
-  --hig-edge-line: color-mix(in srgb, var(--hig-ink) 57%, var(--hig-body));
-  --hig-accent-soft: color-mix(in srgb, var(--hig-accent) 13%, var(--hig-body));
-  --fin-rail-tint: color-mix(in srgb, var(--hig-rail) 84%, transparent);
-  --fin-glass-tint: color-mix(in srgb, var(--hig-glass) 88%, transparent);
-  --fin-capsule: color-mix(in srgb, var(--hig-glass) 92%, transparent);
-  --fin-capsule-hover: color-mix(in srgb, var(--hig-body) 96%, transparent);
+  --hig-key-a: var(--hig-accent);
+  --hig-key-b: color-mix(in oklab, var(--hig-accent) 62%, var(--hig-hue-3));
+  --hig-key-hover: color-mix(in oklab, var(--hig-accent) 84%, var(--hig-ink));
+  --hig-key-press: color-mix(in oklab, var(--hig-accent) 70%, var(--hig-ink));
+  --hig-rule: color-mix(in srgb, var(--hig-ink) 13%, var(--hig-body));
+  --hig-rule-edge: color-mix(in srgb, var(--hig-hue-3) 26%, var(--hig-body));
+  --hig-rule-tint: color-mix(in srgb, var(--hig-hue-2) 22%, var(--hig-body));
+  --hig-edge-line: color-mix(in srgb, var(--hig-ink) 68%, var(--hig-edge));
+  --hig-accent-soft: color-mix(in srgb, var(--hig-accent) 14%, var(--hig-body));
+  --fin-rail-tint: color-mix(in srgb, var(--hig-rail) 80%, transparent);
+  --fin-glass-tint: color-mix(in srgb, var(--hig-glass) 82%, transparent);
+  --fin-capsule: color-mix(in srgb, var(--hig-capsule) 84%, transparent);
+  --fin-capsule-hover: color-mix(in srgb, var(--hig-field) 94%, transparent);
   --fin-thumb: var(--hig-field);
   --fin-material: color-mix(in srgb, var(--hig-body) 92%, transparent);
 }
 
-/* Dark material ladder (Backdrop -> Rail -> List -> Body) and derived surfaces in sRGB. */
+/* Dark material ladder (Backdrop -> Rail -> List -> Body -> Field) with full-chroma stops, four hues and four washes. */
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark][data-theme="dark"],
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] :is(.pane, .look-scope)[data-theme="dark"] {
   --hig-wall-ground: var(--hig-paper);
   --hig-wall-base: var(--hig-paper);
-  --hig-wall-glow: color-mix(in srgb, var(--hig-glow) 52%, var(--hig-paper));
-  --hig-wall-tint: color-mix(in srgb, var(--hig-tint) 68%, var(--hig-paper));
-  --hig-wall-edge: color-mix(in srgb, var(--hig-edge) 54%, var(--hig-paper));
-  --hig-rail: color-mix(in srgb, var(--hig-paper) 42%, var(--hig-tint));
-  --hig-glass: color-mix(in srgb, var(--hig-tint) 97%, var(--hig-ink));
-  --hig-body: color-mix(in srgb, var(--hig-tint) 94%, var(--hig-ink));
-  --hig-field: color-mix(in srgb, var(--hig-tint) 91%, var(--hig-ink));
-  --hig-well: var(--hig-tint);
-  --hig-quiet: color-mix(in srgb, var(--hig-ink) 72%, var(--hig-paper));
-  --hig-hover: color-mix(in srgb, var(--hig-glass) 93%, var(--hig-ink));
-  --hig-press: color-mix(in srgb, var(--hig-glass) 87%, var(--hig-ink));
-  --hig-rail-hover: color-mix(in srgb, var(--hig-rail) 92%, var(--hig-ink));
-  --hig-rail-press: color-mix(in srgb, var(--hig-rail) 86%, var(--hig-ink));
+  --hig-wall-glow: var(--hig-glow);
+  --hig-wall-tint: var(--hig-tint);
+  --hig-wall-edge: var(--hig-edge);
+  --hig-rail: color-mix(in srgb, var(--hig-paper) 88%, var(--hig-tint));
+  --hig-glass: color-mix(in srgb, color-mix(in srgb, var(--hig-rail) 90%, var(--hig-glow)) 97%, var(--hig-ink));
+  --hig-body: color-mix(in srgb, var(--hig-glass) 97%, var(--hig-ink));
+  --hig-field: color-mix(in srgb, var(--hig-body) 96%, var(--hig-ink));
+  --hig-well: color-mix(in srgb, var(--hig-paper) 72%, var(--hig-tint));
+  --hig-capsule: color-mix(in srgb, var(--hig-body) 68%, var(--hig-paper));
+  --hig-quiet: color-mix(in srgb, var(--hig-ink) 78%, var(--hig-paper));
+  --hig-hue-1: color-mix(in oklab, var(--hig-glow) 24%, var(--hig-ink));
+  --hig-hue-2: color-mix(in oklab, var(--hig-tint) 22%, var(--hig-ink));
+  --hig-hue-3: color-mix(in oklab, var(--hig-edge) 28%, var(--hig-ink));
+  --hig-hue-4: var(--hig-accent);
+  --hig-wash-1: color-mix(in srgb, var(--hig-glow) 34%, var(--hig-body));
+  --hig-wash-2: color-mix(in srgb, var(--hig-tint) 46%, var(--hig-body));
+  --hig-wash-3: color-mix(in srgb, var(--hig-edge) 26%, var(--hig-body));
+  --hig-wash-4: color-mix(in srgb, var(--hig-accent) 16%, var(--hig-body));
+  --hig-strip-a: color-mix(in srgb, var(--hig-wash-1) 44%, var(--hig-body));
+  --hig-strip-b: color-mix(in srgb, var(--hig-wash-2) 44%, var(--hig-body));
+  --hig-strip-c: color-mix(in srgb, var(--hig-wash-3) 42%, var(--hig-body));
+  --hig-pin-bg: color-mix(in srgb, var(--hig-body) 64%, var(--hig-wash-1));
+  --hig-empty-bg: color-mix(in srgb, var(--hig-glass) 60%, var(--hig-wash-1));
+  --hig-hover: color-mix(in srgb, var(--hig-glass) 92%, var(--hig-ink));
+  --hig-press: color-mix(in srgb, var(--hig-glass) 86%, var(--hig-ink));
+  --hig-rail-hover: color-mix(in srgb, var(--hig-rail) 90%, var(--hig-ink));
+  --hig-rail-press: color-mix(in srgb, var(--hig-rail) 84%, var(--hig-ink));
   --hig-current: color-mix(in srgb, var(--hig-glass) 84%, var(--hig-accent));
-  --hig-current-press: color-mix(in srgb, var(--hig-glass) 79%, var(--hig-accent));
+  --hig-current-press: color-mix(in srgb, var(--hig-glass) 78%, var(--hig-accent));
+  --hig-row-a: color-mix(in srgb, var(--hig-glass) 83%, var(--hig-accent));
+  --hig-row-b: color-mix(in srgb, var(--hig-glass) 70%, var(--hig-edge));
+  --hig-tab-a: color-mix(in srgb, var(--hig-body) 58%, var(--hig-glow));
+  --hig-tab-b: color-mix(in srgb, var(--hig-body) 74%, var(--hig-edge));
+  --hig-rail-tile-a: color-mix(in srgb, var(--hig-rail) 44%, var(--hig-glow));
+  --hig-rail-tile-b: color-mix(in srgb, var(--hig-rail) 62%, var(--hig-edge));
   --hig-on-key: var(--hig-paper);
-  --hig-key-hover: color-mix(in srgb, var(--hig-accent) 88%, var(--hig-ink));
-  --hig-key-press: color-mix(in srgb, var(--hig-accent) 84%, var(--hig-paper));
+  --hig-key-a: var(--hig-accent);
+  --hig-key-b: color-mix(in oklab, var(--hig-accent) 62%, var(--hig-hue-3));
+  --hig-key-hover: color-mix(in oklab, var(--hig-accent) 86%, var(--hig-ink));
+  --hig-key-press: color-mix(in oklab, var(--hig-accent) 86%, var(--hig-paper));
   --hig-rule: color-mix(in srgb, var(--hig-ink) 14%, var(--hig-body));
-  --hig-edge-line: color-mix(in srgb, var(--hig-ink) 52%, var(--hig-body));
-  --hig-accent-soft: color-mix(in srgb, var(--hig-accent) 14%, var(--hig-body));
-  --fin-rail-tint: color-mix(in srgb, var(--hig-rail) 84%, transparent);
-  --fin-glass-tint: color-mix(in srgb, var(--hig-glass) 88%, transparent);
-  --fin-capsule: color-mix(in srgb, var(--hig-body) 86%, transparent);
-  --fin-capsule-hover: color-mix(in srgb, var(--hig-field) 92%, transparent);
-  --fin-thumb: color-mix(in srgb, var(--hig-ink) 12%, var(--hig-body));
+  --hig-rule-edge: color-mix(in srgb, var(--hig-hue-3) 26%, var(--hig-body));
+  --hig-rule-tint: color-mix(in srgb, var(--hig-hue-2) 22%, var(--hig-body));
+  --hig-edge-line: color-mix(in srgb, var(--hig-ink) 56%, var(--hig-edge));
+  --hig-accent-soft: color-mix(in srgb, var(--hig-accent) 16%, var(--hig-body));
+  --fin-rail-tint: color-mix(in srgb, var(--hig-rail) 74%, transparent);
+  --fin-glass-tint: color-mix(in srgb, var(--hig-glass) 78%, transparent);
+  --fin-capsule: color-mix(in srgb, var(--hig-capsule) 80%, transparent);
+  --fin-capsule-hover: color-mix(in srgb, var(--hig-field) 90%, transparent);
+  --fin-thumb: color-mix(in srgb, var(--hig-ink) 14%, var(--hig-body));
   --fin-material: color-mix(in srgb, var(--hig-field) 90%, transparent);
+}
+
+/* Perceptual hue siblings: keep each chip's exact hue and chroma at a guaranteed readable lightness
+   (achromatic palettes stay achromatic because chroma is scaled, never floored). */
+@supports (color: oklch(from red l c h)) {
+  /* Light perceptual hues */
+  :root[data-finish="hig"][data-finish="hig"][data-hig-light]:not([data-theme="dark"]),
+  :root[data-finish="hig"][data-finish="hig"][data-hig-light] :is(.pane, .look-scope)[data-theme="light"] {
+    --hig-hue-1: oklch(from var(--hig-glow) 0.42 min(calc(c * 1.35), 0.14) h);
+    --hig-hue-2: oklch(from var(--hig-tint) 0.42 min(calc(c * 1.35), 0.14) h);
+    --hig-hue-3: oklch(from var(--hig-edge) 0.42 min(calc(c * 1.15), 0.14) h);
+  }
+  /* Dark perceptual hues */
+  :root[data-finish="hig"][data-finish="hig"][data-hig-dark][data-theme="dark"],
+  :root[data-finish="hig"][data-finish="hig"][data-hig-dark] :is(.pane, .look-scope)[data-theme="dark"] {
+    --hig-hue-1: oklch(from var(--hig-glow) 0.83 min(calc(c * 1.25), 0.14) h);
+    --hig-hue-2: oklch(from var(--hig-tint) 0.83 min(calc(c * 1.30), 0.14) h);
+    --hig-hue-3: oklch(from var(--hig-edge) 0.83 min(calc(c * 1.15), 0.14) h);
+  }
 }
 
 /* Unified semantic tokens: one colour system across backdrop, rail, list, top bar, usage line and body panel. */
@@ -143,12 +210,12 @@
   --color-paper-3: var(--hig-well);
   --color-field: var(--hig-field);
   --color-ink: var(--hig-ink);
-  --color-ink-2: color-mix(in srgb, var(--hig-ink) 86%, var(--hig-paper));
+  --color-ink-2: color-mix(in srgb, var(--hig-ink) 88%, var(--hig-paper));
   --color-muted: var(--hig-quiet);
   --color-faint: var(--hig-quiet);
   --color-rule: var(--hig-rule);
   --color-edge: var(--hig-edge-line);
-  --rule-ink: color-mix(in srgb, var(--hig-ink) 16%, var(--hig-body));
+  --rule-ink: var(--hig-rule-edge);
   --color-teal: var(--hig-accent);
   --color-teal-ink: var(--hig-accent);
   --color-focus: var(--hig-accent);
@@ -165,7 +232,7 @@
   --color-rail-hover: var(--hig-rail-hover);
   --color-rail-current: var(--hig-current);
   --color-rail-focus: var(--hig-accent);
-  --color-rail-rule: color-mix(in srgb, var(--hig-ink) 16%, transparent);
+  --color-rail-rule: color-mix(in srgb, var(--hig-hue-3) 26%, transparent);
   --key-primary: var(--hig-accent);
   --on-key-primary: var(--hig-on-key);
   --palette-key: var(--hig-accent);
@@ -174,50 +241,67 @@
   --fin-ink: var(--hig-ink);
   --fin-rail-label: var(--hig-quiet);
   --fin-row-glass: var(--hig-current);
-  --fin-tray: color-mix(in srgb, var(--hig-ink) 6%, var(--hig-body));
-  --segmented-bg: var(--fin-tray);
-  --fin-key: color-mix(in srgb, var(--hig-ink) 5%, var(--hig-body));
-  --fin-key-hover: color-mix(in srgb, var(--hig-ink) 10%, var(--hig-body));
-  --fin-key-press: color-mix(in srgb, var(--hig-ink) 15%, var(--hig-body));
-  --fin-key-edge: color-mix(in srgb, var(--hig-ink) 16%, transparent);
-  --hover: color-mix(in srgb, var(--hig-ink) 7%, transparent);
+  --fin-tray: var(--hig-wash-2);
+  --segmented-bg: var(--hig-wash-2);
+  --fin-key: color-mix(in srgb, var(--hig-wash-3) 45%, var(--hig-body));
+  --fin-key-hover: color-mix(in srgb, var(--hig-wash-3) 78%, var(--hig-body));
+  --fin-key-press: color-mix(in srgb, var(--hig-ink) 14%, var(--hig-body));
+  --fin-key-edge: color-mix(in srgb, var(--hig-hue-3) 28%, transparent);
+  --hover: color-mix(in srgb, var(--hig-tint) 22%, transparent);
   --pressed: color-mix(in srgb, var(--hig-ink) 13%, transparent);
   --active-bg: var(--hig-accent-soft);
   --active-text: var(--hig-accent);
   --accent-soft: var(--hig-accent-soft);
-  --accent-line: color-mix(in srgb, var(--hig-accent) 34%, var(--hig-rule));
+  --accent-line: color-mix(in srgb, var(--hig-accent) 40%, var(--hig-rule));
   --accent-strong: var(--hig-key-hover);
-  --current-line: color-mix(in srgb, var(--hig-accent) 42%, var(--hig-rule));
+  --current-line: color-mix(in srgb, var(--hig-accent) 48%, var(--hig-rule));
   --selected: var(--hig-accent-soft);
   --switch-on: var(--hig-accent);
   --focus: var(--hig-accent);
   --line: var(--hig-rule);
-  --line-strong: color-mix(in srgb, var(--hig-ink) 32%, var(--hig-body));
+  --line-strong: color-mix(in srgb, var(--hig-hue-3) 42%, var(--hig-body));
   --field-line: var(--hig-edge-line);
   --chrome-bg: var(--hig-glass);
   --chrome-surface: var(--hig-field);
-  --chrome-line: var(--hig-rule);
+  --chrome-line: var(--hig-rule-edge);
   --chrome-text: var(--hig-ink);
   --chrome-muted: var(--hig-quiet);
   --chrome-accent: var(--hig-accent);
-  --text-soft: color-mix(in srgb, var(--hig-ink) 86%, var(--hig-body));
+  --text-soft: color-mix(in srgb, var(--hig-ink) 88%, var(--hig-body));
   --surface-muted: var(--hig-well);
   --surface-raised: var(--hig-field);
 }
 
-/* Slow, low-chroma atmospheric wallpaper derived from the damped stops so text on the bare backdrop stays legible. */
-:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) {
+/* Expressive, full-chroma atmospheric wallpaper: all four chip roles visible from edge to edge. */
+:root[data-finish="hig"][data-hig-light]:not([data-theme="dark"]) {
   --hig-wallpaper:
-    radial-gradient(ellipse 85% 95% at 6% -18%, color-mix(in srgb, var(--hig-wall-glow) 78%, transparent) 0%, transparent 74%),
-    radial-gradient(ellipse 95% 75% at 54% -12%, color-mix(in srgb, var(--hig-wall-tint) 58%, transparent) 0%, transparent 78%),
-    radial-gradient(ellipse 80% 90% at 96% 104%, color-mix(in srgb, var(--hig-wall-edge) 80%, transparent) 0%, transparent 76%),
-    linear-gradient(142deg, var(--hig-wall-base) 0%, var(--hig-wall-tint) 52%, var(--hig-wall-edge) 100%);
+    radial-gradient(ellipse 72% 80% at 8% -6%, var(--hig-wall-glow) 0%, color-mix(in srgb, var(--hig-wall-glow) 62%, transparent) 44%, transparent 78%),
+    radial-gradient(ellipse 78% 72% at 54% 6%, color-mix(in srgb, var(--hig-wall-tint) 92%, transparent) 0%, color-mix(in srgb, var(--hig-wall-tint) 42%, transparent) 52%, transparent 82%),
+    radial-gradient(ellipse 74% 86% at 96% 96%, var(--hig-wall-edge) 0%, color-mix(in srgb, var(--hig-wall-edge) 66%, transparent) 46%, transparent 80%),
+    radial-gradient(ellipse 56% 58% at 6% 98%, color-mix(in srgb, var(--hig-accent) 26%, transparent) 0%, transparent 72%),
+    linear-gradient(132deg, var(--hig-wall-glow) 0%, var(--hig-wall-tint) 48%, var(--hig-wall-edge) 100%);
 }
-/* Print palettes: a quiet fine-screen registration stipple along the top margin, away from text. */
-:root[data-finish="hig"]:is([data-hig-light="print"]:not([data-theme="dark"]), [data-hig-dark="print"][data-theme="dark"]) .app::before {
+:root[data-finish="hig"][data-hig-dark][data-theme="dark"] {
+  --hig-wallpaper:
+    radial-gradient(ellipse 78% 86% at 6% -6%, var(--hig-wall-glow) 0%, color-mix(in srgb, var(--hig-wall-glow) 64%, transparent) 48%, transparent 82%),
+    radial-gradient(ellipse 80% 76% at 54% 10%, color-mix(in srgb, var(--hig-wall-tint) 92%, transparent) 0%, color-mix(in srgb, var(--hig-wall-tint) 44%, transparent) 54%, transparent 86%),
+    radial-gradient(ellipse 82% 90% at 96% 96%, var(--hig-wall-edge) 0%, color-mix(in srgb, var(--hig-wall-edge) 66%, transparent) 50%, transparent 84%),
+    radial-gradient(ellipse 62% 62% at 100% 4%, color-mix(in srgb, var(--hig-accent) 28%, transparent) 0%, transparent 70%),
+    radial-gradient(ellipse 54% 60% at 6% 96%, color-mix(in srgb, var(--hig-wall-edge) 50%, transparent) 0%, transparent 74%),
+    linear-gradient(136deg, var(--hig-wall-glow) 0%, var(--hig-wall-base) 40%, var(--hig-wall-tint) 66%, var(--hig-wall-edge) 100%);
+}
+
+/* Print family wallpaper: crisp risograph halftone screen layered cleanly over the colour fields. */
+:root[data-finish="hig"][data-hig-light="print"]:not([data-theme="dark"]) .app::before {
   background:
-    radial-gradient(circle, color-mix(in srgb, var(--hig-ink) 11%, transparent) 0.55px, transparent 0.85px)
-      top left / 6px 6px repeat-x,
+    radial-gradient(circle, color-mix(in srgb, var(--hig-ink) 14%, transparent) 1px, transparent 1.35px) 0 0 / 8px 8px,
+    radial-gradient(circle, color-mix(in srgb, var(--hig-accent) 13%, transparent) 0.9px, transparent 1.25px) 4px 4px / 8px 8px,
+    var(--hig-wallpaper);
+}
+:root[data-finish="hig"][data-hig-dark="print"][data-theme="dark"] .app::before {
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--hig-ink) 14%, transparent) 0.95px, transparent 1.3px) 0 0 / 8px 8px,
+    radial-gradient(circle, color-mix(in srgb, var(--hig-accent) 14%, transparent) 0.85px, transparent 1.2px) 4px 4px / 8px 8px,
     var(--hig-wallpaper);
 }
 
@@ -229,24 +313,24 @@
   --color-rail-mark: var(--hig-accent);
   --color-rail-hover: var(--hig-rail-hover);
   --color-rail-focus: var(--hig-accent);
-  --color-rail-rule: color-mix(in srgb, var(--hig-ink) 16%, transparent);
+  --color-rail-rule: color-mix(in srgb, var(--hig-hue-3) 26%, transparent);
   --key-primary: var(--hig-accent);
   --on-key-primary: var(--hig-on-key);
   --fin-rail-label: var(--hig-quiet);
   --fin-row-glass: var(--hig-current);
-  --fin-tray: color-mix(in srgb, var(--hig-ink) 6%, var(--hig-body));
-  --segmented-bg: var(--fin-tray);
-  --fin-key: color-mix(in srgb, var(--hig-ink) 5%, var(--hig-body));
-  --fin-key-hover: color-mix(in srgb, var(--hig-ink) 10%, var(--hig-body));
-  --fin-key-press: color-mix(in srgb, var(--hig-ink) 15%, var(--hig-body));
-  --fin-key-edge: color-mix(in srgb, var(--hig-ink) 16%, transparent);
-  --hover: color-mix(in srgb, var(--hig-ink) 7%, transparent);
+  --fin-tray: var(--hig-wash-2);
+  --segmented-bg: var(--hig-wash-2);
+  --fin-key: color-mix(in srgb, var(--hig-wash-3) 45%, var(--hig-body));
+  --fin-key-hover: color-mix(in srgb, var(--hig-wash-3) 78%, var(--hig-body));
+  --fin-key-press: color-mix(in srgb, var(--hig-ink) 14%, var(--hig-body));
+  --fin-key-edge: color-mix(in srgb, var(--hig-hue-3) 28%, transparent);
+  --hover: color-mix(in srgb, var(--hig-tint) 22%, transparent);
   --pressed: color-mix(in srgb, var(--hig-ink) 13%, transparent);
   --chrome-text: var(--hig-ink);
   --chrome-muted: var(--hig-quiet);
-  --chrome-line: var(--hig-rule);
+  --chrome-line: var(--hig-rule-edge);
   --line: var(--hig-rule);
-  --line-strong: color-mix(in srgb, var(--hig-ink) 32%, var(--hig-body));
+  --line-strong: color-mix(in srgb, var(--hig-hue-3) 42%, var(--hig-body));
   --field-line: var(--hig-edge-line);
   --focus: var(--hig-accent);
   --active-bg: var(--hig-accent-soft);
@@ -257,7 +341,7 @@
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) :is(.sidebar.nav-column, .usage-line) {
   --text: var(--hig-ink);
   --muted: var(--hig-quiet);
-  --text-soft: color-mix(in srgb, var(--hig-ink) 86%, var(--hig-body));
+  --text-soft: color-mix(in srgb, var(--hig-ink) 88%, var(--hig-body));
   --surface-muted: var(--hig-well);
 }
 
@@ -271,7 +355,7 @@
   --c-sel-fill: var(--hig-key-press);
 }
 
-/* List rows: clear luminance press feedback via custom properties (paint stays in controls.css). */
+/* List rows: clear press feedback via custom properties (paint stays in controls.css / tokens.css). */
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
   :is(.side-row, .outline-row):active:not(.current, .selected, [aria-current="page"], [aria-selected="true"], :disabled, [aria-disabled="true"]) {
   --hig-hover: var(--hig-press);
@@ -281,11 +365,11 @@
   --fin-row-glass: var(--hig-current-press);
 }
 
-/* Rail current tile, hover and press: distinct tile luminance, hairline rim and accent monochrome icon. */
+/* Rail current tile, hover and press: glow-to-tint illuminated tile, crisp rim and accent icon. */
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .nav-rail .rail-key.current .rail-icon {
-  background: var(--hig-current);
+  background: linear-gradient(135deg, var(--hig-rail-tile-a), var(--hig-rail-tile-b));
   color: var(--hig-accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hig-accent) 32%, transparent);
+  box-shadow: inset 0 1px 0 var(--fin-lit-4), inset 0 0 0 1px color-mix(in srgb, var(--hig-accent) 44%, transparent), 0 2px 6px -2px color-mix(in srgb, var(--hig-ink) 22%, transparent);
 }
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .nav-rail .rail-key:hover:not(.current, :disabled, [aria-disabled="true"]) .rail-icon {
   background: var(--color-rail-hover);
@@ -295,15 +379,16 @@
   background: var(--hig-rail-press);
 }
 
-/* Tab strip integrated into the body sheet; active tab shows clear press state and unfocused panes dim their bar. */
+/* Tab strip integrated into the body sheet: gentle horizontal palette breath across the three washes. */
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs,
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs {
-  background: color-mix(in srgb, var(--hig-body, var(--bg)) 50%, var(--hig-glass, var(--bg)));
-  box-shadow: inset 0 -1px 0 var(--hig-rule, var(--line));
+  background: linear-gradient(90deg, var(--hig-strip-a, var(--bg)) 0%, var(--hig-strip-b, var(--bg)) 50%, var(--hig-strip-c, var(--bg)) 100%);
+  box-shadow: inset 0 -1px 0 var(--hig-rule-edge, var(--line));
 }
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active:has([role="tab"]:active),
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active:has([role="tab"]:active) {
-  --hig-paper: var(--hig-press);
+  --hig-tab-a: var(--hig-press);
+  --hig-tab-b: var(--hig-press);
 }
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .panes .pane[data-theme="light"]:has(> .pane-head):not(.focused) .group-tabs,
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .panes .pane[data-theme="dark"]:has(> .pane-head):not(.focused) .group-tabs {
@@ -315,7 +400,7 @@
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .hig-composer,
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .hig-composer {
   --composer-border: var(--hig-edge-line);
-  background: color-mix(in srgb, var(--hig-field) 94%, transparent);
+  background: color-mix(in srgb, var(--hig-field) 96%, transparent);
 }
 
 /* Solid fallbacks: 투명 효과 줄이기, lite paint, reduced transparency, more contrast and forced colours. */
@@ -324,18 +409,18 @@
   background: var(--hig-field, var(--surface));
 }
 :root[data-finish="hig"][data-finish-glass="off"] .app::before { display: none; }
-:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] :is(.nav-rail, .sidebar.nav-column, .topbar) {
+:root[data-finish="hig"][data-finish="hig"][data-finish-glass="off"] :is(.nav-rail, .sidebar.nav-column, .topbar, .usage-line) {
   --fin-glass-tint: var(--hig-glass, var(--color-paper));
   --fin-rail-tint: var(--hig-rail, var(--color-rail));
-  --fin-capsule: var(--hig-body, var(--surface));
+  --fin-capsule: var(--hig-capsule, var(--surface));
   --fin-capsule-hover: var(--hig-hover, var(--fin-key-hover));
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :root[data-finish="hig"] .app::before { display: none; }
-  :root[data-finish="hig"][data-finish="hig"] :is(.nav-rail, .sidebar.nav-column, .topbar) {
+  :root[data-finish="hig"][data-finish="hig"] :is(.nav-rail, .sidebar.nav-column, .topbar, .usage-line) {
     --fin-glass-tint: var(--hig-glass, var(--color-paper));
     --fin-rail-tint: var(--hig-rail, var(--color-rail));
-    --fin-capsule: var(--hig-body, var(--surface));
+    --fin-capsule: var(--hig-capsule, var(--surface));
     --fin-capsule-hover: var(--hig-hover, var(--fin-key-hover));
   }
   :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .hig-composer {
