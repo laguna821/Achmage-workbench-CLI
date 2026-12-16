@@ -11,6 +11,8 @@ type Overlay = { [key: string]: string | ((...args: never[]) => string) | Overla
 
 const ko: Overlay = {
   appLabel: "디자인 편집기",
+  // Doory 0.3: the download menu's second way to present is a command's label (read when its module loads).
+  cmd: { filePresentNotes: "발표자 노트와 함께 발표" },
   untitled: "제목 없는 디자인",
   topbar: {
     file: "파일",
