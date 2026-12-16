@@ -30,7 +30,7 @@ export function WorkFilesSection({ shared, work, ctx, match, onSort }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const files = useMemo(() => workDocs(state, work.id, "work"), [state.artifacts, work.id]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const rows = useMemo(() => insideSections(state, work, [], files).docs.filter((row) => row.type === "doc"), [state.artifacts, state.sessions, work, files]);
+  const rows = useMemo(() => insideSections(state, work, undefined, files).docs.filter((row) => row.type === "doc"), [state.artifacts, state.sessions, work, files]);
   const shown = rows.filter(match);
   // Folded until the person opens it (what is kept is that it is open).
   const folded = !nav.sections?.workFilesOpen;

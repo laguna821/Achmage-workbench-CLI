@@ -113,10 +113,17 @@ export function workTreeRows(state: State, work: Work, open: TreeOpenState, curr
   // Three kinds, always in this order: 대화 · 문서 · 웹. A document's AI belongs to its document
   // row; one whose document is not listed (gone) stays a conversation, so it is never unreachable.
   // Only documents that get a row carry an AI (nestDocs leaves out a page caught in a cycle).
+  // 0.6.4 W1: a document listed in the other group (문서 / AI 작업 산출물, 0.6.3 D) has its row there, and
+  // its AI with it: it is not a conversation here. Only an AI whose document has no row anywhere stays
+  // in 대화, after the others.
   const nested = nestDocs(docs);
   const listed = new Set(nested.map(({ artifact }) => artifact.id));
+  const elsewhere = new Set(workDocs(state, work.id, "all").map((artifact) => artifact.id).filter((id) => !listed.has(id)));
   const onDoc = (session: Session) => Boolean(session.documentAgent && listed.has(session.documentAgent.artifactId));
-  const chats = sessions.filter((session) => !session.pageAgent && !onDoc(session));
+  const away = (session: Session) => Boolean(session.documentAgent && elsewhere.has(session.documentAgent.artifactId));
+  const orphan = (session: Session) => Boolean(session.documentAgent) && !onDoc(session) && !away(session);
+  const rest = sessions.filter((session) => !session.pageAgent && !onDoc(session) && !away(session));
+  const chats = [...rest.filter((session) => !orphan(session)), ...rest.filter(orphan)];
   const pages = sessions.filter((session) => session.pageAgent);
   const agentsOf = new Map<string, Session[]>();
   for (const session of sessions) if (onDoc(session)) agentsOf.set(session.documentAgent!.artifactId, [...(agentsOf.get(session.documentAgent!.artifactId) ?? []), session]);
