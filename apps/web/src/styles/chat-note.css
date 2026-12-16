@@ -6,16 +6,23 @@
 /* One head for every note (conversation, project note): the kind icon, the title in heading ink
    (at most two lines), the tools at the end, then the properties as one kind of chip. */
 .note-head { display: flex; flex-direction: column; gap: var(--space-2xs); padding: 28px 0 var(--space-md); font-family: var(--font-ui); }
+:root:not([data-density="comfortable"]) .note-head { padding: 14px 0 var(--space-xs); gap: var(--space-3xs); }
 .note-head-title { display: flex; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
 .note-kind { flex: none; margin-top: var(--space-xs); color: var(--muted); }
+:root:not([data-density="comfortable"]) .note-kind { margin-top: var(--space-2xs); }
 .note-title { display: -webkit-box; flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; color: var(--heading); font: 600 var(--fs-display)/36px var(--font-ui); letter-spacing: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+:root:not([data-density="comfortable"]) .note-title { font-size: var(--text-xl); line-height: 28px; }
 .note-title-edit { flex: 1 1 auto; min-width: 0; height: 36px; font: 600 var(--fs-display)/36px var(--font-ui); }
+:root:not([data-density="comfortable"]) .note-title-edit { height: 28px; font-size: var(--text-xl); line-height: 28px; }
 .note-head-tools { display: flex; flex: none; align-items: center; gap: var(--space-2xs); min-height: 36px; }
+:root:not([data-density="comfortable"]) .note-head-tools { min-height: 28px; }
 .note-head-tools .icon-button { width: 28px; height: 28px; --c-ink: var(--muted); }
 
 .note-props { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2xs); min-width: 0; margin: 0 0 0 calc(var(--space-xs) * -1); padding: 0; list-style: none; }
 .note-props > li { display: flex; min-width: 0; }
 .note-prop { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; min-height: 28px; height: auto; padding: var(--space-2xs) var(--space-xs); overflow: hidden; border: 0; font: 400 var(--text-sm)/20px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
+:root:not([data-density="comfortable"]) .note-prop,
+:root:not([data-density="comfortable"]) .note-props .workspace-trigger { min-height: 24px; padding: var(--space-3xs) 6px; font-size: var(--text-xs); line-height: 18px; }
 .note-props .workspace-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; min-height: 28px; height: auto; padding: var(--space-2xs) var(--space-xs); overflow: hidden; border: 0; --c-fill: transparent; --c-ink: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
 .note-prop > span { overflow: hidden; text-overflow: ellipsis; }
 .note-prop > svg { flex: none; }
@@ -27,7 +34,7 @@ button.note-prop { cursor: pointer; }
 .note-path-form input { min-width: 240px; min-height: 28px; padding: var(--space-2xs) var(--space-xs); border-width: 1px; border-style: solid; --c-edge: var(--field-line); --c-fill: var(--surface); --c-ink: var(--text); font: inherit; }
 
 /* ── Turns ─────────────────────────────────────────────────────────────── */
-.transcript .turn { display: flex; flex-direction: column; gap: var(--space-md); padding-block: var(--space-lg) var(--space-xs); }
+.transcript .turn { display: flex; flex-direction: column; gap: var(--turn-gap); padding-block: var(--turn-pad-top) var(--turn-pad-bottom); }
 /* The light view (0.5.4): a turn's content sits in one box of its own (a woken static turn's root); it lays out as if it were not there. */
 .transcript .turn-inner { display: contents; }
 /* A static turn keeps its "이 요청 전으로" key while the engine works; it is not there for a person meanwhile (as in a live turn). */
@@ -38,27 +45,56 @@ button.note-prop { cursor: pointer; }
 .transcript .turn-body { display: flex; flex-direction: column; gap: var(--block-gap); }
 .transcript .turn-answer { min-width: 0; }
 .transcript .turn-end { display: inline-flex; align-items: center; gap: var(--space-2xs); align-self: flex-start; min-height: 20px; color: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); font-variant-numeric: tabular-nums; }
+:root:not([data-density="comfortable"]) .transcript .turn-end { min-height: 18px; font-size: var(--text-xs); line-height: 18px; }
 .transcript .turn-end-completed svg { color: var(--ok); }
 .transcript .turn-end .entry-cell { display: inline-flex; align-items: center; gap: var(--space-2xs); }
 .transcript :is(.turn-end-interrupted, .turn-end-failed) .entry-cell:first-child { color: var(--danger); }
 
-/* A request opens a page of the record: an ink rule over it, its number in the margin, the words,
-   the time on the right. No tinted slip: the rule is what parts one request from the next. */
-.transcript .turn-request { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: var(--space-sm); align-items: start; padding: var(--space-sm) 0 0; border-top: 1px solid var(--rule-ink); border-radius: 0; background: none; }
-.transcript .turn-request.received { border-top-style: dashed; border-top-color: var(--line-strong); }
-.transcript .turn-no { display: inline-grid; place-items: start; min-width: 24px; height: 24px; color: var(--muted); font: 600 var(--text-sm)/24px var(--font-ui); font-variant-numeric: tabular-nums; }
+/* A user request stands clearly apart from AI answers and work logs: a rounded tinted card with
+   a left accent bar and a high-contrast numbered badge, keeping the full reading column edge. */
+.transcript .turn-request {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+  padding: 8px var(--space-sm);
+  border: 1px solid var(--user-msg-border);
+  border-left: 3px solid var(--user-msg-accent);
+  border-radius: var(--radius-card);
+  background: var(--user-msg-bg);
+}
+.transcript .turn-request.received {
+  border: 1px dashed var(--line-strong);
+  border-left-width: 3px;
+  background: var(--surface-muted);
+}
+.transcript .turn-no {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  margin-top: 1px;
+  border-radius: var(--radius-well);
+  background: var(--user-no-bg);
+  color: var(--user-no-ink);
+  font: 600 var(--text-xs)/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
 .turn-pin .turn-no { place-items: center; line-height: 20px; }
-.transcript .request-main { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-xs); min-width: 0; }
-.transcript .request-side { display: flex; align-items: center; gap: var(--space-xs); min-height: 24px; color: var(--muted); font: 400 var(--text-sm)/20px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.transcript .request-main { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
+.transcript .request-side { display: flex; align-items: center; gap: var(--space-xs); min-height: 22px; color: var(--muted); font: 400 var(--text-xs)/18px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .transcript .request-tag { padding: 0 6px; border: 1px solid var(--color-rule); border-radius: var(--radius-well); background: none; color: var(--muted); font: 500 var(--text-xs)/18px var(--font-ui); }
 .transcript .request-tag.undelivered { color: var(--danger); }
 .transcript .turn-request .fork-button { width: 24px; height: 24px; --c-ink: var(--muted); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .transcript .turn-request:is(:hover, :focus-within) .fork-button { opacity: 1; }
 
-/* The words: reading type, a step lighter than a heading, so a page of requests does not shout. */
+/* The words: reading type, a step heavier than the AI's answer so user prompts scan immediately. */
 .transcript .request-text { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2xs); min-width: 0; max-width: 100%; }
 .transcript .request-text .markdown { max-width: 100%; color: var(--text); font-family: var(--e-font, var(--font-ui)); font-size: var(--text-md); font-weight: 500; line-height: 1.65; white-space: normal; overflow-wrap: anywhere; }
+:root:not([data-density="comfortable"]) .transcript .request-text .markdown { font-size: var(--e-size, var(--chat-size)); line-height: var(--e-line, var(--chat-line)); }
 .transcript .request-text .markdown.folded { max-height: calc(var(--fold-lines) * 1.65em); overflow: hidden; }
+:root:not([data-density="comfortable"]) .transcript .request-text .markdown.folded { max-height: calc(var(--fold-lines) * 1.54em); }
 .transcript .request-text .markdown :is(p, ul, ol, blockquote) { margin: 0 0 0.5em; }
 .transcript .request-text .markdown > :first-child { margin-top: 0; }
 .transcript .request-text .markdown > :last-child { margin-bottom: 0; }
@@ -68,14 +104,15 @@ button.note-prop { cursor: pointer; }
 .transcript .request-more { min-height: 28px; padding: 0; border: 0; background: none; color: var(--accent); font: 500 var(--text-sm)/20px var(--font-ui); cursor: pointer; }
 .transcript .request-more:hover { text-decoration: underline; }
 .transcript .request-more-hint { color: var(--muted); font-weight: 400; }
-.transcript .turn-request .attach-strip { margin-top: 0; }
+.transcript .turn-request .attach-strip { margin-top: 0; width: 100%; }
 .transcript .turn-request .attach-thumb img { max-height: 240px; }
 
 /* Appearance choices of the request ("메시지 모양"), kept on the block. */
-.look-scope[data-bubble="filled"] .transcript .turn-request:not(.received) { background: var(--bubble-bg); }
+.look-scope[data-bubble="filled"] .transcript .turn-request:not(.received) { background: var(--bubble-bg); border-color: var(--bubble-border); }
 .look-scope[data-bubble="filled"] .transcript .turn-request:not(.received) :is(.request-text .markdown, .request-side) { color: var(--bubble-text); }
+.look-scope[data-bubble="filled"] .transcript .turn-request:not(.received) .turn-no { background: color-mix(in oklab, var(--bubble-text) 18%, transparent); color: var(--bubble-text); }
 .look-scope[data-bubble="filled"] .transcript .turn-request:not(.received) .request-text .markdown a { color: inherit; }
-.look-scope[data-bubble="rail"] .transcript .turn-request:not(.received) { border-left: 2px solid var(--accent); }
+.look-scope[data-bubble="rail"] .transcript .turn-request:not(.received) { border-left: 3px solid var(--accent); }
 .look-scope[data-bubble="rail"] .transcript .turn-answer > .markdown { padding-left: var(--space-md); border-left: 1px solid var(--line); }
 
 /* ── Callouts: steps and plans, folded to one line ─────────────────────── */
@@ -115,8 +152,9 @@ button.note-prop { cursor: pointer; }
 
 /* ── The request band pinned over a long answer ────────────────────────── */
 .turn-pin-slot { position: sticky; top: 0; z-index: 6; height: 0; }
-.turn-pin { position: absolute; top: 0; left: 0; right: 0; border-bottom: 1px solid var(--line); background: var(--bg); animation: pending-arrive var(--dur-fast) var(--ease-out); }
+.turn-pin { position: absolute; top: 0; left: 0; right: 0; border-bottom: 1px solid var(--line); background: color-mix(in oklab, var(--user-msg-bg) 48%, var(--bg)); animation: pending-arrive var(--dur-fast) var(--ease-out); }
 .turn-pin-inner { box-sizing: border-box; display: flex; align-items: center; gap: var(--space-xs); width: 100%; max-width: var(--chat-column, calc(720px + 2 * var(--chat-pad))); min-height: 46px; margin-inline: auto; padding: var(--space-xs) var(--chat-pad); }
+:root:not([data-density="comfortable"]) .turn-pin-inner { min-height: 34px; padding: 3px var(--chat-pad); }
 .turn-pin.open .turn-pin-inner { align-items: flex-start; }
 .turn-pin-main { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-sm); min-width: 0; min-height: 28px; padding: 0 var(--space-xs) 0 var(--space-sm); border: 0; border-radius: var(--radius-pill); background: none; color: var(--text); font: 500 var(--text-sm)/20px var(--font-ui); text-align: left; cursor: pointer; }
 .turn-pin-main:hover { background: var(--hover); }

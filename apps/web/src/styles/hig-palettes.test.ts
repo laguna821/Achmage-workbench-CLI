@@ -149,15 +149,17 @@ const INK_GROUNDS = [
   "--hig-current", "--hig-row-a", "--hig-row-b", "--hig-tab-a", "--hig-tab-b",
   "--hig-strip-a", "--hig-strip-b", "--hig-strip-c",
   "--hig-pin-bg", "--hig-empty-bg",
+  "--hig-user-bg", "--hig-log-bg",
   "--hig-wash-1", "--hig-wash-2", "--hig-wash-3", "--hig-wash-4",
 ];
 const QUIET_GROUNDS = [
   "--hig-body", "--hig-glass", "--hig-rail", "--hig-field", "--hig-capsule",
   "--hig-strip-a", "--hig-strip-b", "--hig-strip-c", "--hig-empty-bg",
+  "--hig-user-bg", "--hig-log-bg",
 ];
 const ACCENT_WORD_GROUNDS = [
   "--hig-body", "--hig-glass", "--hig-rail", "--hig-field", "--hig-capsule",
-  "--hig-current", "--hig-row-a", "--hig-row-b", "--hig-tab-a", "--hig-tab-b", "--hig-wash-4",
+  "--hig-current", "--hig-row-a", "--hig-row-b", "--hig-tab-a", "--hig-tab-b", "--hig-user-bg", "--hig-wash-4",
 ];
 const BACKDROP_STOPS = ["--hig-wall-base", "--hig-wall-glow", "--hig-wall-tint", "--hig-wall-edge"];
 const GLASS_OVERLAYS = ["--fin-rail-tint", "--fin-glass-tint", "--fin-capsule"];
@@ -219,6 +221,16 @@ describe("HIG palettes: every palette can be read, in light and in dark", () => 
         const onKey = of("--hig-on-key");
         for (const key of ["--hig-key-a", "--hig-key-b", "--hig-key-hover", "--hig-key-press"]) {
           need(`${where} key words on ${key}`, 4.5, onKey, of(key));
+        }
+
+        // 0.6.4 high-contrast selected row, active tab and active rail tile surfaces.
+        const onSel = of("--hig-sel-on");
+        for (const sel of [
+          "--hig-sel-row-a", "--hig-sel-row-b", "--hig-sel-row-hover", "--hig-sel-row-press",
+          "--hig-sel-tab-a", "--hig-sel-tab-b", "--hig-sel-tab-press",
+          "--hig-sel-rail-a", "--hig-sel-rail-b",
+        ]) {
+          need(`${where} selection words on ${sel}`, 4.5, onSel, of(sel));
         }
 
         // Marks (>= 3 : 1): active rail tile icon on both ends, input resting border on body & field.

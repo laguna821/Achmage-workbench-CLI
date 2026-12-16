@@ -289,6 +289,19 @@
   --list-line: 18px;
   --chat-pad: var(--space-md);
   --picture-h: 168px;
+  --turn-gap: var(--space-xs);
+  --turn-pad-top: var(--space-sm);
+  --turn-pad-bottom: var(--space-2xs);
+  --tabbar-strip-h: 34px;
+  --nav-section-gap: var(--space-sm);
+  --nav-head-h: 34px;
+}
+:root[data-density="compact"] {
+  --chat-line: 1.54;
+  --block-gap: var(--space-xs);
+  --list-row: 26px;
+  --picture-h: 158px;
+  --turn-pad-top: 10px;
 }
 :root[data-density="comfortable"] {
   --chat-size: var(--text-read);
@@ -299,6 +312,12 @@
   --list-line: 20px;
   --chat-pad: var(--space-lg);
   --picture-h: 240px;
+  --turn-gap: var(--space-md);
+  --turn-pad-top: var(--space-lg);
+  --turn-pad-bottom: var(--space-xs);
+  --tabbar-strip-h: 36px;
+  --nav-section-gap: var(--space-md);
+  --nav-head-h: 44px;
 }
 
 /* ── The look scope: what a pane's look (appearance.ts, set inline) does not set, derived here ── */
@@ -574,6 +593,65 @@
 /* "입력창 테두리를 진하게" (the person's setting): the input's edge one step darker (skin 2: not the accent). */
 .look-scope[data-frame="on"] {
   --composer-border: var(--line-strong);
+}
+
+/* ── 0.6.4 density, high-contrast selection, user prompt, run log, notice and search role tokens ── */
+:root,
+.look-scope {
+  /* Selected list row and active tab: filled key surface in light (≥ 5.2:1 across all sets). */
+  --sel-bg: var(--key-primary);
+  --sel-ink: var(--on-key-primary);
+  --sel-bg-hover: color-mix(in oklab, var(--sel-bg) 88%, var(--color-ink));
+  --sel-bg-press: color-mix(in oklab, var(--sel-bg) 78%, var(--color-ink));
+  /* Active rail tile: bright tint on Workbench's deep-navy rail (light Atlas sets switch below). */
+  --rail-sel-bg: color-mix(in oklab, var(--color-rail-mark) 32%, var(--color-rail-ink));
+  --rail-sel-ink: var(--color-rail);
+  --tab-strip-bg: var(--color-paper-3);
+  --on-danger: var(--color-paper);
+  /* User prompt block in conversation: tinted surface with filled turn-number pill. */
+  --user-msg-bg: color-mix(in oklab, var(--color-teal) 9%, var(--color-paper-3));
+  --user-msg-border: color-mix(in oklab, var(--color-teal) 30%, var(--color-rule));
+  --user-msg-accent: var(--color-teal-ink);
+  --user-no-bg: var(--color-teal-ink);
+  --user-no-ink: var(--color-paper);
+  /* Folded run/tool log container. */
+  --log-bg: var(--color-paper-3);
+  --log-border: color-mix(in oklab, var(--color-rule) 72%, var(--color-edge));
+  /* Subtle kind washes for sidebar badges (paired with --kind-*). */
+  --kind-chat-wash: color-mix(in oklab, var(--kind-chat) 12%, var(--surface));
+  --kind-team-wash: color-mix(in oklab, var(--kind-team) 12%, var(--surface));
+  --kind-agent-wash: color-mix(in oklab, var(--kind-agent) 12%, var(--surface));
+  --kind-doc-wash: color-mix(in oklab, var(--kind-doc) 12%, var(--surface));
+  --kind-web-wash: color-mix(in oklab, var(--kind-web) 12%, var(--surface));
+  /* Ctrl+K search role pills & row markers (user / AI answer / AI log). */
+  --search-user-ink: var(--color-teal-ink);
+  --search-user-bg: color-mix(in oklab, var(--color-teal) 12%, var(--surface));
+  --search-user-line: color-mix(in oklab, var(--color-teal) 50%, var(--line));
+  --search-ai-ink: var(--color-callout-violet);
+  --search-ai-bg: color-mix(in oklab, var(--color-callout-violet) 10%, var(--surface));
+  --search-ai-line: color-mix(in oklab, var(--color-callout-violet) 42%, var(--line));
+  --search-log-ink: var(--color-callout-amber);
+  --search-log-bg: color-mix(in oklab, var(--color-callout-amber) 11%, var(--surface));
+  --search-log-line: color-mix(in oklab, var(--color-callout-amber) 42%, var(--line));
+}
+:root[data-theme="dark"],
+.look-scope[data-theme="dark"] {
+  /* Dark selection: luminous accent-tinted light ground with dark paper ink (8.3:1–12.9:1 across all dark sets). */
+  --sel-bg: color-mix(in oklab, var(--color-teal) 30%, var(--color-ink));
+  --sel-ink: var(--color-paper);
+  --sel-bg-hover: color-mix(in oklab, var(--color-teal) 22%, var(--color-ink));
+  --sel-bg-press: color-mix(in oklab, var(--color-teal) 40%, var(--color-ink));
+  --rail-sel-bg: var(--sel-bg);
+  --rail-sel-ink: var(--sel-ink);
+  --tab-strip-bg: var(--color-paper-3);
+  --on-danger: var(--color-paper);
+  --user-msg-bg: color-mix(in oklab, var(--color-teal) 14%, var(--color-paper-3));
+  --user-msg-border: color-mix(in oklab, var(--color-teal) 36%, var(--color-rule));
+  --user-msg-accent: var(--color-teal-ink);
+  --user-no-bg: var(--color-teal-ink);
+  --user-no-ink: var(--color-paper);
+  --log-bg: color-mix(in oklab, var(--color-paper-3) 86%, var(--color-paper-2));
+  --log-border: color-mix(in oklab, var(--color-rule) 65%, var(--color-edge));
 }
 
 /* ── Item icons (ItemIcon.tsx, atlas-look): the Icons8 Liquid Glass shapes drawn in one hue per kind. The same
@@ -1411,7 +1489,14 @@
    No band: the top row and the foot line have no ground, no edge — their controls and words sit on the backdrop.
    The field is painted ONCE, on the window (continuous: no seam); the glass pieces are tints over it.
    ════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+/* Light Atlas sets have a pale sidebar rail, so the active rail tile matches the light filled selection. */
+:root[data-palette-light]:not([data-theme="dark"]) {
+  --rail-sel-bg: var(--sel-bg);
+  --rail-sel-ink: var(--sel-ink);
+}
+
 :root[data-finish="hig"][data-finish="hig"] { --fin-M: 12px; --fin-G: 8px; --fin-H: 48px; --fin-R: 16px; --fin-foot: 0px; }
+:root[data-finish="hig"][data-finish="hig"]:not([data-density="comfortable"]) { --fin-M: 10px; --fin-G: 6px; --fin-H: 44px; }
 :root[data-finish="hig"][data-finish="hig"]:has(.app > .usage-line) { --fin-foot: 26px; }
 
 /* ── The material: every glass piece gets a specular rim (bright at the top-left, a faint dark line at the bottom-right),
@@ -1472,12 +1557,21 @@
   background-image: var(--hig-key-grad, none);
 }
 :root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
-  background-image: var(--hig-row-grad, none);
-  box-shadow: var(--hig-row-shadow, var(--fin-rim));
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
+  background-image: var(--hig-sel-row-grad, none);
+  box-shadow: var(--hig-sel-row-shadow, none);
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):is(:hover, :active) {
+  background-image: none;
 }
 :root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active,
 :root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active {
+  background-image: var(--hig-sel-tab-grad, none);
+  box-shadow: var(--hig-sel-tab-shadow, none);
+}
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-light] .panes .pane[data-theme="light"]:has(> .pane-head):not(.focused) .group-tabs .group-tab.active,
+:root[data-finish="hig"][data-finish="hig"][data-finish="hig"][data-hig-dark] .panes .pane[data-theme="dark"]:has(> .pane-head):not(.focused) .group-tabs .group-tab.active {
   background-image: var(--hig-tab-grad, none);
   box-shadow: var(--hig-tab-shadow, none);
 }

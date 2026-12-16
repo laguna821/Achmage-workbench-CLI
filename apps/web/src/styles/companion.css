@@ -30,6 +30,8 @@
    above the input, opening that AI beside its document or page. */
 .child-work { display: flex; flex-direction: column; margin-bottom: var(--space-xs); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
 .child-work-line { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; min-height: 32px; padding: var(--space-2xs) var(--space-xs) var(--space-2xs) var(--space-sm); border: 0; border-radius: 0; background: none; color: var(--text); font: 400 var(--text-sm)/20px var(--font-ui); text-align: left; cursor: pointer; }
+:root:not([data-density="comfortable"]) .child-work { margin-bottom: 6px; border-radius: var(--radius-pill); }
+:root:not([data-density="comfortable"]) .child-work-line { min-height: 28px; padding: 3px var(--space-xs) 3px var(--space-sm); font-size: var(--text-xs); line-height: 18px; }
 .child-work-line + .child-work-line { border-top: 1px solid var(--line); }
 .child-work-line:hover { background: var(--hover); }
 .child-work-line:first-child { border-radius: var(--r-md) var(--r-md) 0 0; }

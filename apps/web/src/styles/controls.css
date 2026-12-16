@@ -338,13 +338,41 @@
 }
 :is(.side-row, .outline-row, .hk-sidebar__item):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 :is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]), .outline-row[aria-current="location"] {
-  background-color: var(--color-current-soft);
-  color: var(--text);
+  background-color: var(--sel-bg);
+  color: var(--sel-ink);
+  box-shadow: none;
 }
-:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):hover, .outline-row[aria-current="location"]:hover { background-color: color-mix(in oklab, var(--color-current-soft) 90%, var(--text)); }
-.side-row:is(.current, .selected) .side-row-icon { color: var(--color-current); }
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):hover, .outline-row[aria-current="location"]:hover {
+  background-color: var(--sel-bg-hover);
+  color: var(--sel-ink);
+}
+.sidebar :is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) :is(.side-row-icon, .side-row-label, .side-row-trail, .side-row-engine, .side-row-rev, .state-mark, .row-state, .row-kind, .nav-count, .nav-meta, .nav-owner, .row-chevron, .row-more, .row-add, .row-web-close, .nav-folder-name, .nav-folder-count, .nav-folder-icon, .item-icon.item-line),
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) :is(.side-row-icon, .side-row-label, .side-row-trail, .side-row-engine, .side-row-rev, .state-mark, .row-state, .row-kind, .nav-count, .nav-meta, .nav-owner, .row-chevron, .row-more, .row-add, .row-web-close, .item-icon.item-line) {
+  color: var(--sel-ink);
+}
+.sidebar :is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .item-icon,
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .item-icon {
+  --item-hue: var(--sel-ink);
+}
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .state-mark .row-new {
+  background: var(--sel-ink);
+}
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .state-mark .row-hollow {
+  border-color: var(--sel-ink);
+}
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .state-mark .row-turn {
+  border-color: var(--sel-ink);
+  border-inline-start-color: transparent;
+}
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) :is(.row-more, .row-add, .row-web-close):hover {
+  background-color: color-mix(in oklab, var(--sel-ink) 18%, transparent);
+  color: var(--sel-ink);
+}
 :is(.side-row, .outline-row, .hk-sidebar__item):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: var(--c-fill-press); transition-duration: 0ms; }
-:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):active, .outline-row[aria-current="location"]:active { background-color: color-mix(in oklab, var(--color-current-soft) 80%, var(--text)); }
+:is(.side-row, .outline-row, .hk-sidebar__item):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):active, .outline-row[aria-current="location"]:active {
+  background-color: var(--sel-bg-press);
+  color: var(--sel-ink);
+}
 :is(.side-row, .outline-row, .hk-sidebar__item):is(:disabled, [aria-disabled="true"]) { color: var(--c-off-ink); background-color: transparent; cursor: not-allowed; }
 :is(.side-row, .outline-row, .hk-sidebar__item)[aria-invalid="true"] { color: var(--danger); }
 :is(.side-row, .outline-row, .hk-sidebar__item)[aria-busy="true"] { contain: layout; cursor: progress; }
@@ -369,25 +397,46 @@
 .group-tab {
   background-color: transparent;
   border-color: transparent;
-  border-radius: var(--radius-pill) var(--radius-pill) 0 0;
+  border-radius: var(--radius-pill);
   color: var(--chrome-muted);
   box-shadow: none;
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
 }
 .group-tab [role="tab"] { background: none; color: inherit; }
 @media (hover: hover) {
-  .group-tab:not(.active):hover { background-color: color-mix(in oklab, var(--chrome-bg) 92%, var(--chrome-text)); color: var(--chrome-text); }
+  .group-tab:not(.active):hover { background-color: color-mix(in oklab, var(--tab-strip-bg) 88%, var(--chrome-text)); color: var(--chrome-text); }
 }
-.group-tab:not(.active):has([role="tab"]:active) { background-color: color-mix(in oklab, var(--chrome-bg) 86%, var(--chrome-text)); color: var(--chrome-text); transition-duration: 0ms; }
+.group-tab:not(.active):has([role="tab"]:active) { background-color: color-mix(in oklab, var(--tab-strip-bg) 82%, var(--chrome-text)); color: var(--chrome-text); transition-duration: 0ms; }
 .group-tab.active {
+  background-color: var(--sel-bg);
+  border-color: transparent;
+  color: var(--sel-ink);
+  box-shadow: none;
+}
+.group-tab.active :is(.badged, .group-tab-title, .group-tab-kind, .group-tab-close, .group-tab-state, .state-mark, .item-icon.item-line) {
+  color: var(--sel-ink);
+}
+.group-tab.active .item-icon { --item-hue: var(--sel-ink); }
+.group-tab.active .group-tab-project {
+  background-color: color-mix(in oklab, var(--sel-ink) 18%, transparent);
+  color: var(--sel-ink);
+}
+.group-tab.active .group-tab-close:hover {
+  background-color: color-mix(in oklab, var(--sel-ink) 18%, transparent);
+  color: var(--sel-ink);
+}
+/* Side by side, only the focused pane's current tab carries the high-contrast filled pill; unfocused panes step back cleanly. */
+.panes .pane:has(> .pane-head):not(.focused) .group-tab.active {
   background-color: var(--bg);
   border-color: var(--chrome-line);
   color: var(--chrome-text);
-  box-shadow: inset 0 2px 0 var(--color-current);
+  box-shadow: inset 0 2px 0 var(--line-strong);
 }
-/* Side by side, only the focused pane's current tab carries the teal rule; the others' is ink-grey (Hallmark U4). */
-.panes .pane:has(> .pane-head):not(.focused) .group-tab.active { box-shadow: inset 0 2px 0 var(--line-strong); }
-.group-tab.active:has([role="tab"]:active) { background-color: color-mix(in oklab, var(--bg) 94%, var(--chrome-text)); }
+.panes .pane:has(> .pane-head):not(.focused) .group-tab.active :is(.badged, .group-tab-title, .group-tab-kind, .group-tab-close, .group-tab-state, .state-mark, .item-icon.item-line) {
+  color: var(--chrome-text);
+}
+.panes .pane:has(> .pane-head):not(.focused) .group-tab.active .item-icon { --item-hue: var(--chrome-text); }
+.group-tab.active:has([role="tab"]:active) { background-color: var(--sel-bg-press); }
 .group-tab [role="tab"]:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius-well); }
 .group-tab:has([role="tab"]:is(:disabled, [aria-disabled="true"])) { color: color-mix(in oklab, var(--chrome-muted) 60%, var(--chrome-bg)); }
 .group-tab:has([role="tab"]:is(:disabled, [aria-disabled="true"])) [role="tab"] { cursor: not-allowed; }
@@ -497,6 +546,8 @@
   border-color: var(--accent-line);
   color: var(--active-text);
 }
+.search-who .filter-chip { border-radius: var(--radius-well); }
+.search-who .filter-chip.on { background-color: var(--surface); border-color: transparent; color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 :is(.filter-chip, .work-chip, .attach-chip, button.note-prop, .note-props .workspace-trigger):is(:disabled, [aria-disabled="true"]) {
   background-color: var(--surface-muted);
   border-color: var(--line);
@@ -713,11 +764,11 @@ input:is([type="checkbox"], [type="radio"])[aria-busy="true"] { cursor: progress
   .rail-key:hover:where(:not(:disabled, [aria-disabled="true"], .current)) .rail-icon { background-color: var(--color-rail-hover); }
 }
 .rail-key:active:where(:not(:disabled, [aria-disabled="true"])) { color: var(--color-rail-ink); transform: translateY(1px); transition-duration: 0ms; }
-.rail-key:active:where(:not(:disabled, [aria-disabled="true"])) .rail-icon { background-color: var(--color-rail-current); }
-/* The current place: a lifted tile behind the icon (not a tall block), white icon and label. */
+.rail-key:active:where(:not(:disabled, [aria-disabled="true"], .current)) .rail-icon { background-color: var(--color-rail-current); }
+/* The current place: a high-contrast filled tile behind the icon, crisp label under it. */
 .rail-key:is(.current, .pressed, [aria-expanded="true"]) { color: var(--color-rail-ink); }
-.rail-key:is(.current, .pressed, [aria-expanded="true"]) .rail-icon { background-color: var(--color-rail-current); }
-.rail-key.current .rail-icon { color: var(--color-rail-ink); box-shadow: inset 0 -2px 0 var(--color-rail-mark); }
+.rail-key:is(.pressed, [aria-expanded="true"]):not(.current) .rail-icon { background-color: var(--color-rail-current); }
+.rail-key.current .rail-icon { background-color: var(--rail-sel-bg); color: var(--rail-sel-ink); box-shadow: none; }
 .rail-key:focus-visible { outline: 2px solid var(--color-rail-focus); outline-offset: -2px; }
 .rail-key:is(:disabled, [aria-disabled="true"]) { color: color-mix(in oklab, var(--color-rail-muted) 50%, var(--color-rail)); cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { .rail-key:active { transform: none; } }
@@ -774,10 +825,10 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
   box-shadow: none;
 }
 :root[data-finish="hig"] .sidebar .side-row.current .side-row-icon,
-:root[data-finish="hig"] .side-row:is(.current, .selected) .side-row-icon { color: var(--color-teal-ink); }
+:root[data-finish="hig"] .side-row:is(.current, .selected) .side-row-icon { color: var(--sel-ink); }
 
-/* ── 5. The tab strip: the current tab keeps its sheet; its rule becomes a short rounded mark inside the tab ──────── */
-:root[data-finish="hig"] .group-tabs .group-tab { border-radius: var(--fin-r-row) var(--fin-r-row) 0 0; }
+/* ── 5. The tab strip: the current tab is a crisp filled selection pill ──────── */
+:root[data-finish="hig"] .group-tabs .group-tab { border-radius: var(--fin-r-cap); }
 :root[data-finish="hig"] .group-tab.active { box-shadow: none; }
 :root[data-finish="hig"] :is(.button, .ghost-button, .text-button, .hk-btn, .icon-button, .hig-icon-button, .hk-bar-btn, .select-button, .plain-select, .ui-select, .ui-stat-button, .pn-prop-button, .attention-button, .composer-tools > summary) {
   border-radius: var(--fin-r-key);
@@ -790,6 +841,8 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
 :root[data-finish="hig"] .attention-button { border-radius: var(--fin-r-cap); }
 /* Chips: capsules, quiet edges. */
 :root[data-finish="hig"] :is(.filter-chip, .work-chip, .attach-chip, button.note-prop, .note-props .workspace-trigger) { border-radius: var(--fin-r-cap); --c-edge: var(--fin-key-edge); }
+:root[data-finish="hig"] .search-who .filter-chip { border-radius: var(--fin-r-cell); }
+:root[data-finish="hig"] .search-who .filter-chip.on { background-color: var(--fin-thumb); border-color: transparent; color: var(--text); box-shadow: var(--fin-thumb-shadow); }
 
 /* ── 7. Segmented controls: a tray with a floating thumb (the kit's .hk-seg slides it; .segmented cross-fades) ────── */
 :root[data-finish="hig"] :is(.hk-seg, .segmented) {
@@ -836,32 +889,59 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
   :root[data-finish="hig"][data-finish="hig"] .topbar-left :is(.icon-button, .hig-icon-button) { background: var(--fin-capsule); box-shadow: var(--fin-rim), var(--fin-glass-edge); }
   :root[data-finish="hig"][data-finish="hig"] .usage-line { background: transparent; border-top-color: transparent; box-shadow: none; }
 }
-/* In the list column: rows on glass; the current row a brighter glass capsule with its rim. */
+/* In the list column: rows on glass; the current row is an unmistakable high-contrast filled capsule. */
 :root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
-  background-color: var(--fin-row-glass);
-  box-shadow: var(--fin-rim);
+  background-color: var(--sel-bg);
+  color: var(--sel-ink);
+  box-shadow: none;
 }
-:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):hover:not(.current, .selected) { background-color: color-mix(in oklab, var(--fin-row-glass) 60%, transparent); }
+:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):hover {
+  background-color: var(--sel-bg-hover);
+  color: var(--sel-ink);
+}
+:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):active {
+  background-color: var(--sel-bg-press);
+  color: var(--sel-ink);
+}
+:root[data-finish="hig"][data-finish="hig"] .sidebar :is(.side-row, .outline-row):hover:not(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) { background-color: color-mix(in oklab, var(--fin-row-glass) 60%, transparent); }
 :root[data-finish="hig"][data-finish="hig"] .group-tabs .group-tab { border-color: transparent; border-radius: 999px; }
-:root[data-finish="hig"][data-finish="hig"] .group-tab.active { background-color: var(--fin-tray); box-shadow: var(--fin-thumb-shadow); color: var(--text); }
+:root[data-finish="hig"][data-finish="hig"] .group-tab.active { background-color: var(--sel-bg); box-shadow: none; color: var(--sel-ink); }
+:root[data-finish="hig"][data-finish="hig"] .panes .pane:has(> .pane-head):not(.focused) .group-tab.active { background-color: var(--fin-tray); box-shadow: var(--fin-thumb-shadow); color: var(--text); }
 :root[data-finish="hig"][data-finish="hig"] .group-tab [role="tab"]:focus-visible { border-radius: 999px; }
 
-/* The palette supplies the colours; the row and tab recipes still draw their own states. */
+/* The palette supplies the colours; the row and tab recipes still draw their own high-contrast states. */
 :root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
-  --c-ink: var(--hig-ink);
-  color: var(--c-ink);
-  box-shadow: inset 2px 0 var(--hig-accent);
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
+  --c-ink: var(--hig-sel-on);
+  background-color: var(--hig-sel-row-a);
+  color: var(--hig-sel-on);
+  box-shadow: none;
 }
 :root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):hover:not(.current, .selected, [aria-current="page"], [aria-selected="true"]) {
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):hover {
+  background-color: var(--hig-sel-row-hover);
+  color: var(--hig-sel-on);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):active {
+  background-color: var(--hig-sel-row-press);
+  color: var(--hig-sel-on);
+}
+:root[data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
+  :is(.side-row, .outline-row):hover:not(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) {
   background-color: var(--hig-hover);
 }
 :root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active,
 :root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active {
-  background-color: color-mix(in srgb, var(--hig-paper, var(--bg)) 80%, var(--hig-accent, var(--fin-tray)));
-  color: var(--hig-ink, var(--text));
-  box-shadow: inset 0 -2px var(--hig-accent, var(--line));
+  background-color: var(--hig-sel-tab-a);
+  color: var(--hig-sel-on);
+  box-shadow: none;
+}
+:root[data-finish="hig"][data-hig-light] .panes .pane[data-theme="light"]:has(> .pane-head):not(.focused) .group-tabs .group-tab.active,
+:root[data-finish="hig"][data-hig-dark] .panes .pane[data-theme="dark"]:has(> .pane-head):not(.focused) .group-tabs .group-tab.active {
+  background-color: var(--hig-tab-a);
+  color: var(--hig-ink);
+  box-shadow: var(--hig-tab-shadow, none);
 }
 :root[data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs [role="tab"]:focus-visible,
 :root[data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs [role="tab"]:focus-visible {
@@ -893,7 +973,7 @@ dialog.new-document-dialog { width: min(560px, calc(100vw - 32px)); }
 :root[data-finish="hig"][data-finish="hig"] :is(.hk-seg__indicator, .segmented button.active, .segmented button[aria-checked="true"]) {
   box-shadow: inset 1px 1px 0 var(--fin-lit-13), inset -1px -1px 0 color-mix(in oklab, var(--color-ink) 8%, transparent), 0 1px 3px color-mix(in oklab, var(--color-ink) 18%, transparent), 0 4px 10px -4px color-mix(in oklab, var(--color-ink) 20%, transparent);
 }
-:root[data-finish="hig"] :is(.side-row, .outline-row):is(.current, .selected) .item-icon.item-line { color: var(--color-teal-ink); }
+:root[data-finish="hig"] :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]) .item-icon.item-line { color: var(--sel-ink); }
 /* The lone sidebar key at the far left: the same capsule as the right group (32 px, rim, sheen), in every state. */
 :root[data-finish="hig"][data-finish="hig"] .topbar-left > :is(.icon-button, .hig-icon-button) {
   width: 36px; min-width: 36px; height: 32px; min-height: 32px; border-radius: 999px; color: var(--text);

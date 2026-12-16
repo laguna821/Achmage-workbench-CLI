@@ -27,9 +27,26 @@
 .transcript .markdown h2 { font-size: max(22px, 1.25em); color: var(--h2); }
 .transcript .markdown h3 { font-size: 1.125em; color: var(--h3); }
 .transcript .markdown h4 { font-size: 1em; color: var(--h4); margin-block: 20px var(--space-xs); }
+.transcript .markdown > :is(h1,h2,h3,h4):first-child { margin-top: 0; }
+:root:not([data-density="comfortable"]) .transcript .markdown :is(h1,h2,h3,h4) { line-height: 1.35; }
+:root:not([data-density="comfortable"]) .transcript .markdown h1 { font-size: 1.32em; margin-block: var(--space-md) var(--space-xs); letter-spacing: -0.01em; }
+:root:not([data-density="comfortable"]) .transcript .markdown h2 { font-size: 1.18em; margin-block: 14px 6px; padding-bottom: 3px; border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent); }
+:root:not([data-density="comfortable"]) .transcript .markdown h3 { font-size: 1.07em; margin-block: var(--space-sm) var(--space-2xs); }
+:root:not([data-density="comfortable"]) .transcript .markdown h4 { font-size: 1em; margin-block: 10px var(--space-2xs); }
 .transcript .markdown :is(p,ul,ol,blockquote) { margin-block: 0 var(--block-gap); }
+:root:not([data-density="comfortable"]) .transcript .markdown :is(ul,ol) { padding-inline-start: 1.4em; }
+:root:not([data-density="comfortable"]) .transcript .markdown li + li { margin-top: 2px; }
+:root:not([data-density="comfortable"]) .transcript .markdown li :is(ul,ol) { margin-block: 2px 0; }
+:root:not([data-density="comfortable"]) .transcript .markdown :not(pre) > code { font-size: 0.92em; padding: 1px 5px; border: 1px solid color-mix(in oklab, var(--line) 75%, transparent); border-radius: var(--radius-well); background: var(--surface-muted); }
+:root:not([data-density="comfortable"]) .transcript .markdown blockquote { padding: var(--space-2xs) var(--space-sm); border-left: 3px solid var(--accent-line); border-radius: 0 var(--radius-well) var(--radius-well) 0; background: color-mix(in oklab, var(--surface-muted) 46%, transparent); }
+:root:not([data-density="comfortable"]) .transcript .markdown table { width: auto; max-width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: var(--radius-pill); overflow: hidden; margin-block: 0 var(--block-gap); font-size: 0.93em; line-height: 1.45; }
+:root:not([data-density="comfortable"]) .transcript .markdown th { background: var(--surface-muted); padding: 6px 10px; border-bottom: 1px solid var(--line-strong); font-weight: 600; color: var(--text); }
+:root:not([data-density="comfortable"]) .transcript .markdown td { padding: 5px 10px; border-bottom: 1px solid var(--line); }
+:root:not([data-density="comfortable"]) .transcript .markdown tbody tr:last-child td { border-bottom: 0; }
+:root:not([data-density="comfortable"]) .transcript .markdown tbody tr:nth-child(even) td { background: color-mix(in oklab, var(--surface-muted) 32%, transparent); }
 .transcript .markdown > :last-child { margin-bottom: 0; }
 .transcript .markdown pre { padding: var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-muted); }
+:root:not([data-density="comfortable"]) .transcript .markdown pre { margin-block: 0 var(--block-gap); padding: 10px var(--space-sm); }
 .transcript .markdown :is(pre,code) { font-family: var(--font-outlier); }
 .transcript .empty-hint { font: 400 var(--text-md)/24px var(--font-ui); color: var(--muted); padding-block: var(--space-lg); }
 
@@ -41,7 +58,7 @@
 .transcript .tool-status { font-size: var(--text-sm); color: var(--muted); }
 .transcript .status-failed .tool-status, .transcript .status-declined .tool-status { color: var(--danger); }
 .transcript .tool-output { max-height: 320px; margin-block: var(--space-2xs) var(--space-sm); padding: var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-muted); font: 400 var(--text-sm)/20px var(--font-outlier); }
-.transcript .reasoning-row { padding: var(--space-xs) 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.6; }
+.transcript .reasoning-row { padding: 3px 0 3px 10px; margin-block: 2px; border-left: 2px solid color-mix(in oklab, var(--muted) 45%, transparent); color: var(--muted); font-size: var(--text-label); font-style: italic; line-height: 1.5; }
 .transcript .work-problems { margin-top: var(--space-2xs); color: var(--danger); }
 .transcript .approval-decisions { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-left: auto; }
 /* The entry (작업 칸) in the conversation: the old cards' own boxes, tints and washes give way to it. */
@@ -58,13 +75,70 @@
 .transcript .entry .handoff-status { margin-left: auto; font-size: var(--text-xs); }
 .transcript .entry .ref-chips { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-3xs); }
 .ref-chip-fact { margin-left: var(--space-2xs); padding-left: var(--space-xs); border-left: 1px solid var(--color-rule); color: var(--muted); font-variant-numeric: tabular-nums; }
-.transcript .work-summary-label { flex: none; }
+.transcript .work-summary-label { flex: none; font-weight: 500; color: var(--text-soft); }
 /* 0.6.4 W4: blocks the design can address — [data-role="user"] (.turn-request), [data-role="assistant"] (.turn-answer),
-   [data-role="log"] (.work-block, the folded 정함 n건). A folded run line is one line high; run lines that follow each
-   other sit in one .run-group (W9 draws them tight). */
+   [data-role="log"] (.work-block, the folded 정함 n건). A folded run line is one tidy bordered row; consecutive run
+   lines and folded decisions share one compact framed ledger strip (.run-group) apart from the AI's prose answer. */
 .transcript .work-summary { white-space: nowrap; }
-.transcript .run-group { display: flex; flex-direction: column; }
-.transcript .work-summary .entry-cells.inline { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
+.transcript .run-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--log-border);
+  border-radius: var(--radius-pill);
+  background: var(--log-bg);
+  overflow: hidden;
+}
+.transcript .run-group > :not(:first-child) { border-top: 1px solid var(--log-border); }
+.transcript .run-group .work-summary.note-callout-head {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  margin-left: 0;
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+.transcript .run-group .work-summary.note-callout-head:hover { background: var(--hover); }
+.transcript .run-group .work-list { margin: 0 10px var(--space-xs) var(--space-sm); }
+.transcript .run-group .decision-history > summary {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+.transcript .run-group .decision-history > summary:hover { background: var(--hover); color: var(--text); }
+.transcript .run-group .decision-history .entry-line { padding-inline: 10px; }
+.transcript .work-block[data-role="log"]:not(.run-group .work-block),
+.transcript details.decision-history[data-role="log"]:not(.run-group .decision-history) {
+  border: 1px solid var(--log-border);
+  border-radius: var(--radius-pill);
+  background: var(--log-bg);
+  overflow: hidden;
+}
+.transcript .work-block[data-role="log"]:not(.run-group .work-block) > .work-summary.note-callout-head {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  margin-left: 0;
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+.transcript .work-block[data-role="log"]:not(.run-group .work-block) > .work-list { margin: 0 10px var(--space-xs) var(--space-sm); }
+.transcript details.decision-history[data-role="log"]:not(.run-group .decision-history) > summary {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+.transcript .work-summary .entry-cells.inline { min-width: 0; flex-wrap: nowrap; overflow: hidden; font-size: var(--text-xs); line-height: 18px; }
 .transcript .work-summary .entry-cell.now { overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-outlier); }
 .transcript .ref-chip { min-height: 28px; }
 
@@ -79,13 +153,17 @@
 
 /* One quiet input surface. Core actions stay on the toolbar; optional request tools are grouped. */
 .composer-area.column { padding-top: var(--space-xs); padding-bottom: var(--space-sm); }
+:root:not([data-density="comfortable"]) .composer-area.column { padding-top: var(--space-2xs); padding-bottom: var(--space-xs); }
 .hig-composer { padding: var(--space-md) var(--space-sm) var(--space-xs); border: var(--e-border, 1px) solid var(--composer-border, var(--line)); border-radius: var(--e-radius, var(--radius-entry)); background: var(--surface); box-shadow: var(--shadow-composer); }
+:root:not([data-density="comfortable"]) .hig-composer { padding: 8px var(--space-sm) 6px; }
 .hig-composer:focus-within { border-color: var(--color-focus); box-shadow: 0 0 0 2px var(--active-bg); }
 .hig-composer .composer-input { padding-inline: var(--space-2xs); min-height: 32px; font-family: var(--e-font, var(--font-ui)); font-size: var(--e-size, 17px); line-height: var(--e-line, 1.75); color: var(--text); }
+:root:not([data-density="comfortable"]) .hig-composer .composer-input { min-height: 24px; }
 .hig-composer .composer-input::placeholder { color: var(--muted); opacity: 1; }
 .hig-composer .composer-header { margin-bottom: var(--space-sm); padding: 0 var(--space-2xs); }
 /* One row at 1440 and 1280 (U1's 13 → 14px labels made it wrap): the tools sit 2px apart, their own padding parts them. */
 .hig-composer .composer-bar { gap: var(--space-2xs); margin-top: var(--space-sm); align-items: center; }
+:root:not([data-density="comfortable"]) .hig-composer .composer-bar { margin-top: 6px; }
 .hig-composer :is(.composer-left,.composer-right) { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3xs); min-width: 0; }
 .hig-composer .composer-left { flex: 1 1 auto; }
 .hig-composer .composer-right { margin-left: auto; }
@@ -207,22 +285,33 @@
 .palette-backdrop { align-items: center; padding: 0; }
 .palette.fast-find { width: 94vw; height: 92dvh; max-height: calc(100dvh - 16px); border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface-raised, var(--surface)); box-shadow: 0 16px 64px var(--shadow-ink-dialog); font: 400 var(--text-sm)/20px var(--font-ui); }
 .palette.fast-find > :not(.palette-body) { flex-shrink: 0; }
-.palette .palette-input { height: 52px; min-height: 52px; gap: 10px; padding: var(--space-xs) 14px; background: none; border-bottom: 1px solid var(--line); }
+.palette .palette-input { height: 44px; min-height: 44px; gap: 10px; padding: var(--space-2xs) 14px; background: none; border-bottom: 1px solid var(--line); }
 .palette .palette-input input { font: 400 var(--text-read)/24px var(--font-ui); }
 .palette .palette-input input { min-height: 28px; }
 .palette :is(.palette-took,.search-scope.empty:not(.on)) { opacity: 1; }
-.palette .palette-filters, .palette .search-tools { padding: 6px var(--space-sm); gap: var(--space-xs); flex-wrap: wrap; background: none; }
-.palette :is(.filter-chip,.search-scope,.search-preview-toggle,summary,select) { min-height: 28px; font-size: var(--text-sm); }
-.palette :is(.palette-group-label,.search-section-label) { padding: var(--space-xs) 10px var(--space-2xs); font-size: var(--text-sm); color: var(--muted); }
+.palette .palette-filters, .palette .search-tools { padding: 5px var(--space-sm); gap: var(--space-xs); flex-wrap: wrap; background: none; }
+.palette :is(.filter-chip,.search-scope,.search-preview-toggle,summary,select) { min-height: 26px; font-size: var(--text-sm); }
+.palette :is(.palette-group-label,.search-section-label) { padding: 6px 10px var(--space-3xs); font-size: var(--text-xs); color: var(--muted); }
 .palette .palette-list { padding: var(--space-2xs) var(--space-xs); border-right: 0; }
-.palette .search-summary { flex-wrap: wrap; padding: 6px 10px var(--space-2xs); }
-.palette .palette-entry { grid-template-columns: 18px minmax(0, 1fr) fit-content(36%); margin: 0; padding: 6px 10px; min-height: 32px; gap: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); color: var(--text); }
-.palette .palette-entry.focused { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
+.palette .search-summary { flex-wrap: wrap; padding: 5px 10px var(--space-3xs); }
+.palette .palette-entry { grid-template-columns: 18px minmax(0, 1fr) auto; margin: 1px 0; padding: 5px 10px; min-height: 30px; gap: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); color: var(--text); }
+.palette .palette-entry[data-role] { grid-template-columns: 18px auto minmax(0, 1fr) auto; border-left: 3px solid transparent; padding-left: 8px; }
+.palette .palette-entry[data-role] > .palette-icon { grid-column: 1; grid-row: 1; }
+.palette .palette-entry[data-role] > .palette-role { grid-column: 2; grid-row: 1; }
+.palette .palette-entry[data-role] > .palette-title { grid-column: 3; grid-row: 1; }
+.palette .palette-entry[data-role] > .palette-meta { grid-column: 4; grid-row: 1; max-width: 180px; }
+.palette .palette-entry > :is(.palette-snippet, .search-heading) { grid-column: 2 / -1; }
+.palette .palette-entry[data-role="user"] { border-left-color: var(--search-user-ink); background: color-mix(in oklab, var(--search-user-bg) 42%, transparent); }
+.palette .palette-entry[data-role="assistant"] { border-left-color: var(--search-ai-line); }
+.palette .palette-entry[data-role="log"] { border-left-color: var(--search-log-line); }
+.palette .palette-entry[data-role="log"] .palette-snippet { color: var(--muted); }
+.palette .palette-entry.focused { background: var(--accent-soft); outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
 /* On the type ladder (styles.css :root; foundation.css redefines the --fs-* names, so steps are written out): 14 = list names, 18 = lead, 16 = body. */
-.palette .palette-title { font-size: var(--text-sm); line-height: 22px; color: var(--text); font-weight: 500; }
+.palette .palette-title { font-size: var(--text-sm); line-height: 20px; color: var(--text); font-weight: 500; }
 .palette :is(.palette-meta,.palette-snippet,.palette-who,.palette-took,.palette-preview-who,.palette-preview-foot,.palette-foot,.search-summary) { font-size: var(--text-sm); line-height: 20px; color: var(--muted); }
-.palette .palette-meta { overflow: hidden; text-overflow: ellipsis; }
-.palette .palette-snippet { color: var(--text); }
+.palette .palette-preview-who { font-size: var(--text-xs); font-weight: 500; line-height: 18px; margin-bottom: var(--space-2xs); }
+.palette .palette-meta { font-size: var(--text-xs); line-height: 18px; overflow: hidden; text-overflow: ellipsis; }
+.palette .palette-snippet { color: var(--text); line-height: 1.45; }
 .palette .palette-preview { padding: var(--space-sm) var(--space-md); background: var(--bg); border-left: 1px solid var(--line); }
 .palette .palette-preview-head { font-family: var(--font-ui); font-size: var(--text-lg); font-weight: 600; line-height: 24px; color: var(--text); }
 .palette .palette-preview-hit { padding: 10px var(--space-sm); font-size: var(--text-md); line-height: 1.65; }
@@ -233,6 +322,7 @@
 .hig-composer .composer-input:focus-visible, .palette .palette-input input:focus-visible { outline: none; }
 .palette .palette-input:focus-within { box-shadow: inset 0 -2px var(--accent); }
 .transcript .markdown pre code { font-size: var(--text-sm); line-height: 1.6; }
+:root:not([data-density="comfortable"]) .transcript .markdown pre code { font-size: var(--text-label); line-height: 1.5; }
 
 /* In a dense project grid, and in a pane too short for the full input (0.5.4: `data-short`, Panes.tsx by the
    pane's own height, pane-width.ts PANE_SHORT_HEIGHT), keep the response visible. Focusing the input reveals its tools;
@@ -303,4 +393,9 @@
 :root[data-chat-width="fit"] .work-view {
   --column: clamp(720px, 72cqi, 1320px);
   --chat-column: calc(clamp(720px, 72cqi, 1320px) + 2 * var(--chat-pad));
+}
+/* Compact 화면에 맞춤: reclaim wasted side canyons (~28 px side breathing room on 1440, wide crisp measure up to 1800 px on 2420). */
+:root:not([data-density="comfortable"])[data-chat-width="fit"] .work-view {
+  --column: clamp(680px, calc(100cqi - 56px), 1768px);
+  --chat-column: calc(var(--column) + 2 * var(--chat-pad));
 }
