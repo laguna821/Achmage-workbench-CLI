@@ -1,3 +1,4 @@
+import { realish } from "./pkm-guard.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
@@ -644,9 +645,13 @@ export class AgentBrowser {
     const member = Boolean(entry.session.teamMember) || Boolean(this.host?.governed?.(sessionId));
     const allowedBefore = (host: string) => sites.has(host) || (entry.access === "auto" && !member && this.allowedSites.has(host));
     const newSite = Boolean(site && !allowedBefore(site));
-    // 자동, an action on the page: which site the page is on now (a shared web tab says; the AI's own window is taken
-    // as where its last navigation went), and whether a file from outside the project is handed to the page.
-    const pageHost = (() => { try { const at = shared ? this.host?.pageUrl?.(sessionId) : undefined; return at ? new URL(at).host : null; } catch { return null; } })();
+    // 자동, an action on the page: which site the page is on now, and whether a file from outside the project is
+    // handed to the page. A shared web tab says where it is; the AI's own window is where the browser tool last said
+    // the page was (`noteOutput` reads it from every answer — 0.6.4 review, finding 3: it was never asked, so a click
+    // that led to a site nobody allowed was followed by typing there without a word). A page with no site (blank,
+    // none opened yet) has nothing to allow.
+    const ownAt = this.window.kind === "agent" && this.window.sessionId === sessionId ? this.window.url : null;
+    const pageHost = (() => { try { const at = shared ? this.host?.pageUrl?.(sessionId) : ownAt; return (at ? new URL(at).host : "") || null; } catch { return null; } })();
     const act: BrowserAct = kind === "act" ? {
       command: parsed.command,
       outsideFile: (parsed.command === "upload" || parsed.command === "drop") && this.handsOutsideFile(parsed.command, parsed.args, request.cwd, entry.work.cwd),
@@ -884,8 +889,9 @@ export class AgentBrowser {
       // upload <file>…; an element reference (e12) is not a file.
       if (command === "upload" && !arg.startsWith("-") && !/^e\d+$/.test(arg)) files.push(arg);
     }
-    const root = resolve(work);
-    return files.some((file) => { const way = relative(root, isAbsolute(file) ? file : resolve(cwd, file)); return way.startsWith("..") || isAbsolute(way); });
+    // Through links: a link inside the project that leads out of it is outside (as the command rule judges writes).
+    const root = realish(resolve(work));
+    return files.some((file) => { const way = relative(root, realish(isAbsolute(file) ? file : resolve(cwd, file))); return way.startsWith("..") || isAbsolute(way); });
   }
 
   private placedPaths(command: string, args: string[], cwd: string, work: string, moves: Move[]) {

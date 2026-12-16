@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -77,7 +77,7 @@ function setup(access: AccessMode = "full", provider: Session["provider"] = "cla
       return "";
     }
   };
-  return { browser, state, name, cli, items, statuses, approvals, until, work, dataDir, ran };
+  return { browser, cwd, state, name, cli, items, statuses, approvals, until, work, dataDir, ran };
 }
 
 describe("agent browser through the wrapper", () => {
@@ -267,6 +267,57 @@ describe("agent browser through the wrapper", () => {
     const kept = new BrowserSites(join(browser.paths.root, "allowed-sites.json"));
     expect(kept.has("example.com")).toBe(true);
     expect(kept.has("example.org")).toBe(false);
+  });
+
+  // 0.6.4 review, finding 3: in the AI's own window the page's site was never known to the gate, so "acting on a site
+  // nobody allowed is asked about" held only for a shared web tab.
+  it("자동, the AI's own window: after a click leads to a site nobody allowed, the next action there is asked about", async () => {
+    const { browser, name, cli, approvals, until, state } = setup("auto");
+    const open = cli([`-s=${name}`, "open", "https://example.com"]);
+    expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
+    expect(browser.answer(state.session.id, approvals().find((item) => item.decision === null)!.id, "accept")).toBe(true);
+    expect((await open).code).toBe(0);
+    process.env.FAKE_PWCLI_CLICK_GOES = "https://elsewhere.example/landing";
+    try {
+      // The click is on the allowed site; where it leads is not known until it has run.
+      expect((await cli([`-s=${name}`, "click", "e5"])).code).toBe(0);
+    } finally { delete process.env.FAKE_PWCLI_CLICK_GOES; }
+    expect(approvals()).toHaveLength(1);
+    // Reading the page that loaded is not asked about; typing into it is.
+    expect((await cli([`-s=${name}`, "snapshot"])).code).toBe(0);
+    expect(approvals()).toHaveLength(1);
+    const fill = cli([`-s=${name}`, "fill", "e6", "값"]);
+    expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
+    const card = approvals().find((item) => item.decision === null)!;
+    expect(browser.answer(state.session.id, card.id, "accept")).toBe(true);
+    expect((await fill).code).toBe(0);
+    // Allowed once, the site is the conversation's: the next action there goes.
+    expect((await cli([`-s=${name}`, "click", "e5"])).code).toBe(0);
+    expect(approvals().filter((item) => item.decision === null)).toHaveLength(0);
+    expect(approvals()).toHaveLength(2);
+  });
+
+  it("자동: a file handed to a page through a link that leads out of the project is a file from outside", async () => {
+    const { browser, cwd, name, cli, approvals, until, state } = setup("auto");
+    const open = cli([`-s=${name}`, "open", "https://example.com"]);
+    expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
+    expect(browser.answer(state.session.id, approvals().find((item) => item.decision === null)!.id, "accept")).toBe(true);
+    expect((await open).code).toBe(0);
+    const outside = mkdtempSync(join(tmpdir(), "wb-browse-outside-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "secret.txt"), "밖의 파일");
+    writeFileSync(join(cwd, "mine.txt"), "프로젝트의 파일");
+    symlinkSync(join(outside, "secret.txt"), join(cwd, "key.txt"));
+    // The project's own file goes without a card.
+    expect((await cli([`-s=${name}`, "upload", "mine.txt"])).code).toBe(0);
+    expect(approvals()).toHaveLength(1);
+    // The link's name is inside the project; what it hands over is not.
+    const linked = cli([`-s=${name}`, "upload", "key.txt"]);
+    expect(await until(() => approvals().some((item) => item.decision === null))).toBe(true);
+    const card = approvals().find((item) => item.decision === null)!;
+    expect(card.reason).toContain("프로젝트 밖의 파일");
+    expect(browser.answer(state.session.id, card.id, "decline")).toBe(true);
+    expect((await linked).code).toBe(1);
   });
 
   it("자동: a site allowed in one conversation is not asked about in the next; 묻기 keeps asking", async () => {
