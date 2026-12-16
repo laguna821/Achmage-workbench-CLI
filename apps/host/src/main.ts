@@ -2,6 +2,7 @@ import { memberAccess } from "@workbench/contracts";
 import { inspectRoleSkills } from "./bots/readiness.ts";
 import { phoneBots } from "./devices/phone-bots.ts";
 import { pcSideDeviceCheck } from "./devices/phone-pc.ts";
+import { migrateAccessDefault } from "./access-default.ts";
 import { UpdatePolicy } from "./update-policy.ts";
 import { AppMemoryReader } from "./app-memory.ts";
 import { AppUpdates, installedVersion } from "./app-update/service.ts";
@@ -162,6 +163,11 @@ const statePath = join(dataDir, "state.sqlite");
 const newProfile = !existsSync(statePath);
 const store = new Store(statePath);
 if (newProfile && !store.getMeta("ui.prefs")) store.setMeta("ui.prefs", JSON.stringify({ foldingSidebar: true }));
+// 0.6.4: 전체 접근 is the default access; a profile from before is moved once (access-default.ts).
+try {
+  const moved = migrateAccessDefault(JSON.parse(store.getMeta("ui.prefs") ?? "{}") as Record<string, unknown>, { firstRun: newProfile });
+  if (moved.changed) store.setMeta("ui.prefs", JSON.stringify(moved.prefs));
+} catch { /* an unreadable prefs row stays as it is; the screen writes a fresh one */ }
 // The document tools shipped with the app (or the user's own), and the names engines run them by.
 const kordoc = new Kordoc();
 const ieum = new IeumOffice(findIeum(), { dataDir });

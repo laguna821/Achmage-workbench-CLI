@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProviderStatus } from "@workbench/contracts";
 import { DEFAULT_APPEARANCE, readAppearance, AppearanceContext, type AppearanceApi } from "../appearance.ts";
 import { AppearancePanel } from "./AppearanceSheet.tsx";
-import { AboutSection, AdvancedSection, DevicesSection, DocumentsSection, EnginesSection, GeneralSection } from "./Connections.tsx";
+import { AboutSection, AdvancedSection, DEFAULT_ACCESS_HINT, DevicesSection, DocumentsSection, EnginesSection, GeneralSection } from "./Connections.tsx";
 import { EngineCard, engineState } from "./EngineSetup.tsx";
 import { SettingsSheet, SETTINGS_SECTIONS, readSettingsSection } from "./SettingsSheet.tsx";
 
@@ -228,4 +228,28 @@ it("AI 엔진 has one switch per engine, '내 MCP 서버와 훅 불러오기', o
   cleanup();
   render(<EnginesSection providers={{ claude: status() }} connected engineActions={engineActions} onRefresh={() => {}} browser={null} browserActions={{} as never} onIntegrations={() => {}} onPersonalTools={onPersonalTools} />);
   expect(screen.queryByRole("switch", { name: "내 MCP 서버와 훅 불러오기" })).toBeNull();
+});
+
+it("새 대화의 권한 (0.6.4): 전체 접근 unless the person or the engine's own settings say otherwise; one pick for every engine", () => {
+  const picked: string[] = [];
+  const section = (prefs: Record<string, unknown>, codexConfigured: "ask" | "auto" | "full" | null = null) => render(
+    <EnginesSection providers={{ claude: status(), codex: status({ provider: "codex", configuredAccess: codexConfigured }) }} connected engineActions={engineActions}
+      onRefresh={() => {}} browser={null} browserActions={{} as never} onIntegrations={() => {}} access={{ prefs, onChange: (mode) => picked.push(mode) }} />);
+  const first = section({});
+  const group = screen.getByRole("radiogroup", { name: "새 대화의 권한" });
+  expect([...group.querySelectorAll('[role="radio"]')].map((cell) => cell.textContent)).toEqual(["전체 접근", "자동", "묻기"]);
+  expect(screen.getByRole("radio", { name: "전체 접근" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(DEFAULT_ACCESS_HINT)).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: "묻기" }));
+  expect(picked).toEqual(["ask"]);
+  first.unmount();
+  // The engines differ (one remembered pick): no cell is chosen and the row says which is which.
+  const second = section({ access: { claude: "ask" } });
+  expect(screen.getByRole("radio", { name: "전체 접근" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("radio", { name: "묻기" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/엔진마다 다릅니다\(Claude 묻기 · Codex 전체 접근\)/)).toBeTruthy();
+  second.unmount();
+  // The engine's own settings count when nothing was picked here.
+  section({}, "auto");
+  expect(screen.getByText(/Claude 전체 접근 · Codex 자동/)).toBeTruthy();
 });

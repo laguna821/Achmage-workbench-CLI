@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { accessFor, type AccessMode, type ApprovalDecision, type ProviderStatus, type Session, type Work } from "@workbench/contracts";
+import { accessFor, DEFAULT_ACCESS, type AccessMode, type ApprovalDecision, type ProviderStatus, type Session, type Work } from "@workbench/contracts";
 import { EventBus } from "./bus.ts";
 import { SessionManager } from "./sessions.ts";
 import { Store } from "./store.ts";
@@ -25,11 +25,18 @@ describe("access defaults", () => {
     expect(codexAccess({ approval_policy: null, sandbox_mode: null })).toBeNull();
   });
 
-  it("a session's own choice, else the last pick for its engine, else the engine's settings, else auto", () => {
+  it("a session's own choice, else the last pick for its engine, else the engine's settings, else 전체 접근 (0.6.4)", () => {
     expect(accessFor("claude", "ask", { access: { claude: "full" } }, "full")).toBe("ask");
     expect(accessFor("claude", null, { access: { claude: "full" } }, "ask")).toBe("full");
     expect(accessFor("codex", null, { access: { claude: "full" } }, "ask")).toBe("ask");
-    expect(accessFor("codex", null, { access: { codex: "bogus" } }, null)).toBe("auto");
+    // 0.6.4 (the owner, 2026-12-16): an engine nobody chose for starts without asking — every engine alike.
+    expect(DEFAULT_ACCESS).toBe("full");
+    expect(accessFor("codex", null, { access: { codex: "bogus" } }, null)).toBe("full");
+    expect(accessFor("gemini", null, {}, null)).toBe("full");
+    expect(accessFor("gemini", null, null, undefined)).toBe("full");
+    // What the person picked, and what the engine's own settings say, still come first.
+    expect(accessFor("claude", null, { access: { claude: "ask" } }, null)).toBe("ask");
+    expect(accessFor("codex", null, {}, "auto")).toBe("auto");
   });
 
   it("tells an MCP tool approval from an MCP server asking for real input", () => {

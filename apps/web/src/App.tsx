@@ -51,6 +51,7 @@ import { attentionPlace } from "./attention-place.ts";
 import { WindowKeys, readWindowKeysPref, useWindowShell, windowKeysNote, windowKeysShown } from "./components/WindowKeys.tsx";
 import { TopNotice } from "./components/TopNotice.tsx";
 import { EMPTY_NOTICES, asSlot, failure, noticeReducer, type Notify } from "./top-notice.ts";
+import { ACCESS_DEFAULT_NOTICE, showsAccessNotice } from "./access-default.ts";
 import { Wordmark, BrandSymbol, useBrandGreeting } from "./components/BrandMark.tsx";
 import { Popover } from "./components/Popover.tsx";
 import { Sidebar, type SidebarActions, type SidebarPending } from "./components/Sidebar.tsx";
@@ -833,6 +834,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
   const [brandGreet, brandGreeted] = useBrandGreeting(prefs.brandMotion !== false);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  // 0.6.4: the access default changed with the upgrade; said on a standing row of this PC's own window until acknowledged.
+  const accessNotice = state.ready && !single && !editingTitle && Boolean(api) && !api!.isRemote && showsAccessNotice(prefs);
   // Project tabs: the window shows ONE project — the focused tab's, or none (home): its tabs on every strip, its
   // panes on screen (tabs.ts). Off for "모든 프로젝트의 탭 보기", a window of one session, and until the preferences are read.
   const everyProject = Boolean(single) || !state.ready || readNavigator(prefs.navigator).tabsAll;
@@ -3438,7 +3441,8 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         onIntegrations={fromSettings(() => setIntegrationsOpen(true))} voice={<OnboardingModelCache api={api} />}
         onPersonalTools={api.isRemote ? undefined : (provider, on) => void api.setPersonalTools(provider, on).catch(fail)}
         resources={state.resources && !api.isRemote ? <ResourceSettingsRows state={state.resources} onChange={(patch) => void api.setResourceSettings(patch).catch(fail)} /> : null}
-        gemini={api.isRemote ? undefined : geminiActions} />;
+        gemini={api.isRemote ? undefined : geminiActions}
+        access={api.isRemote ? undefined : { prefs, onChange: (mode) => savePrefs({ access: { claude: mode, codex: mode, gemini: mode }, accessNotice: null }) }} />;
       // 0.6.2 D·F: 연결 — the person's tools with their state; this PC's rows keep their own dialogs (opened from here).
       case "connections": return connections ? <ConnectionsSection key={connectionsNew ? "new" : "list"} connections={connections} providers={state.providers} engineActions={engineActions}
         gemini={geminiActions} browser={state.browser} browserActions={browserActions} startNew={connectionsNew}
@@ -3562,7 +3566,7 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
       data-glow={focusedLook.glow}
       style={lookStyle(focusedLook)}
     >
-      <header className={`topbar${shownNotice ? " has-notice" : ""}${standingNotice || standingVault !== null ? " has-standing-notice" : ""}`}>
+      <header className={`topbar${shownNotice ? " has-notice" : ""}${standingNotice || standingVault !== null || accessNotice ? " has-standing-notice" : ""}`}>
         <div className="topbar-left">
           {single ? (
             <span className="brand" aria-label="Achmage">
@@ -3622,6 +3626,10 @@ export function App({ apiOverride, onConnections, devicePanel, connectionsOpen =
         {standingNotice ? <TopNotice className="layout-problem" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
               slot={{ kind: "error", text: standingNotice.message, action: { label: layoutReady ? "저장된 배치 불러오기" : "다시 불러오기", run: () => void resolveLayoutProblem(false) } }}
               more={layoutReady ? { label: "현재 배치로 저장", run: () => void resolveLayoutProblem(true) } : undefined} /> : null}
+        {/* 0.6.4: the access default changed with the upgrade (access-default.ts); said once, until it is acknowledged. */}
+        {accessNotice ? <TopNotice className="layout-problem access-notice" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
+              slot={{ kind: "info", text: ACCESS_DEFAULT_NOTICE, action: { label: "확인", run: () => savePrefs({ accessNotice: null }) } }}
+              more={{ label: "설정 열기", run: () => { savePrefs({ accessNotice: null }); openSettings("engines"); } }} /> : null}
         {standingVault !== null ? <TopNotice className="layout-problem vault-problem" standing serial={0} onClose={() => undefined} onOpen={() => undefined}
               slot={{ kind: "error", text: `비밀 보관함을 열지 못했습니다. ${standingVault}`, action: { label: "다시 시도", run: () => void retryVault() } }} /> : null}
         {/* At most three actions (알림, 화면 배치, and 확인 N while something waits); the rest is one ⋯ away. */}

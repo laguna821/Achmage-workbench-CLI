@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Api } from "../api.ts";
 import { EDITOR_AI_DIFFERENCE, editorAiShown, setEditorAiShown } from "../editor-ai.ts";
-import { type AgentBrowserStatus, type DocumentTools, type Provider, type ProviderStatus, type ToolStatus } from "@workbench/contracts";
+import { ACCESS_LABEL, ACCESS_MODES, accessFor, type AccessMode, type AgentBrowserStatus, type DocumentTools, type Provider, type ProviderStatus, type ToolStatus, type UiPrefs } from "@workbench/contracts";
 import webPackage from "../../package.json";
 import { BrowserEngine, BrowserInstall, BrowserLogin, type BrowserActions } from "./BrowserPill.tsx";
 import { capital, EngineCard, usageWords, type EngineActions } from "./EngineSetup.tsx";
@@ -119,8 +119,33 @@ function DefaultModelRow({ api, provider, status }: { api: Api; provider: Provid
   } />;
 }
 
-export function EnginesSection({ providers, connected, engineActions, onRefresh, browser, browserActions, onIntegrations, voice, onPersonalTools, resources, gemini, api }: {
+/** What 「새 대화의 권한」 shows and changes (0.6.4): the screen preferences' `access`, one value for every engine. */
+export type DefaultAccess = { prefs: UiPrefs; onChange(mode: AccessMode): void };
+
+/** 전체 접근 first: it is the default (0.6.4), and the row reads left to right from "never asks" to "always asks". */
+const DEFAULT_ACCESS_ORDER: AccessMode[] = [...ACCESS_MODES].reverse();
+export const DEFAULT_ACCESS_HINT = "고른 적 없는 대화는 이 권한으로 시작합니다. 대화마다 입력창 아래에서 바꿀 수 있습니다.";
+
+/**
+ * 새 대화의 권한 (0.6.4, the owner 2026-12-16: "모든 AI 공통"): one row for every engine. It reads what a new
+ * conversation of each engine found here would start with (the pick remembered for it, else the engine's own
+ * settings, else 전체 접근); when the engines differ no cell is chosen and the row says so.
+ */
+function DefaultAccessRow({ providers, access }: { providers: Partial<Record<Provider, ProviderStatus>>; access: DefaultAccess }) {
+  const engines = (Object.keys(providers) as Provider[]).filter((provider) => providers[provider]);
+  const each = engines.map((provider) => accessFor(provider, null, access.prefs, providers[provider]?.configuredAccess));
+  const same = each.length > 0 && each.every((mode) => mode === each[0]);
+  const hint = same || !each.length ? DEFAULT_ACCESS_HINT
+    : `엔진마다 다릅니다(${engines.map((provider, index) => `${provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "Gemini"} ${ACCESS_LABEL[each[index]!]}`).join(" · ")}). 여기서 고르면 모두 같아집니다.`;
+  return <SettingsRow className="settings-default-access" label="새 대화의 권한" hint={hint}
+    control={<Segmented label="새 대화의 권한" value={(same ? each[0]! : "") as AccessMode} onChange={access.onChange}
+      options={DEFAULT_ACCESS_ORDER.map((mode) => ({ value: mode, label: ACCESS_LABEL[mode] }))} />} />;
+}
+
+export function EnginesSection({ providers, connected, engineActions, onRefresh, browser, browserActions, onIntegrations, voice, onPersonalTools, resources, gemini, api, access }: {
   api?: Api;
+  /** 새 대화의 권한 (0.6.4): shown when this window may change this PC's screen preferences. */
+  access?: DefaultAccess;
   providers: Partial<Record<Provider, ProviderStatus>>;
   connected: boolean;
   engineActions: EngineActions;
@@ -140,6 +165,7 @@ export function EnginesSection({ providers, connected, engineActions, onRefresh,
   return <>
     <p className="settings-lead">이 컴퓨터에서 찾은 AI 엔진입니다. 로그인은 각 엔진의 로그인 페이지에서 하며, 암호를 이 앱에 넣지 않습니다.</p>
     {!connected ? <p className="settings-error" role="alert">앱 안의 연결이 잠시 끊겼습니다. 다시 연결하는 중입니다.</p> : null}
+    {access ? <SettingsGroup title="권한"><DefaultAccessRow providers={providers} access={access} /></SettingsGroup> : null}
     <SettingsGroup title="엔진" action={<button type="button" className="text-button" onClick={onRefresh}>상태 다시 확인</button>}>
       {(["claude", "codex"] as const).map((provider) => {
         const status = providers[provider];

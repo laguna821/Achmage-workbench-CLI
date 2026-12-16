@@ -214,13 +214,19 @@ export const ACCESS_LABEL: Record<AccessMode, string> = { ask: "묻기", auto: "
 export const isAccessMode = (value: unknown): value is AccessMode => value === "ask" || value === "auto" || value === "full";
 
 /**
+ * The access a conversation starts with when nobody chose one (0.6.4, the owner 2026-12-16: every engine alike,
+ * without asking). Before 0.6.4 it was "auto", which asked before each command.
+ */
+export const DEFAULT_ACCESS: AccessMode = "full";
+
+/**
  * The access a session runs with: its own choice, else the one last picked for that engine (kept
- * in the UI prefs as `access`), else what the engine's own settings say, else "auto".
+ * in the UI prefs as `access`), else what the engine's own settings say, else `DEFAULT_ACCESS`.
  */
 export function accessFor(provider: Provider, chosen: AccessMode | null | undefined, prefs: UiPrefs | null | undefined, configured: AccessMode | null | undefined): AccessMode {
   if (chosen) return chosen;
   const remembered = (prefs?.access as Partial<Record<Provider, unknown>> | undefined)?.[provider];
-  return isAccessMode(remembered) ? remembered : (configured ?? "auto");
+  return isAccessMode(remembered) ? remembered : (configured ?? DEFAULT_ACCESS);
 }
 
 /** Context window use: tokens the conversation takes now, the window, and where it compacts itself. */
