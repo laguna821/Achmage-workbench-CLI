@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ATTENTION_LABEL, type AttentionEvent, type AttentionPayload, type AttentionTarget, type SequencedEvent, type Session, type Work } from "@workbench/contracts";
 import { AttentionInbox, CompletionNotifications, watchAttentionPresence } from "../completion-notifications.ts";
 import { initialState } from "../state.ts";
-import { AttentionCenter } from "./AttentionCenter.tsx";
+import { AttentionCenter, attentionWhen } from "./AttentionCenter.tsx";
 import { AgentColumn } from "./companion/AgentColumn.tsx";
 
 vi.mock("./Transcript.tsx", () => ({ Transcript: (props: { sessionId: string; focusItem?: { itemId: string; nonce: number } }) => <div data-testid="focused-transcript" data-session={props.sessionId} data-item={props.focusItem?.itemId} /> }));
@@ -52,10 +52,10 @@ it("resolves the exact document, child and item, and retains the panel on a fore
   const f = fixture(), opened: AttentionTarget[] = [];
   const onOpen = async (id: string) => { opened.push(await f.inbox.target(id)); };
   render(<AttentionCenter inbox={f.inbox} state={state} onOpen={onOpen} onClose={() => {}} />);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "원문 열기" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /원문 열기$/ })));
   expect(opened).toEqual([{ hostId: "host-a", workId: "work", sessionId: "child", itemId: "approval-1", artifactId: "document", taskRef: event().taskRef }]);
   f.attentionTarget.mockResolvedValueOnce({ ...opened[0]!, hostId: "host-b" });
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "원문 열기" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /원문 열기$/ })));
   expect(screen.getByRole("alert").textContent).toContain("호스트 또는 원문 대상이 달라졌습니다"); expect(opened).toHaveLength(1); expect(f.readAttention).not.toHaveBeenCalled();
 });
 
@@ -166,4 +166,32 @@ it("모두 읽음 is off with nothing unread, and a failed call keeps the list a
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "모두 읽음" })));
   expect(screen.getByRole("status").textContent).toBe("1건을 읽음으로 표시했습니다.");
   expect((screen.getByRole("button", { name: "모두 읽음" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+// 0.6.4 W7 (owner: "알림 창이 쓸데없이 길다"): one notification is one row of two lines at most; the row opens the 원문.
+it("W7: a row is the state mark and 「프로젝트 · 대화」, under it what happened and when; Enter opens it, 읽음 marks it without opening", async () => {
+  const done = event("done", { kind: "completed", itemId: "end-1", createdAt: 500, resolvedAt: 500, readAt: 600 });
+  const f = fixture([event(), done]), onOpen = vi.fn(async () => {});
+  render(<AttentionCenter inbox={f.inbox} state={state} onOpen={onOpen} onClose={() => {}} />);
+  const rows = screen.getAllByRole("article");
+  expect(rows.map(row => row.hasAttribute("data-unread"))).toEqual([true, false]);
+  const main = rows[0]!.querySelector<HTMLButtonElement>(".attention-entry-main")!;
+  expect(main.querySelector(".attention-entry-title")?.textContent).toBe("비공개 프로젝트 · 비공개 문서 AI");
+  expect(main.querySelector(".attention-entry-line")?.textContent).toContain(ATTENTION_LABEL.input_needed);
+  // 모든 알림 내일까지 미루기 sits in the header row with 모두 읽음 and 새로고침.
+  const keys = document.querySelector(".attention-center-keys")!;
+  expect([...keys.querySelectorAll("button")].map(button => button.textContent)).toEqual(expect.arrayContaining(["모두 읽음", "새로고침"]));
+  await act(async () => fireEvent.keyDown(main, { key: "Enter" }));
+  expect(onOpen).toHaveBeenCalledWith("attention-1");
+  onOpen.mockClear();
+  await act(async () => fireEvent.click(within(rows[0]!).getByRole("button", { name: "읽음 표시" })));
+  expect(f.readAttention).toHaveBeenCalledWith("attention-1"); expect(onOpen).not.toHaveBeenCalled();
+  expect(within(rows[0]!).getByRole("button", { name: "프로젝트 알림 내일까지 미루기" }).textContent).toBe("미루기");
+});
+
+it("W7: when, in words: 오늘 오후 2:00 today, 12월 10일 earlier this year, with the year before that", () => {
+  const now = new Date(2026, 11, 16, 18, 0).getTime();
+  expect(attentionWhen(new Date(2026, 11, 16, 14, 0).getTime(), now)).toBe("오늘 오후 2:00");
+  expect(attentionWhen(new Date(2026, 11, 10, 9, 5).getTime(), now)).toBe("12월 10일");
+  expect(attentionWhen(new Date(2025, 0, 3, 9, 5).getTime(), now)).toBe("2025년 1월 3일");
 });
