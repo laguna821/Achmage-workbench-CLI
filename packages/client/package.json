@@ -20,7 +20,7 @@
   "dependencies": {
     "@getpaseo/relay": "file:../../vendor/paseo/relay",
     "@workbench/contracts": "0.6.3",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@getpaseo/client": "file:../../vendor/paseo/client",
     "@getpaseo/protocol": "file:../../vendor/paseo/protocol",
     "base64-js": "1.5.1",

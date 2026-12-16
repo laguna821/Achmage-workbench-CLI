@@ -24,7 +24,7 @@
     "@workbench/paseo-server-transport": "file:../../vendor/paseo/server",
     "@getpaseo/protocol": "file:../../vendor/paseo/protocol",
     "pino": "10.3.1",
-    "ws": "8.20.0",
+    "ws": "8.23.2",
     "qrcode": "1.5.4",
     "@workbench/paseo-voice-server": "file:../../vendor/paseo/voice-server",
     "@workbench/paseo-plugin-host": "file:../../vendor/paseo/plugin-host",
