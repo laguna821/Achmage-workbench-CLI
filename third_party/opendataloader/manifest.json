@@ -1,12 +1,12 @@
 {
-  "version": "2.5.17",
-  "commit": "8dfaad6843f0fb7d9717a42584e38889734169d6",
-  "release": "https://github.com/opendataloader-project/opendataloader-pdf/releases/tag/v2.5.17",
+  "version": "2.6.0",
+  "commit": "1087bb3cbfe3d3e643d74a45a06cf3115223639c",
+  "release": "https://github.com/opendataloader-project/opendataloader-pdf/releases/tag/v2.6.0",
   "cli": {
-    "name": "opendataloader-pdf-cli-2.5.17.zip",
-    "url": "https://github.com/opendataloader-project/opendataloader-pdf/releases/download/v2.5.17/opendataloader-pdf-cli-2.5.17.zip",
-    "sha256": "09ba781053f73f9815ae3877bbbeb2d2e6f01d77c04c9d4ef6a30cc9234b5a7f",
-    "size": 22640853
+    "name": "opendataloader-pdf-cli-2.6.0.zip",
+    "url": "https://github.com/opendataloader-project/opendataloader-pdf/releases/download/v2.6.0/opendataloader-pdf-cli-2.6.0.zip",
+    "sha256": "6a72567781c9841adfdcf99818c1abd2af6a0ae5f26c3073dc83c9c269ce4eb5",
+    "size": 22795028
   },
   "javaVersion": "21.0.13+9",
   "uvVersion": "0.13.6",
@@ -84,9 +84,9 @@
     }
   },
   "wheel": {
-    "name": "opendataloader_pdf-2.5.17-py3-none-any.whl",
-    "url": "https://files.pythonhosted.org/packages/89/95/5fa96eb9a599eee8734f74130c70ed1f957287ccb7ffb7fa5cb4e62f2e08/opendataloader_pdf-2.5.17-py3-none-any.whl",
-    "sha256": "d3dd08697c1fceae9cb992db1e473b684001fe2bd759d5ac45fc64223a8d37ad",
-    "size": 22704772
+    "name": "opendataloader_pdf-2.6.0-py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/ec/64/aed8b4e47f98b7099467f7416dac503661972a5f85c8b5216ac685f8de69/opendataloader_pdf-2.6.0-py3-none-any.whl",
+    "sha256": "62f0dced57016ef7d35e07827a656029b96ef8b49702093a30210a773082f6aa",
+    "size": 22869351
   }
 }

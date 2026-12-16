@@ -2,7 +2,7 @@
 
 Original upstream: https://github.com/opendataloader-project/opendataloader-pdf
 
-Version **2.5.17**, source commit **8dfaad6843f0fb7d9717a42584e38889734169d6**. Apache-2.0; LICENSE and NOTICE are copied unchanged. The official CLI ZIP and Python wheel are downloaded intact and checked against the hashes in `manifest.json`. The release includes its third-party notices. Workbench does not fork the extraction, layout, table or OCR algorithms.
+Version **2.6.0**, source commit **1087bb3cbfe3d3e643d74a45a06cf3115223639c**. Apache-2.0; LICENSE and NOTICE are copied unchanged. The official CLI ZIP and Python wheel are downloaded intact and checked against the hashes in `manifest.json`. The release includes its third-party notices. Workbench does not fork the extraction, layout, table or OCR algorithms.
 
 `apps/host/src/pdf-loader.ts` manages the original CLI and hybrid server in the app data directory. Temurin Java, uv, a dedicated Python environment, CPU packages and Korean/English models are installed only after the user presses Install. System Python/Java, shell profiles and user documents are unchanged. The original server listens on loopback and receives document bytes only. Its processes close with the app or after inactivity.
 
