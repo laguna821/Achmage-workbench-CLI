@@ -108,7 +108,7 @@ import { UserSkills } from "./user-skills.ts";
 import { SkillLibrary } from "./skill-library.ts";
 import { SendGate } from "./send-gate.ts";
 import { TaskService } from "./task-service.ts";
-import { OfficeSessions } from "./office-sessions.ts";
+import { OfficeSessions, documentResultText } from "./office-sessions.ts";
 import { copyMcp, copySkill, integrations, withoutEnvValues, type EngineBinaries } from "./integrations.ts";
 import { exportFileName, sessionMarkdown } from "./export-md.ts";
 import { Attachments, MAX_ATTACHMENT } from "./attachments.ts";
@@ -2259,9 +2259,15 @@ export class SessionManager {
   private agentEngine(wanted: Provider): { provider: Provider; line: ((kind: string) => string) | null } {
     const problem = this.agentEngineProblem(wanted);
     if (!problem) return { provider: wanted, line: null };
-    const remembered = this.prefs().engine;
-    const next: Provider = remembered === "codex" || remembered === "claude" ? remembered : "claude";
+    const remembered = this.rememberedEngine();
+    const next: Provider = remembered !== wanted && !this.agentEngineProblem(remembered) ? remembered : wanted === "claude" ? "codex" : "claude";
     return { provider: next, line: (kind) => `${PROVIDER_LABEL[wanted]}를 지금 쓸 수 없어 이 ${kind}는 ${PROVIDER_LABEL[next]}로 시작했습니다. ${problem}` };
+  }
+
+  /** 0.6.4 D3: the engine the person last wrote to in a main conversation (`prefs.engine`); Claude when none. */
+  private rememberedEngine(): Provider {
+    const engine = this.prefs().engine;
+    return engine === "codex" || engine === "gemini" || engine === "claude" ? engine : "claude";
   }
 
   private agentEngineLine(sessionId: string, line: string) {
@@ -2284,7 +2290,7 @@ export class SessionManager {
     if (children.some(entry => this.office.busy(entry.id) || !["idle", "error"].includes(entry.status) || entry.queued.length)) throw new HttpError(409, "document_agent_busy", "진행 중인 문서 AI와 대기 요청을 마치거나 멈춘 뒤 엔진이나 대화를 바꿔 주세요.");
     // 0.6.4 D1: every engine the main chat offers, Gemini too (a document AI's requests are a person's); one that cannot
     // be used here is replaced by the next usable one, said in the new conversation.
-    const wanted = provider ?? prior?.provider ?? preferred ?? parent?.provider ?? (this.prefs().engine === "codex" ? "codex" : "claude");
+    const wanted = provider ?? prior?.provider ?? preferred ?? parent?.provider ?? this.rememberedEngine();
     const engine = this.agentEngine(wanted);
     const chosen = engine.provider;
     const existing = !fresh ? children.find(entry => entry.provider === chosen) : null;
@@ -2327,7 +2333,7 @@ export class SessionManager {
     }
     if (parent && (parent.workId !== page.workId || parent.workspaceId !== page.workspaceId || this.hidden(parent.workId, parent.id))) throw new HttpError(403, "browser_parent_scope", "같은 작업공간의 메인 대화를 선택해 주세요.");
     // 0.6.4 D1: Gemini too, as in the main chat; an engine that cannot be used here is replaced, said in one line.
-    const engine = this.agentEngine(provider ?? parent?.provider ?? (this.prefs().engine === "codex" ? "codex" : "claude"));
+    const engine = this.agentEngine(provider ?? parent?.provider ?? this.rememberedEngine());
     const chosen = engine.provider;
     const prior = [...this.sessions.values()].reverse().find(entry => entry.pageAgent?.pageId === pageId && entry.provider === chosen && entry.workspaceId === page.workspaceId && !this.hidden(page.workId, entry.id));
     if (prior) { this.sharedBrowser.attach(pageId, prior); return prior; }
@@ -2794,6 +2800,9 @@ export class SessionManager {
     // 0.5.7 F1: the same request again and again from something that is not a person (a rule on the text, no model).
     const looped = options.waiting === true ? null : this.repeatRefusal(session, text, options);
     if (looped) throw new HttpError(409, "repeat_limit", looped);
+    // 0.6.4 D3: the engine the person last wrote to in a main conversation — a new document / page AI starts with it.
+    if (options.actor?.kind === "person" && options.waiting !== true && !session.documentAgent && !session.pageAgent && !session.teamMember && !session.expert && !session.ask
+      && this.prefs().engine !== session.provider) this.setPrefs({ ...this.prefs(), engine: session.provider });
     const sender = actorFields(options);
     const notes = options.notes ?? [];
     const origin = options.origin ?? null;
@@ -3753,6 +3762,7 @@ export class SessionManager {
     const broke = turnBreakOf(status, end.cause);
     const made = provenanceOf(end);
     this.planEnded(sessionId, status);
+    this.documentResult(sessionId, end);
     const waiting = broke ? this.holdQueued(sessionId, false, broke === "stop") : 0;
     if (broke && waiting) this.sink.upsertItem(sessionId, { kind: "notice", id: `queue-held:${Date.now()}`, level: "info", text: heldNotice(broke, waiting), at: Date.now() });
     this.finishCreate(sessionId, status, made);
@@ -3777,6 +3787,28 @@ export class SessionManager {
         : { ...handoff, status: "answered", reply: reply || null, answeredAt: Date.now() };
       this.saveHandoff(answered);
     }
+  }
+
+  /**
+   * 0.6.4 D3: a column turn of a document AI ended — its main conversation gets the line a panel turn posts
+   * (office-sessions.ts `documentResultText`): the document, 수정 / 검토, how it ended and the reply's first line. Once
+   * per turn (the line's id is the turn's). A panel turn posts its own (`end.office`).
+   */
+  private documentResult(sessionId: string, end: Extract<TranscriptItem, { kind: "turnEnd" }>) {
+    const session = this.sessions.get(sessionId);
+    const parentId = session?.documentAgent?.parentSessionId;
+    if (!session || !parentId || end.office || !this.sessions.has(parentId)) return;
+    let artifact: Artifact;
+    try { artifact = this.documents.get(session.documentAgent!.artifactId); } catch { return; }
+    const requestId = end.requestId ?? this.turnRequest.get(sessionId) ?? end.id.replace(/^end:/, "");
+    const items = this.loadItems(sessionId);
+    const start = items.findIndex((item) => item.id === `user:${requestId}`);
+    const asked = start >= 0 ? items[start] : undefined;
+    const editing = asked?.kind === "user" && (asked.refs ?? []).some((ref) => ref.artifactId === artifact.id && ref.mode === "edit");
+    const reply = items.slice(Math.max(0, start)).findLast((item) => item.kind === "assistant" && item.text.trim());
+    const outcome = reply?.kind === "assistant" ? reply.text.trim().split("\n").find((line) => line.trim())!.trim().slice(0, 300) : "";
+    this.sink.upsertItem(parentId, { kind: "notice", id: `document-result:${sessionId}:${requestId}`, level: end.status === "failed" ? "error" : "info", at: Date.now(),
+      text: documentResultText(artifact, end.status, outcome, editing ? "수정" : "검토") });
   }
 
   /** A finished working copy in its conversation: the proposal card, or a word that nothing changed. */

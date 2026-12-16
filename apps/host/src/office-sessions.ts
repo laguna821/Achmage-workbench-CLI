@@ -45,6 +45,14 @@ function eventOf(raw: unknown): OfficeTurnEvent {
   return invalid();
 }
 
+/**
+ * The line a document AI's finished turn leaves in its main conversation: the document, (0.6.4 D3) 수정 / 검토 for a
+ * column turn, how it ended, its revision and path, and what it said. Shared by the editor panel and the column.
+ */
+export function documentResultText(artifact: { name: string; revision: number; path: string }, status: "completed" | "interrupted" | "failed", detail: string, kind?: "수정" | "검토") {
+  return `문서 AI · ${artifact.name}${kind ? ` · ${kind}` : ""} · ${status === "completed" ? "완료" : status === "interrupted" ? "중단" : "오류"} · r${artifact.revision}\n${artifact.path}${detail ? `\n${detail}` : ""}`;
+}
+
 /** The existing Workbench transcript is authoritative. No Office project/chat database is created.
  * The editor owns its tools; this service owns durable run identity, ordering and cancellation. */
 export class OfficeSessions {
@@ -248,7 +256,7 @@ export class OfficeSessions {
       const artifact = this.documents.get(run.artifactId);
       const answer = this.hooks.items(run.sessionId).findLast((item) => item.kind === "assistant" && item.office?.turnId === turnId);
       const detail = answer?.kind === "assistant" ? answer.text.slice(0, 6_000) : error ?? "";
-      this.hooks.item(parentId, { kind: "notice", id: `document-result:${turnId}`, level: status === "failed" ? "error" : "info", text: `문서 AI · ${artifact.name} · ${status === "completed" ? "완료" : status === "interrupted" ? "중단" : "오류"} · r${artifact.revision}\n${artifact.path}${detail ? `\n${detail}` : ""}`, at: Date.now(), office: source(run) });
+      this.hooks.item(parentId, { kind: "notice", id: `document-result:${turnId}`, level: status === "failed" ? "error" : "info", text: documentResultText(artifact, status, detail), at: Date.now(), office: source(run) });
     }
   }
   busy(sessionId: string) { return [...this.runs.values()].some((run) => run.sessionId === sessionId); }

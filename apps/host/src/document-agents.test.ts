@@ -125,7 +125,14 @@ function geminiSetup(installed = true) {
   const manager = new SessionManager(store, new EventBus(), { hostId: "test", hostLabel: "test", managedWorksDir: join(dir, "works"), dataDir: dir });
   const fake = (provider: "claude" | "gemini"): ProviderAdapter => ({
     provider, init: async () => {}, status: () => ({ ...emptyStatus(provider), installed: provider === "claude" || installed }), refreshStatus: async () => emptyStatus(provider), login: async () => ({ url: null, message: "" }),
-    send: async () => {}, interrupt: async () => {}, answerApproval: async () => false, shutdown: async () => {},
+    // A turn that answers in two lines and ends.
+    send: async (session, _work, _text, turnKey) => {
+      manager.sink.updateSession(session.id, { status: "running" });
+      manager.sink.upsertItem(session.id, { kind: "assistant", id: `answer:${turnKey}`, text: "서론의 표를 두 줄로 줄였습니다.\n나머지는 그대로 두었습니다.", streaming: false, at: Date.now() } as never);
+      manager.sink.upsertItem(session.id, { kind: "turnEnd", id: `end:${turnKey}`, requestId: turnKey, status: "completed", durationMs: 1, at: Date.now() });
+      manager.sink.updateSession(session.id, { status: "idle" });
+    },
+    interrupt: async () => {}, answerApproval: async () => false, shutdown: async () => {},
   });
   manager.registerAdapter(fake("claude")); manager.registerAdapter(fake("gemini"));
   const work = manager.createWork({ title: "제미나이 문서" });
@@ -154,5 +161,45 @@ it("Gemini that cannot be used here: the document AI starts with Claude and one 
     expect(agent.provider).toBe("claude");
     const line = f.manager.items(agent.id).items.find((item) => item.kind === "notice");
     expect(line && line.kind === "notice" ? line.text : "").toMatch(/Gemini.*Claude/);
+  } finally { await f.close(); }
+});
+
+// 0.6.4 D3: a new document AI starts with the engine last used; the main chat hears what the column did.
+it("a person's send in a main conversation remembers its engine, and a new document AI with no parent starts with it", async () => {
+  const f = geminiSetup();
+  try {
+    const main = f.manager.createSession(f.work.id, { provider: "gemini" });
+    await f.manager.send(main.id, "m1", "안녕", [], null, null, "auto", { actor: { kind: "person" } });
+    expect(f.manager.prefs().engine).toBe("gemini");
+    // A document AI's own requests do not change it.
+    const child = f.manager.documentSession(f.open("메모.md").id, main.id, false, "claude");
+    await f.manager.send(child.id, "c1", "요약해 줘", [], null, null, "auto", { actor: { kind: "person" } });
+    expect(f.manager.prefs().engine).toBe("gemini");
+    const other = f.manager.createWork({ title: "대화 없는 프로젝트" });
+    const path = join(other.cwd, "새 문서.md"); writeFileSync(path, "원문\n");
+    expect(f.manager.documentSession(f.manager.openFile(other.id, path).id, null).provider).toBe("gemini");
+  } finally { await f.close(); }
+});
+
+it("when a column turn of a document AI ends, its main conversation gets one document-result line (name, 수정 / 검토, the outcome)", async () => {
+  const f = geminiSetup();
+  try {
+    const main = f.manager.createSession(f.work.id, { provider: "claude" });
+    const doc = f.open("보고서.md");
+    const child = f.manager.documentSession(doc.id, main.id);
+    await f.manager.send(child.id, "c1", "서론의 표를 줄여 줘", [{ artifactId: doc.id, revision: doc.revision, mode: "edit" }], null, null, "auto", { actor: { kind: "person" } });
+    await new Promise((done) => setTimeout(done, 20));
+    const lines = f.manager.items(main.id).items.filter((item) => item.kind === "notice" && item.id.startsWith("document-result:"));
+    expect(lines).toHaveLength(1);
+    const text = lines[0]!.kind === "notice" ? lines[0]!.text : "";
+    expect(text).toContain("보고서.md");
+    expect(text).toContain("수정");
+    expect(text).toContain("서론의 표를 두 줄로 줄였습니다.");
+    expect(text).not.toContain("나머지는 그대로");
+    await f.manager.send(child.id, "c2", "읽고 의견만", [{ artifactId: doc.id, revision: f.manager.documents.get(doc.id).revision, mode: "review" }], null, null, "auto", { actor: { kind: "person" } });
+    await new Promise((done) => setTimeout(done, 20));
+    const all = f.manager.items(main.id).items.filter((item) => item.kind === "notice" && item.id.startsWith("document-result:"));
+    expect(all).toHaveLength(2);
+    expect(all[1]!.kind === "notice" ? all[1]!.text : "").toContain("검토");
   } finally { await f.close(); }
 });
