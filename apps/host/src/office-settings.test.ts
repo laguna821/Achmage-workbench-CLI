@@ -38,6 +38,25 @@ it("document model selection preserves credentials and refuses connection or con
   } finally { engine.close?.(); f.close(); }
 });
 
+// 0.6.4 D5: the editor panel's picker also offers the reasoning effort (IeumOffice keeps it beside the model, per
+// provider and per saved endpoint). A pick of it was refused as if it were a change of connection.
+it("a document may choose the reasoning effort with its model", async () => {
+  const f = fixture();
+  const engine = createOfficeAiEngine(f.dir, { settingsStore: f.store, detect: async (provider) => ({ provider, state: "signed-out" }), listModels: async () => [] });
+  try {
+    const masked = engine.settings() as Record<string, any>;
+    const chosen = { ...masked, provider: "codex", providers: { ...masked.providers, codex: { ...masked.providers.codex, model: "fixture-model", effort: "high" } } };
+    await expect(engine.select!(chosen)).resolves.toMatchObject({ provider: "codex", providers: { codex: { model: "fixture-model", effort: "high" } } });
+    expect(f.store.snapshot().settings.providers.codex.effort).toBe("high");
+    // Another pick changes only the effort; a provider that was not picked keeps what it had.
+    const lower = engine.settings() as Record<string, any>;
+    await expect(engine.select!({ ...lower, providers: { ...lower.providers, codex: { ...lower.providers.codex, effort: "low" } } })).resolves.toMatchObject({ providers: { codex: { model: "fixture-model", effort: "low" } } });
+    expect(f.store.snapshot().settings.providers.claude?.effort).toBe(masked.providers.claude?.effort);
+    // What a document may not change is still refused.
+    await expect(engine.select!({ ...lower, providers: { ...lower.providers, codex: { ...lower.providers.codex, effort: "low", cliPath: process.execPath } } })).rejects.toMatchObject({ code: "office_selection_scope" });
+  } finally { engine.close?.(); f.close(); }
+});
+
 describe("Office native secret vault", () => {
   it("uses randomized authenticated envelopes that survive a host restart and refuse tampering", async () => {
     const f = fixture();

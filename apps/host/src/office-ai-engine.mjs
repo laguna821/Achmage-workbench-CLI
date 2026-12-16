@@ -19,6 +19,9 @@ const canonicalSettings = (settings) => JSON.stringify(normalizeAiSettings(sanit
   value && typeof value === "object" && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
 
+/** The effort a pick names, as the one key to copy (nothing when the pick names none: what is stored stays). */
+const effortOf = (picked) => (picked && picked.effort !== undefined ? { effort: picked.effort } : {});
+
 export function createOfficeAiEngine(dataDir, injected = {}, hostActions = {}) {
   const store = injected.settingsStore ?? new OfficeSettings(dataDir);
   const getSettings = () => store.publicSettings();
@@ -52,10 +55,12 @@ export function createOfficeAiEngine(dataDir, injected = {}, hostActions = {}) {
         ...base, provider: desired.provider,
         subscriptionNoticeSeen: desired.subscriptionNoticeSeen,
         customEndpoint: desired.customEndpoint,
-        providers: Object.fromEntries(Object.entries(base.providers).map(([id, config]) => [id, { ...config, model: desired.providers[id]?.model ?? config.model }])),
-        ...(base.customEndpoints ? { customEndpoints: base.customEndpoints.map((endpoint) => ({ ...endpoint, model: desired.customEndpoints?.find((item) => item.id === endpoint.id)?.model ?? endpoint.model })) } : {}),
+        // 0.6.4 D5: the reasoning effort is picked beside the model in the panel (per provider, per saved endpoint)
+        // and goes with it; a pick of it was refused as a change of connection.
+        providers: Object.fromEntries(Object.entries(base.providers).map(([id, config]) => [id, { ...config, model: desired.providers[id]?.model ?? config.model, ...effortOf(desired.providers[id]) }])),
+        ...(base.customEndpoints ? { customEndpoints: base.customEndpoints.map((endpoint) => { const picked = desired.customEndpoints?.find((item) => item.id === endpoint.id); return { ...endpoint, model: picked?.model ?? endpoint.model, ...effortOf(picked) }; }) } : {}),
       });
-      // A document may choose an existing model and acknowledge the original notice.
+      // A document may choose an existing model, its reasoning effort, and acknowledge the original notice.
       // It cannot add a URL/key, change a CLI path or grant metered/headless consent.
       if (canonicalSettings(select(current)) !== canonicalSettings(desired)) {
         throw Object.assign(new Error("연결 주소·키·실행 파일·동의 설정은 문서 AI 설정 창에서 변경해 주세요."), { status: 403, code: "office_selection_scope" });
