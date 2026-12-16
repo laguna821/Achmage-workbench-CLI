@@ -34,6 +34,8 @@ export interface HostConnectionsController {
   selectHost(hostId: string): Promise<unknown>;
   disconnect(): Promise<unknown>;
   remove(hostId: string): Promise<unknown>;
+  /** Is the chosen PC still there? Pings it at once; a dead link reconnects by itself (0.6.4). */
+  check?(): Promise<boolean>;
   /** A native scanner may supply a URL; the same explicit connect action follows. */
   scan?(): Promise<string | null>;
 }

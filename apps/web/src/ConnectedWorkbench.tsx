@@ -27,6 +27,8 @@ export function ConnectedWorkbench() {
   }, [initialOffer]);
   // A phone opening the page again connects by itself to the PC it holds a credential for (M01: no tap on 사용하기).
   useEffect(() => { if (!token && !location.hash.startsWith("#offer=")) void hostConnections.resume(); }, [token]);
+  // A link that died without a word (sleep, the network or Tailscale's road changed) is checked and repaired by itself (0.6.4).
+  useEffect(() => hostConnections.watchLiveness(), []);
   // Once a phone is connected it lands on that PC's projects, not behind the connection dialog (M01).
   useEffect(() => { if (!token && connections.activeHostId && connections.phase === "connected") { setOpen(false); setInitialOffer(""); } }, [token, connections.activeHostId, connections.phase]);
   const local = useMemo(() => new Api(token ?? ""), [token]);

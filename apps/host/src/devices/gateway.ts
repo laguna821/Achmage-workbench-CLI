@@ -263,6 +263,8 @@ export class DeviceGateway {
         return reply(id, { grant, compatibility, hostId: manager.snapshot().hostId, cursor: { epoch: bus.epoch, seq: bus.currentSeq } });
       }
       if (message.op === "unsubscribe") { releaseEvents?.(); releaseEvents = undefined; return; }
+      // The heartbeat (0.6.4): an answer says only that this link is alive; nothing is read or granted.
+      if (message.op === "ping") return reply(id, { ok: true });
       authenticated();
       if (message.op === "rotate") {
         requireProtocolWrite(compatibility);

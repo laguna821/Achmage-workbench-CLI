@@ -118,6 +118,21 @@ export class WorkbenchHostConnections implements HostConnectionsController {
     }
     return null;
   };
+  /** Is the chosen PC still there? (0.6.4) The peer pings at once and reconnects by itself when nothing answers. */
+  check = async () => this.active ? this.active.check() : false;
+  /**
+   * The moments a link may have died without a word: the network came back, the screen was shown again, or the
+   * clock jumped (the laptop slept). Each checks the chosen PC at once instead of waiting for the next heartbeat.
+   */
+  watchLiveness(target: Pick<Window, "addEventListener" | "removeEventListener"> = window, page: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState"> = document) {
+    const TICK = 5_000, JUMP = 30_000;
+    const check = () => { void this.check().catch(() => {}); };
+    const shown = () => { if (page.visibilityState === "visible") check(); };
+    let last = Date.now();
+    const timer = setInterval(() => { const now = Date.now(); if (now - last > TICK + JUMP) check(); last = now; }, TICK);
+    target.addEventListener("online", check); page.addEventListener("visibilitychange", shown);
+    return () => { clearInterval(timer); target.removeEventListener("online", check); page.removeEventListener("visibilitychange", shown); };
+  }
   disconnect = async () => {
     await this.gate?.(); ++this.operation; this.pairing?.close(); this.pairing = null; this.active?.close(); this.active = null;
     this.publish({ activeHostId: null, phase: "local", verificationCode: undefined, message: undefined });

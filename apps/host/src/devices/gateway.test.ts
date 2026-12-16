@@ -976,3 +976,14 @@ test("R1: the PC widens an approval to every project and the open connection rel
   await expect(f.local(`/api/devices/${device.claim.grant.deviceId}/scope`, { method: "POST", body: JSON.stringify({ allProjects: false, workIds: [] }) })).rejects.toThrow("400");
   watch.release();
 }, 30_000);
+
+test("R2: the PC answers the heartbeat, before and after sign-in, and the connection stays", async () => {
+  const f = await fixture();
+  const stranger = f.peer(await f.offer());
+  await stranger.peer.connect();
+  expect(await stranger.peer.rpc("ping")).toMatchObject({ ok: true });
+  const device = await f.enroll(f.ownWork.id);
+  expect(await device.peer.check()).toBe(true);
+  expect(device.sockets).toHaveLength(1);
+  expect(device.statuses.at(-1)).toMatchObject({ status: "connected", authenticated: true });
+}, 20_000);

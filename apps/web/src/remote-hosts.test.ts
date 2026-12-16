@@ -218,3 +218,40 @@ it("a PC reached through Tailscale that cannot be reached says the road is what 
   report?.({ status: "disconnected" });
   expect(liveTab.getSnapshot()).toMatchObject({ phase: "offline", message: expect.stringContaining("테일스케일이 켜져 있는지") });
 });
+
+// ── 0.6.4 track R2: a dead link is noticed and repaired by itself ──
+
+it("R2: coming back online, to the screen or from sleep checks the PC's link at once", async () => {
+  vi.useFakeTimers();
+  try {
+    const live = Object.assign(pc({ rememberedAt: 1_000 }), { check: vi.fn(async () => true) });
+    const connections = tab(live);
+    await connections.connectOffer(link(), "연구실 노트북", { remember: true });
+    const stop = connections.watchLiveness(window, document);
+    window.dispatchEvent(new Event("online"));
+    expect(live.check).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(live.check).toHaveBeenCalledTimes(1); // hidden: nothing to show, nothing asked
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(live.check).toHaveBeenCalledTimes(2);
+    // An ordinary tick does nothing; a tick after the clock jumped (the laptop slept) checks.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(live.check).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(live.check).toHaveBeenCalledTimes(3);
+    stop();
+    window.dispatchEvent(new Event("online"));
+    expect(live.check).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("R2: with this PC shown (no other PC chosen) there is nothing to check", async () => {
+  const connections = tab(pc());
+  const stop = connections.watchLiveness(window, document);
+  expect(() => window.dispatchEvent(new Event("online"))).not.toThrow();
+  expect(await connections.check()).toBe(false);
+  stop();
+});

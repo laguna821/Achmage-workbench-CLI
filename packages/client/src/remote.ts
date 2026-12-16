@@ -14,6 +14,8 @@ import {
 } from "./remote-transport.ts";
 
 const DEADLINE_MS = 15_000;
+/** Heartbeat (0.6.4): a link that went quiet without a close (sleep, a Tailscale path change) is noticed in 25 s. */
+export const PING_EVERY_MS = 15_000, PING_WAIT_MS = 10_000;
 const RESPONSE_WITHOUT_BODY = new Set([204, 205, 304]);
 const REQUEST_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const REQUEST_HEADERS = new Set(["accept", "accept-language", "range", "if-none-match", "if-modified-since", "content-type", "x-file-name", "x-workbench-view", "x-workbench-write", "x-workbench-work", PROTOCOL_HEADER]);
@@ -111,6 +113,8 @@ export class RemotePeer {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private status: RemotePeerStatus = { status: "idle", authenticated: false };
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private checking: { generation: number; promise: Promise<boolean> } | null = null;
 
   constructor(options: RemotePeerOptions) {
     validateEndpoint(options.url);
@@ -262,6 +266,28 @@ export class RemotePeer {
     return () => this.releaseSubscription(subscription);
   }
 
+  /**
+   * Is the PC still there? Pings at once (no answer within 10 s ends this connection the way a close does: back-off,
+   * sign-in and the event subscription restored). Without a connection, starts the reconnect now. Any answer —
+   * also an older PC's "unknown request" — means the link is alive.
+   */
+  check(): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
+    if (!this.transport || !this.serverId) {
+      if (this.credential && !this.opening && !this.authenticating) void this.connect().catch(() => {});
+      return Promise.resolve(false);
+    }
+    const generation = this.generation;
+    if (this.checking?.generation === generation) return this.checking.promise;
+    const promise = this.callRpc("ping", {}, PING_WAIT_MS).then(() => true, (error: unknown) => {
+      if (error instanceof RemoteRequestError && error.requestId !== undefined) return true; // the PC answered, with a refusal
+      if (generation === this.generation && !this.closed) this.connectionLost(new RemoteRequestError("PC가 응답하지 않아 다시 연결합니다.", { code: "remote_timeout" }));
+      return false;
+    }).finally(() => { if (this.checking?.promise === promise) this.checking = null; });
+    this.checking = { generation, promise };
+    return promise;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -343,8 +369,8 @@ export class RemotePeer {
     catch (error) { return Promise.reject(error); }
     return new Promise((resolve, reject) => {
       const pending: PendingRpc = {
-        mutation: !["authenticate", "subscribe"].includes(op), sent: false, resolve, reject,
-        timer: setTimeout(() => this.failRpc(id, timeoutError(), true), timeout),
+        mutation: !["authenticate", "subscribe", "ping"].includes(op), sent: false, resolve, reject,
+        timer: setTimeout(() => { this.failRpc(id, timeoutError(), true); if (op !== "ping") void this.check(); }, timeout),
       };
       this.rpcs.set(id, pending);
       try {
@@ -379,6 +405,7 @@ export class RemotePeer {
         const opening = this.opening;
         this.opening = null;
         if (opening) { clearTimeout(opening.timer); opening.resolve(); }
+        this.startHeartbeat();
         this.updateStatus({ status: "connected", authenticated: false });
         return;
       }
@@ -505,6 +532,8 @@ export class RemotePeer {
     pending.timer = setTimeout(() => {
       this.failResponse(id, timeoutError(), true);
       this.cancelRequest(id);
+      // A request that timed out may mean the link is gone: find out now, not at the next beat.
+      void this.check();
     }, DEADLINE_MS);
   }
 
@@ -529,8 +558,22 @@ export class RemotePeer {
     if (this.transport && this.serverId) void this.send({ op: "cancel", id }).catch(() => {});
   }
 
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    const generation = this.generation;
+    this.heartbeat = setInterval(() => { if (generation === this.generation) void this.check(); else this.stopHeartbeat(); }, PING_EVERY_MS);
+    (this.heartbeat as { unref?: () => void }).unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+  }
+
   private connectionLost(error: unknown, fatal = false): void {
     this.generation++;
+    this.stopHeartbeat();
+    this.checking = null;
     const transport = this.transport;
     this.transport = null;
     this.serverId = null;
