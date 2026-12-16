@@ -1,6 +1,6 @@
 {
   "name": "@workbench/agent-desktop-installer",
-  "version": "1.1.0",
+  "version": "1.4.1",
   "private": true,
   "license": "Apache-2.0",
   "main": "scripts/postinstall.js"
