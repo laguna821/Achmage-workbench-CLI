@@ -110,6 +110,18 @@
   --hig-key-b: color-mix(in oklab, var(--hig-accent) 62%, var(--hig-hue-3));
   --hig-key-hover: color-mix(in oklab, var(--hig-accent) 84%, var(--hig-ink));
   --hig-key-press: color-mix(in oklab, var(--hig-accent) 70%, var(--hig-ink));
+  --hig-sel-on: var(--hig-on-key);
+  --hig-sel-row-a: var(--hig-key-a);
+  --hig-sel-row-b: var(--hig-key-b);
+  --hig-sel-row-hover: var(--hig-key-hover);
+  --hig-sel-row-press: var(--hig-key-press);
+  --hig-sel-tab-a: var(--hig-key-a);
+  --hig-sel-tab-b: var(--hig-key-b);
+  --hig-sel-tab-press: var(--hig-key-press);
+  --hig-sel-rail-a: var(--hig-key-a);
+  --hig-sel-rail-b: var(--hig-key-b);
+  --hig-user-bg: color-mix(in srgb, var(--hig-accent) 11%, var(--hig-body));
+  --hig-log-bg: color-mix(in srgb, var(--hig-well) 52%, var(--hig-body));
   --hig-rule: color-mix(in srgb, var(--hig-ink) 13%, var(--hig-body));
   --hig-rule-edge: color-mix(in srgb, var(--hig-hue-3) 26%, var(--hig-body));
   --hig-rule-tint: color-mix(in srgb, var(--hig-hue-2) 22%, var(--hig-body));
@@ -168,6 +180,18 @@
   --hig-key-b: color-mix(in oklab, var(--hig-accent) 62%, var(--hig-hue-3));
   --hig-key-hover: color-mix(in oklab, var(--hig-accent) 86%, var(--hig-ink));
   --hig-key-press: color-mix(in oklab, var(--hig-accent) 86%, var(--hig-paper));
+  --hig-sel-on: var(--hig-on-key);
+  --hig-sel-row-a: var(--hig-key-a);
+  --hig-sel-row-b: var(--hig-key-b);
+  --hig-sel-row-hover: var(--hig-key-hover);
+  --hig-sel-row-press: var(--hig-key-press);
+  --hig-sel-tab-a: var(--hig-key-a);
+  --hig-sel-tab-b: var(--hig-key-b);
+  --hig-sel-tab-press: var(--hig-key-press);
+  --hig-sel-rail-a: var(--hig-key-a);
+  --hig-sel-rail-b: var(--hig-key-b);
+  --hig-user-bg: color-mix(in srgb, var(--hig-accent) 12%, var(--hig-body));
+  --hig-log-bg: color-mix(in srgb, var(--hig-well) 65%, var(--hig-body));
   --hig-rule: color-mix(in srgb, var(--hig-ink) 14%, var(--hig-body));
   --hig-rule-edge: color-mix(in srgb, var(--hig-hue-3) 26%, var(--hig-body));
   --hig-rule-tint: color-mix(in srgb, var(--hig-hue-2) 22%, var(--hig-body));
@@ -270,6 +294,39 @@
   --text-soft: color-mix(in srgb, var(--hig-ink) 88%, var(--hig-body));
   --surface-muted: var(--hig-well);
   --surface-raised: var(--hig-field);
+  --sel-bg: var(--hig-sel-row-a);
+  --sel-ink: var(--hig-sel-on);
+  --sel-bg-hover: var(--hig-sel-row-hover);
+  --sel-bg-press: var(--hig-sel-row-press);
+  --rail-sel-bg: var(--hig-sel-rail-a);
+  --rail-sel-ink: var(--hig-sel-on);
+  --on-danger: var(--hig-on-key);
+  --user-msg-bg: var(--hig-user-bg);
+  --user-msg-border: color-mix(in srgb, var(--hig-accent) 34%, var(--hig-rule));
+  --user-msg-accent: var(--hig-accent);
+  --user-no-bg: var(--hig-accent);
+  --user-no-ink: var(--hig-on-key);
+  --log-bg: var(--hig-log-bg);
+  --log-border: var(--hig-rule-edge);
+  --kind-chat: var(--hig-accent);
+  --kind-team: var(--hig-hue-2);
+  --kind-agent: var(--hig-hue-3);
+  --kind-doc: var(--hig-hue-1);
+  --kind-web: var(--hig-hue-2);
+  --kind-chat-wash: var(--hig-wash-4);
+  --kind-team-wash: var(--hig-wash-2);
+  --kind-agent-wash: var(--hig-wash-3);
+  --kind-doc-wash: var(--hig-wash-1);
+  --kind-web-wash: var(--hig-wash-2);
+  --search-user-ink: var(--hig-accent);
+  --search-user-bg: var(--hig-wash-4);
+  --search-user-line: color-mix(in srgb, var(--hig-accent) 44%, var(--hig-rule));
+  --search-ai-ink: var(--hig-hue-2);
+  --search-ai-bg: var(--hig-wash-2);
+  --search-ai-line: color-mix(in srgb, var(--hig-hue-2) 38%, var(--hig-rule));
+  --search-log-ink: var(--hig-hue-3);
+  --search-log-bg: var(--hig-wash-3);
+  --search-log-line: color-mix(in srgb, var(--hig-hue-3) 38%, var(--hig-rule));
 }
 
 /* Expressive, full-chroma atmospheric wallpaper: all four chip roles visible from edge to edge. */
@@ -337,6 +394,32 @@
   --active-text: var(--hig-accent);
   --accent-soft: var(--hig-accent-soft);
   --color-current-soft: var(--hig-accent-soft);
+  --sel-bg: var(--hig-sel-row-a);
+  --sel-ink: var(--hig-sel-on);
+  --sel-bg-hover: var(--hig-sel-row-hover);
+  --sel-bg-press: var(--hig-sel-row-press);
+  --rail-sel-bg: var(--hig-sel-rail-a);
+  --rail-sel-ink: var(--hig-sel-on);
+  --on-danger: var(--hig-on-key);
+  --kind-chat: var(--hig-accent);
+  --kind-team: var(--hig-hue-2);
+  --kind-agent: var(--hig-hue-3);
+  --kind-doc: var(--hig-hue-1);
+  --kind-web: var(--hig-hue-2);
+  --kind-chat-wash: var(--hig-wash-4);
+  --kind-team-wash: var(--hig-wash-2);
+  --kind-agent-wash: var(--hig-wash-3);
+  --kind-doc-wash: var(--hig-wash-1);
+  --kind-web-wash: var(--hig-wash-2);
+  --search-user-ink: var(--hig-accent);
+  --search-user-bg: var(--hig-wash-4);
+  --search-user-line: color-mix(in srgb, var(--hig-accent) 44%, var(--hig-rule));
+  --search-ai-ink: var(--hig-hue-2);
+  --search-ai-bg: var(--hig-wash-2);
+  --search-ai-line: color-mix(in srgb, var(--hig-hue-2) 38%, var(--hig-rule));
+  --search-log-ink: var(--hig-hue-3);
+  --search-log-bg: var(--hig-wash-3);
+  --search-log-line: color-mix(in srgb, var(--hig-hue-3) 38%, var(--hig-rule));
 }
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) :is(.sidebar.nav-column, .usage-line) {
   --text: var(--hig-ink);
@@ -361,15 +444,15 @@
   --hig-hover: var(--hig-press);
 }
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .sidebar.nav-column
-  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-selected="true"]):active:not(:disabled, [aria-disabled="true"]) {
-  --fin-row-glass: var(--hig-current-press);
+  :is(.side-row, .outline-row):is(.current, .selected, [aria-current="page"], [aria-current="true"], [aria-selected="true"]):active:not(:disabled, [aria-disabled="true"]) {
+  --sel-bg: var(--hig-sel-row-press);
 }
 
-/* Rail current tile, hover and press: glow-to-tint illuminated tile, crisp rim and accent icon. */
+/* Rail current tile, hover and press: bold filled selection tile with crisp contrast icon. */
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .nav-rail .rail-key.current .rail-icon {
-  background: linear-gradient(135deg, var(--hig-rail-tile-a), var(--hig-rail-tile-b));
-  color: var(--hig-accent);
-  box-shadow: inset 0 1px 0 var(--fin-lit-4), inset 0 0 0 1px color-mix(in srgb, var(--hig-accent) 44%, transparent), 0 2px 6px -2px color-mix(in srgb, var(--hig-ink) 22%, transparent);
+  background: linear-gradient(135deg, var(--hig-sel-rail-a), var(--hig-sel-rail-b));
+  color: var(--hig-sel-on);
+  box-shadow: inset 0 1px 0 var(--fin-lit-4), 0 2px 6px -2px color-mix(in srgb, var(--hig-ink) 28%, transparent);
 }
 :root[data-finish="hig"][data-finish="hig"]:is([data-hig-light]:not([data-theme="dark"]), [data-hig-dark][data-theme="dark"]) .nav-rail .rail-key:hover:not(.current, :disabled, [aria-disabled="true"]) .rail-icon {
   background: var(--color-rail-hover);
@@ -387,8 +470,8 @@
 }
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .pane[data-theme="light"] .group-tabs .group-tab.active:has([role="tab"]:active),
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .pane[data-theme="dark"] .group-tabs .group-tab.active:has([role="tab"]:active) {
-  --hig-tab-a: var(--hig-press);
-  --hig-tab-b: var(--hig-press);
+  --hig-sel-tab-a: var(--hig-sel-tab-press);
+  --hig-sel-tab-b: var(--hig-sel-tab-press);
 }
 :root[data-finish="hig"][data-finish="hig"][data-hig-light] .panes .pane[data-theme="light"]:has(> .pane-head):not(.focused) .group-tabs,
 :root[data-finish="hig"][data-finish="hig"][data-hig-dark] .panes .pane[data-theme="dark"]:has(> .pane-head):not(.focused) .group-tabs {

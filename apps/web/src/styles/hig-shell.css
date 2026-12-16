@@ -74,7 +74,7 @@
    ink, so "needs you" (tangerine) and "new answer" (blue) never sit beside a mark of the same colour. */
 :is(.sidebar, .group-tabs, .pane-head) .engine-mark { color: currentColor; }
 .sidebar .side-row-engine { color: var(--chrome-muted); opacity: 1; }
-.sidebar .side-row.current .side-row-engine { color: var(--chrome-text); }
+.sidebar .side-row.current .side-row-engine { color: var(--sel-ink); }
 .sidebar .dot { width: 8px; height: 8px; box-shadow: none; animation: none; }
 .sidebar .dot-attention { background: var(--color-attention); box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-attention) 60%, var(--chrome-text)); }
 .sidebar .dot-new { width: 7px; height: 7px; background: var(--accent); }
@@ -88,7 +88,7 @@
 .sidebar .side-row.nav-project.selected.current {
   font-weight: 600;
 }
-.sidebar .side-row.current .side-row-icon { color: var(--accent); }
+.sidebar .side-row.current .side-row-icon { color: var(--sel-ink); }
 /* What the list pane lists (a folder, a tag, a shortcut to one) is the list's scope, not where the
    person is: a neutral fill. Blue stays with the project, conversation or document on screen. */
 .sidebar .side-row[data-scope] { background: color-mix(in srgb, var(--text) 9%, transparent); font-weight: 600; }
@@ -198,24 +198,24 @@
    for the ⌄ list at the strip's end (GroupTabs `overflowTabs`) instead of being cut; the strip's
    "새로 만들기" is a quiet + (the words appear once per screen, in the sidebar or the top bar). */
 .group-tabs {
-  min-height: 36px;
+  min-height: var(--tabbar-strip-h);
+  align-items: center;
   gap: var(--space-2xs);
-  padding: var(--space-2xs) var(--space-2xs) 0 var(--space-xs);
-  background: var(--chrome-bg);
+  padding: 3px var(--space-2xs) 3px var(--space-xs);
+  background: var(--tab-strip-bg);
   box-shadow: inset 0 -1px 0 var(--chrome-line);
   font: 400 var(--text-sm)/20px var(--font-ui);
 }
-.group-tabs [role="tablist"] { gap: var(--space-3xs); }
+.group-tabs [role="tablist"] { align-items: center; gap: var(--space-2xs); }
 .group-tabs .group-tab {
-  min-height: 32px;
+  min-height: 28px;
   max-width: 240px;
   border-width: 1px; border-style: solid;
-  border-bottom: 0;
 }
 .group-tabs .group-tab[data-overflowed] { display: none; }
 .group-tabs .group-tab [role="tab"] {
-  min-height: 30px;
-  padding: var(--space-2xs) var(--space-3xs) var(--space-2xs) var(--space-xs);
+  min-height: 26px;
+  padding: 2px var(--space-3xs) 2px var(--space-xs);
   font: var(--nav-weight) var(--nav-size)/var(--nav-line) var(--font-ui);
 }
 .group-tabs .group-tab.active [role="tab"] { font-weight: 600; }

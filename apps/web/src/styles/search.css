@@ -261,7 +261,55 @@
 .palette-snippet.search-more-excerpt, .search-more-excerpt { display: block; margin-top: 2px; opacity: 0.85; }
 .palette-preview .search-more-excerpt { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 
-/* 0.6.4 W6: who said a hit — [data-role="user" | "assistant" | "log"] on the row, a short mark beside the conversation's
-   name, and the filters 전체 · 내 요청 · AI 답 · 문서 (W9 draws them). */
-.palette-role { flex: none; color: var(--muted); font: 500 var(--text-xs)/16px var(--font-ui); white-space: nowrap; }
-.search-who { display: flex; gap: var(--space-2xs); }
+/* 0.6.4 W6: who said a hit — [data-role="user" | "assistant" | "log"] on the row, a colour-coded pill before
+   the conversation's name, and the filters 전체 · 내 요청 · AI 답 · 문서. */
+.palette-role {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-well);
+  background: var(--surface-muted);
+  color: var(--muted);
+  font: 600 var(--text-xs)/16px var(--font-ui);
+  white-space: nowrap;
+}
+.palette-role[data-role="user"] {
+  background: var(--search-user-bg);
+  border-color: var(--search-user-line);
+  color: var(--search-user-ink);
+}
+.palette-role[data-role="assistant"] {
+  background: var(--search-ai-bg);
+  border-color: var(--search-ai-line);
+  color: var(--search-ai-ink);
+}
+.palette-role[data-role="log"] {
+  background: var(--search-log-bg);
+  border-color: var(--search-log-line);
+  color: var(--search-log-ink);
+}
+.search-who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3xs);
+  padding: var(--space-3xs);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--segmented-bg);
+}
+.search-who .filter-chip {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  --c-fill: transparent;
+  --c-edge: transparent;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.search-who .filter-chip.on {
+  font-weight: 600;
+}
