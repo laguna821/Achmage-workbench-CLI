@@ -349,6 +349,12 @@ jobs:
       - name: Original IeumOffice CLI resources (official Apple silicon builds, pinned and checked)
         run: node scripts/fetch-bundled-apps.ts apps/desktop/src-tauri/bundled darwin-arm64
       - run: npm ci --ignore-scripts
+      - name: Stage the skill filenames as they will appear on the HFS+ disk image
+        run: |
+          # The checkout is disposable. Keep its original bytes and names outside the bundle.
+          source=$(mktemp -d)
+          mv third_party/skills "$source/skills"
+          python3 scripts/release/stage-macos-skills.py "$source/skills" third_party/skills
       - name: Build
         working-directory: apps/desktop
         # CLI engines use the same resources layout on every OS; no nested Electron .app.
