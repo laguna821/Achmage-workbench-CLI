@@ -1,7 +1,7 @@
 {
   "name": "@workbench/host",
   "private": true,
-  "version": "0.6.4",
+  "version": "0.6.5",
   "type": "module",
   "scripts": {
     "dev": "node --watch src/main.ts",
@@ -11,9 +11,9 @@
   "dependencies": {
     "@getpaseo/relay": "file:../../vendor/paseo/relay",
     "@resvg/resvg-wasm": "2.6.2",
-    "@workbench/contracts": "0.6.4",
-    "@workbench/provider-claude": "0.6.4",
-    "@workbench/provider-codex": "0.6.4",
+    "@workbench/contracts": "0.6.5",
+    "@workbench/provider-claude": "0.6.5",
+    "@workbench/provider-codex": "0.6.5",
     "cfb": "1.2.2",
     "diff": "^9.0.0",
     "jpeg-js": "0.4.4",
@@ -35,6 +35,7 @@
     "@workbench/agent-desktop-installer": "file:../../vendor/agent-desktop/npm",
     "@workbench/paseo-push": "file:../../vendor/paseo/push",
     "web-push": "3.6.7",
-    "express": "^4.18.2"
+    "express": "^4.18.2",
+    "undici": "7.30.4"
   }
 }

@@ -153,13 +153,18 @@ async function dmg(plan: InstallPlan, deps: HelperDeps) {
   const attached = await deps.run(HDIUTIL, ["attach", plan.installer, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount], { timeoutMs: 120_000 });
   if (attached !== 0) throw new Stop(WORDS.failed, `hdiutil attach ${attached}`);
   const name = basename(plan.target), parent = dirname(plan.target);
-  const fresh = join(parent, `.${name}.update-new`), backup = join(parent, `.${name}.previous`);
+  const fresh = join(parent, `.${name}.update-new.app`), backup = join(parent, `.${name}.previous`);
   try {
     const source = join(mount, name);
     if (!existsSync(join(source, "Contents/MacOS"))) throw new Stop(WORDS.layout, "no app in the image");
     rmSync(fresh, { recursive: true, force: true });
     const copied = await deps.run(DITTO, [source, fresh], { timeoutMs: 600_000 });
     if (copied !== 0) throw new Stop(WORDS.failed, `ditto ${copied}`);
+    // A linker signature on the executable alone does not seal the application resources.
+    // Check the staged copy before the first rename, while the installed app is intact.
+    if (!existsSync(join(fresh, "Contents/_CodeSignature/CodeResources"))) throw new Stop(WORDS.changed, "missing app resource seal");
+    const verified = await deps.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", fresh], { timeoutMs: 120_000 });
+    if (verified !== 0) throw new Stop(WORDS.changed, `codesign verify ${verified}`);
     swap(plan.target, fresh, backup, deps);
     rmSync(backup, { recursive: true, force: true });
   } finally {

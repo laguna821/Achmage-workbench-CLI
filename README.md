@@ -34,7 +34,7 @@ Claude Code, Codex, Google Antigravity를 한 화면에서 쓰는 데스크톱 �
 | 운영체제 | 파일 | 비고 |
 |---|---|---|
 | Windows | `*-setup.exe` (NSIS), `*.msi` | Node.js 포함. 서명이 없어 SmartScreen 경고가 뜰 수 있습니다. |
-| macOS (Apple silicon) | `*.dmg` | Node.js 포함. 서명이 없어 처음에는 Finder에서 오른쪽 클릭 › 열기로 엽니다. |
+| macOS (Apple silicon) | `*.dmg` | Node.js 포함. 임시 서명본으로 Apple 공증을 받지 않았습니다. [처음 열기와 손상 경고 안내](docs/releases/v0.6.5.md#mac에서-처음-열기)를 확인하세요. |
 | Linux (대부분의 배포판) | `*.AppImage`, `*.deb` | Node.js 포함. AppImage는 실행 권한을 주고 바로 실행합니다. |
 | Arch Linux · CachyOS | `*.pkg.tar.zst` | `sudo pacman -U achmage-workbench-*.pkg.tar.zst`. 시스템 Node.js 24 이상을 씁니다. |
 

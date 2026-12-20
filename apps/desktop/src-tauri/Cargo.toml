@@ -1,6 +1,6 @@
 [package]
 name = "achmage-workbench"
-version = "0.6.4"
+version = "0.6.5"
 description = "Achmage Workbench desktop shell"
 edition = "2021"
 
@@ -50,8 +50,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Diag
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSPrintInfo", "NSPrintOperation", "NSView", "NSWindow", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSURL", "NSString", "NSGeometry", "NSData", "NSError", "NSRunLoop", "NSDate", "NSURLRequest", "NSURLResponse", "NSProgress"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSPrintInfo", "NSPrintOperation", "NSView", "NSWindow", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "block2", "NSDictionary", "NSURL", "NSString", "NSGeometry", "NSData", "NSError", "NSRunLoop", "NSDate", "NSURLRequest", "NSURLResponse", "NSProgress"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKDownload", "WKDownloadDelegate", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKUIDelegate", "WKSecurityOrigin", "WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "block2", "objc2-core-foundation", "objc2-app-kit"] }
 
 [profile.release]

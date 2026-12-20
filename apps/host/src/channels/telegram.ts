@@ -1,6 +1,7 @@
 import { createWriteStream, readFileSync, rmSync } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { Agent } from "undici";
 import { HttpError } from "../errors.ts";
 import { plain, splitRich } from "./format.ts";
 import type { ChannelLog } from "./log.ts";
@@ -18,6 +19,16 @@ import { COMMAND_LIST } from "./words.ts";
 // HTTP status and Telegram's own short description.
 
 export const TELEGRAM_API = "https://api.telegram.org";
+// Leave Node's proxy routing intact when enabled. Otherwise give the first address
+// enough time for a distant Telegram endpoint before trying the other IP family.
+const useEnvProxy = process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.includes("--use-env-proxy")
+  || /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS ?? "");
+const dispatcher = useEnvProxy ? undefined : new Agent({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 1_500 });
+function telegramFetch(url: string, init: RequestInit) {
+  // Keep Node's native FormData, fetch and Response together. The bundled Node 24
+  // accepts an Undici 7 dispatcher, while the development Node types describe v8.
+  return fetch(url, dispatcher ? Object.assign({}, init, { dispatcher }) : init);
+}
 const TOKEN_SHAPE = /^\d+:[A-Za-z0-9_-]{30,}$/;
 const TEXT_LIMIT = 4096;
 const CAPTION_LIMIT = 1024;
@@ -104,7 +115,7 @@ function failureCode(error: unknown): string {
 async function request(baseUrl: string, token: string, method: string, body: { json?: Json; form?: FormData }, signal: AbortSignal): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/bot${token}/${method}`, {
+    response = await telegramFetch(`${baseUrl}/bot${token}/${method}`, {
       method: "POST",
       ...(body.form ? { body: body.form } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body.json ?? {}) }),
       signal,
@@ -593,7 +604,7 @@ export class TelegramAdapter implements ChannelAdapter {
     })) as { file_path?: string; file_size?: number };
     if (!info.file_path || (info.file_size ?? 0) > this.limits.downloadBytes) throw new ChannelSendError("no", "file_unavailable", "getFile: no file to fetch");
     try {
-      const response = await fetch(`${this.baseUrl}/file/bot${await this.token()}/${info.file_path}`, { signal: AbortSignal.timeout(120_000) });
+      const response = await telegramFetch(`${this.baseUrl}/file/bot${await this.token()}/${info.file_path}`, { signal: AbortSignal.timeout(120_000) });
       if (!response.ok || !response.body) throw new Error(String(response.status));
       let size = 0;
       const limit = this.limits.downloadBytes;

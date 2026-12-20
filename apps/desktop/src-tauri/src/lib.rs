@@ -12,6 +12,8 @@ use tauri_plugin_notification::NotificationExt;
 mod office_output;
 mod office_html_output;
 mod office_cli;
+#[cfg(any(test, target_os = "macos"))]
+mod mac_reopen;
 pub mod office_executor;
 mod office_browser;
 mod shared_browser;
@@ -597,9 +599,17 @@ pub fn run() {
         .build(app_context())
         .expect("error while building Achmage Workbench");
 
-    let on_event = |handle: &tauri::AppHandle, event| {
+    #[cfg(target_os = "macos")]
+    let mut activation = cli.is_none().then(|| mac_reopen::observe_activation(app.handle()));
+    let on_event = move |handle: &tauri::AppHandle, event| {
         match event {
-            RunEvent::Exit => stop_gateway(handle),
+            RunEvent::Exit => {
+                #[cfg(target_os = "macos")]
+                drop(activation.take());
+                stop_gateway(handle);
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { has_visible_windows: false, .. } => mac_reopen::restore(handle),
             #[cfg(target_os = "macos")]
             RunEvent::Opened { urls } => {
                 enqueue_files(handle, urls.into_iter().filter_map(|url| url.to_file_path().ok().map(|path| path.to_string_lossy().into_owned())).collect());

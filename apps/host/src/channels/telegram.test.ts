@@ -1,9 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../store.ts";
 import { FAKE_TOKEN, FakeTelegram } from "./fake-telegram.ts";
 import { ChannelLog } from "./log.ts";
@@ -70,6 +70,28 @@ const dm = (r: Rig, chatId = "555"): ChatRef => ({ kind: "telegram", botId: r.fa
 const secretFree = (r: Rig) => expect(r.lines.join("\n")).not.toContain(FAKE_TOKEN);
 
 describe("checking a token", () => {
+  it("allows slow dual-stack connections for Bot API calls and downloads while preserving Node proxy routing", async () => {
+    const r = await rig();
+    const connect = vi.spyOn(net, "connect");
+    try {
+      await expect(identifyTelegram(FAKE_TOKEN, r.fake.url)).resolves.toMatchObject({ id: r.fake.botId });
+      r.fake.file("doc1", "documents/test.txt", Buffer.from("ok"));
+      const to = join(r.dir, "test.txt");
+      await r.adapter.download({ fileRef: "doc1", name: "test.txt", mime: "text/plain", size: 2, kind: "file" }, to);
+      expect(readFileSync(to, "utf8")).toBe("ok");
+      // Observe the options reaching real TCP sockets. The pool may reuse one for several requests.
+      expect(connect.mock.calls.length).toBeGreaterThan(0);
+      const nativeProxy = process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.includes("--use-env-proxy")
+        || /(?:^|\s)--use-env-proxy(?:\s|$)/.test(process.env.NODE_OPTIONS ?? "");
+      for (const [options] of connect.mock.calls) {
+        if (nativeProxy) expect(options).not.toMatchObject({ autoSelectFamilyAttemptTimeout: 1_500 });
+        else expect(options).toMatchObject({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 1_500 });
+      }
+    } finally {
+      connect.mockRestore();
+    }
+  });
+
   it("asks the Bot API who the bot is", async () => {
     const r = await rig();
     expect(await identifyTelegram(FAKE_TOKEN, r.fake.url)).toEqual({ id: r.fake.botId, username: "wb_7k3q9x_bot", name: "홍길동의 Workbench" });

@@ -143,20 +143,41 @@ describe("other kinds (commands injected; nothing is run for real)", () => {
     const dir = mkdtempSync(join(tmpdir(), "wb-mac-")), app = join(dir, "Applications/Achmage Workbench.app");
     mkdirSync(join(app, "Contents/MacOS"), { recursive: true }); writeFileSync(join(app, "Contents/MacOS/achmage-workbench"), "old");
     const image = installerIn(dir, "Achmage.Workbench_0.5.3_aarch64.dmg");
-    const stand = (copyCode: number) => { const made: ReturnType<typeof fakeDeps> = fakeDeps({ run: async (command, args) => {
+    const stand = (copyCode: number, signatureCode = 0, sealed = true) => { const made: ReturnType<typeof fakeDeps> = fakeDeps({ run: async (command, args) => {
       made.ran.push([command, ...args]);
       if (command === HDIUTIL && args[0] === "attach") { const mount = args[args.indexOf("-mountpoint") + 1]!; mkdirSync(join(mount, "Achmage Workbench.app/Contents/MacOS"), { recursive: true }); writeFileSync(join(mount, "Achmage Workbench.app/Contents/MacOS/achmage-workbench"), "new"); }
-      if (command === DITTO) { if (copyCode) return copyCode; cpSync(args[0]!, args[1]!, { recursive: true }); }
+      if (command === DITTO) {
+        if (copyCode) return copyCode;
+        cpSync(args[0]!, args[1]!, { recursive: true });
+        if (!sealed) return 0;
+        mkdirSync(join(args[1]!, "Contents/_CodeSignature"));
+        writeFileSync(join(args[1]!, "Contents/_CodeSignature/CodeResources"), "fixture");
+      }
+      if (command === "/usr/bin/codesign") return signatureCode;
       return 0;
     } }); return made; };
     const failed = stand(1);
+    mkdirSync(join(dir, "data"), { recursive: true });
+    const profile = join(dir, "data/session");
+    writeFileSync(profile, "keep");
     expect((await runInstall(planFor(dir, image, "dmg", app, { relaunch: ["open", app] }), failed.deps)).ok).toBe(false);
     expect(readFileSync(join(app, "Contents/MacOS/achmage-workbench"), "utf8")).toBe("old");
+    const damaged = stand(0, 1), interrupted = stand(0);
+    interrupted.deps.beforePlace = () => { throw Object.assign(new Error("interrupted"), { code: "EIO" }); };
+    for (const attempt of [stand(0, 0, false), damaged, interrupted]) {
+      expect((await runInstall(planFor(dir, image, "dmg", app, { relaunch: ["open", app] }), attempt.deps)).ok).toBe(false);
+      expect(readFileSync(join(app, "Contents/MacOS/achmage-workbench"), "utf8")).toBe("old");
+      expect(readFileSync(profile, "utf8")).toBe("keep");
+      expect(readdirSync(join(dir, "Applications"))).toEqual(["Achmage Workbench.app"]);
+      expect(attempt.ran.at(-1)?.slice(0, 2)).toEqual([HDIUTIL, "detach"]);
+    }
     const ok = stand(0);
     expect((await runInstall(planFor(dir, image, "dmg", app, { relaunch: ["open", app] }), ok.deps)).ok).toBe(true);
     expect(readFileSync(join(app, "Contents/MacOS/achmage-workbench"), "utf8")).toBe("new");
-    expect(ok.ran.map(call => call[0])).toEqual(["/usr/bin/hdiutil", "/usr/bin/ditto", "/usr/bin/hdiutil"]);
-    expect(ok.ran[2]!.slice(0, 2)).toEqual(["/usr/bin/hdiutil", "detach"]);
+    expect(ok.ran.map(call => call[0])).toEqual([HDIUTIL, DITTO, "/usr/bin/codesign", HDIUTIL]);
+    expect(ok.ran[2]!.slice(1)).toEqual(["--verify", "--deep", "--strict", ok.ran[1]![2]]);
+    expect(ok.ran[3]!.slice(0, 2)).toEqual([HDIUTIL, "detach"]);
+    expect(readFileSync(profile, "utf8")).toBe("keep");
     expect(ok.ran[0]).toContain("-nobrowse");
     expect(readdirSync(join(dir, "Applications"))).toEqual(["Achmage Workbench.app"]);
     expect(ok.launched).toEqual([["open", app]]);

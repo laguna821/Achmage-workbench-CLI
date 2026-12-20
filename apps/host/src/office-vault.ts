@@ -5,7 +5,7 @@ import { gatewayOnly, gatewayTicket } from "./gateway-env.ts";
 
 export const OFFICE_SEALED_PREFIX = "sealed:v1:workbench:";
 export type OfficeVaultKey = { id: string; key: Buffer };
-export type OfficeVaultLoader = (create: boolean) => Promise<OfficeVaultKey | null>;
+export type OfficeVaultLoader = (create: boolean, mode?: "manual-retry") => Promise<OfficeVaultKey | null>;
 export type OfficeVaultCodec = { seal(plain: string): string; open(sealed: string): string };
 const unavailable = () => new HttpError(503, "office_vault_unavailable", "운영체제의 보안 저장소를 사용할 수 없습니다. 저장소 잠금을 해제한 뒤 다시 시도해 주세요. 키를 평문으로 저장하지 않았습니다.");
 const legacy = () => new HttpError(409, "office_legacy_secret", "이전 Electron 앱에서 봉인한 키입니다. 기존 값은 보존했으며 키를 다시 입력하거나 이행 절차를 사용해야 합니다.");
@@ -54,7 +54,10 @@ export function openOfficeSecret(sealed: string, entry: OfficeVaultKey | null, p
 export const VAULT_REFUSALS: Record<string, string> = {
   gateway_not_registered: "이 Workbench 실행이 운영체제 키링에 등록되지 않았습니다(시작할 때 키링이 잠겨 있었거나 등록 항목이 지워졌습니다). 키링 잠금을 푼 뒤 ‘다시 시도’를 누르세요. 그래도 안 되면 앱을 완전히 종료한 뒤 다시 여세요.",
   caller_not_gateway: "운영체제 키링에 등록된 Workbench가 이 Workbench와 다릅니다(같은 데이터 폴더로 다른 Workbench가 실행 중이거나 다른 프로그램이 등록을 바꿨습니다). 앱을 완전히 종료한 뒤 다시 여세요. 계속되면 컴퓨터를 다시 시작해 주세요.",
-  vault_unavailable: "운영체제의 비밀번호 저장소(키링)를 열 수 없습니다. 키링 잠금을 푼 뒤 ‘다시 시도’를 누르세요.",
+  vault_unavailable: "운영체제의 비밀번호 저장소(키링)를 열 수 없습니다. 잠금 상태와 접근 권한을 확인한 뒤 ‘다시 시도’를 누르세요.",
+  vault_timeout: process.platform === "darwin"
+    ? "키체인 응답 대기 시간이 초과되었습니다. ‘다시 시도’를 누르고 macOS에 표시되는 승인 요청을 차례로 확인하세요."
+    : "운영체제의 비밀번호 저장소 응답 시간이 초과되었습니다. ‘다시 시도’를 누르세요.",
   vault_key_missing: "보관함의 열쇠가 운영체제 키링에 없습니다(지워졌거나 다른 컴퓨터의 데이터 폴더입니다). 저장했던 값(메신저 토큰, 비밀 보관함 항목, 이음오피스 AI 키)은 다시 넣어야 합니다.",
   vault_folder_mismatch: "이 데이터 폴더는 보관함 열쇠가 묶인 폴더가 아닙니다(폴더를 옮겼거나 복사했습니다). 원래 폴더로 앱을 열거나, 저장했던 값을 다시 넣어 주세요.",
   vault_folder_unbound: "보관함 열쇠가 이 데이터 폴더에 묶여 있지 않습니다. 기본 데이터 폴더로 앱을 연 뒤 다시 시도해 주세요.",
@@ -88,7 +91,7 @@ const STANDING = new Set(["gateway_not_registered", "caller_not_gateway", "vault
 let legacyKept = false;
 
 type HelperRequest = { create: boolean; restore_legacy?: boolean };
-async function askHelper(binary: string | undefined, dataDir: string, request: HelperRequest): Promise<Record<string, unknown>> {
+async function askHelper(binary: string | undefined, dataDir: string, request: HelperRequest, mode?: "manual-retry"): Promise<Record<string, unknown>> {
   const ticket = gatewayTicket();
   // Started without the app's binary (no ticket): the helper cannot answer this gateway — say that,
   // not "unlock the keyring" (check F3).
@@ -96,8 +99,11 @@ async function askHelper(binary: string | undefined, dataDir: string, request: H
   const output = await new Promise<string>((resolve, reject) => {
     const child = spawn(binary, ["--office-secret-key"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     let stdout = "", ended = false;
-    const fail = () => { if (!ended) { ended = true; clearTimeout(timer); child.kill(); reject(unavailable()); } };
-    const timer = setTimeout(fail, 15_000);
+    const stop = (error: HttpError) => { if (!ended) { ended = true; clearTimeout(timer); child.kill(); reject(error); } };
+    const fail = () => stop(unavailable());
+    // A rebuilt Mac app may prompt once per Keychain item. Only a person retrying should wait for those prompts.
+    const timeoutMs = mode === "manual-retry" && process.platform === "darwin" ? 120_000 : 15_000;
+    const timer = setTimeout(() => stop(new VaultRefused("vault_timeout")), timeoutMs);
     child.once("error", fail); child.stdin.once("error", fail);
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); if (stdout.length > 4_096) fail(); });
     child.once("close", () => { clearTimeout(timer); if (ended) return; ended = true; resolve(stdout); });
@@ -113,8 +119,8 @@ async function askHelper(binary: string | undefined, dataDir: string, request: H
 
 /** One bounded request to our own Rust executable; no keys in arguments, environment or logs. */
 export function nativeOfficeVault(dataDir: string, binary = gatewayOnly("WORKBENCH_SECRET_BIN")): OfficeVaultLoader {
-  return async (create) => {
-    const parsed = await askHelper(binary, dataDir, { create });
+  return async (create, mode) => {
+    const parsed = await askHelper(binary, dataDir, { create }, mode);
     if (parsed.missing === true && !create) return null;
     if (typeof parsed.id !== "string" || !/^[a-f0-9]{32}$/.test(parsed.id) || typeof parsed.key !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(parsed.key)) throw unavailable();
     const key = Buffer.from(parsed.key, "base64");
@@ -146,10 +152,15 @@ export class OfficeVault {
   private readonly load: OfficeVaultLoader;
   private cached: OfficeVaultKey | null = null;
   private pending: Promise<OfficeVaultKey | null> | null = null;
+  private retrying: Promise<VaultState> | null = null;
   private closed = false;
   readonly dataDir: string;
   constructor(dataDir: string, load = nativeOfficeVault(dataDir)) { this.dataDir = dataDir; this.load = load; }
   private async key(create: boolean): Promise<OfficeVaultKey | null> {
+    if (this.retrying) {
+      const result = await this.retrying;
+      if (result.state === "refused") throw new VaultRefused(result.reason ?? "vault_unavailable");
+    }
     if (this.closed) throw unavailable();
     if (this.cached) return this.cached;
     // A standing refusal is not asked again on every use (no loop of refused calls): `retryVault`.
@@ -195,12 +206,17 @@ export class OfficeVault {
    * 다시 시도: ask the launcher to write this gateway's registration again (harmless when it is there:
    * the same gateway, the same ticket hash), then ask the helper once, fresh (not from the cache).
    */
-  async retry(wait = 1000): Promise<VaultState> {
+  retry(wait = 1000): Promise<VaultState> {
+    this.retrying ??= this.retryOnce(wait).finally(() => { this.retrying = null; });
+    return this.retrying;
+  }
+  private async retryOnce(wait: number): Promise<VaultState> {
+    if (this.pending) await this.pending.catch(() => {});
     askToRegisterAgain();
     await new Promise((resolve) => setTimeout(resolve, wait));
     setVaultState({ state: "unknown", reason: null, message: null });
     try {
-      const value = await this.load(false);
+      const value = await this.load(false, "manual-retry");
       if (value && !this.cached && !this.closed) this.cached = value; else value?.key.fill(0);
       setVaultState({ state: "open", reason: null, message: null });
     } catch (error) {

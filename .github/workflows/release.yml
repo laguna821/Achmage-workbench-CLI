@@ -309,7 +309,7 @@ jobs:
       # throwaway account (planted made-up values only; scripts/sec-vault-native.ts).
       - name: Vault helper tests (Rust, Windows)
         working-directory: apps/desktop/src-tauri
-        run: cargo test --release --locked --features tauri/custom-protocol --lib -- office_secrets gateway_caller --test-threads=1
+        run: cargo test --release --locked --features tauri/custom-protocol --lib -- office_secrets gateway_caller mac_reopen --test-threads=1
       - name: Vault check with Windows Credential Manager (throwaway runner account)
         shell: bash
         run: node scripts/sec-vault-native.ts apps/desktop/src-tauri/target/release/achmage-workbench.exe apps/host/dist
@@ -353,6 +353,8 @@ jobs:
         working-directory: apps/desktop
         # CLI engines use the same resources layout on every OS; no nested Electron .app.
         run: npx tauri build --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.release.macos.conf.json --bundles app,dmg
+      - name: Verify the signed application after bundling
+        run: bash scripts/release/verify-macos-app.sh "apps/desktop/src-tauri/target/release/bundle/macos/Achmage Workbench.app"
       # sec-vault round 2: the caller check on macOS (proc_pidinfo, the Keychain) at run time. A throwaway
       # keychain with a random password, made default for this runner's account only; then the Rust tests
       # and the built binary + gateway against it (planted made-up values only; scripts/sec-vault-native.ts).
@@ -366,7 +368,7 @@ jobs:
           security set-keychain-settings wb-ci.keychain
       - name: Vault helper tests (Rust, macOS)
         working-directory: apps/desktop/src-tauri
-        run: cargo test --release --locked --features tauri/custom-protocol --lib -- office_secrets gateway_caller --test-threads=1
+        run: cargo test --release --locked --features tauri/custom-protocol --lib -- office_secrets gateway_caller mac_reopen --test-threads=1
       - name: Vault check with the macOS Keychain (throwaway keychain)
         run: node scripts/sec-vault-native.ts apps/desktop/src-tauri/target/release/achmage-workbench apps/host/dist
       - uses: actions/upload-artifact@v4
@@ -431,10 +433,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           dmg=$(find installer -name '*.dmg' | head -1)
-          hdiutil attach "$dmg" -nobrowse -mountpoint /tmp/wb-dmg
-          mkdir -p "$HOME/Applications"
-          ditto "/tmp/wb-dmg/Achmage Workbench.app" "$HOME/Applications/Achmage Workbench.app"
-          hdiutil detach /tmp/wb-dmg
+          bash scripts/release/install-macos-candidate.sh "$dmg"
           ls "$HOME/Applications/Achmage Workbench.app/Contents/Resources"
           echo "APP_DIR=$HOME/Applications/Achmage Workbench.app/Contents/Resources" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
@@ -459,14 +458,14 @@ jobs:
       - name: Memory readout reads this system's process table
         shell: bash
         run: node scripts/release/memory-readout-check.ts smoke-out/memory-readout.json
-      - name: Reopen the 0.6.3 profile on macOS
+      - name: Reopen the 0.6.4 profile on macOS
         if: runner.os == 'macOS'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           old=$(mktemp -d)
-          gh release download v0.6.3 --pattern '*.dmg' --dir "$old"
+          gh release download v0.6.4 --pattern '*.dmg' --dir "$old"
           mkdir "$old/mounted"
           hdiutil attach -readonly -nobrowse -mountpoint "$old/mounted" "$old"/*.dmg
           trap 'hdiutil detach "$old/mounted"' EXIT
@@ -677,10 +676,7 @@ jobs:
         if: matrix.kind == 'dmg'
         run: |
           dmg=$(find installer -name '*.dmg' | head -1)
-          hdiutil attach "$dmg" -nobrowse -mountpoint /tmp/wb-dmg
-          mkdir -p "$HOME/Applications"
-          ditto "/tmp/wb-dmg/Achmage Workbench.app" "$HOME/Applications/Achmage Workbench.app"
-          hdiutil detach /tmp/wb-dmg
+          bash scripts/release/install-macos-candidate.sh "$dmg"
           res="$HOME/Applications/Achmage Workbench.app/Contents/Resources"
           test -f "$res/install-kind.json"
           cp -R update-proof-kit/host/. "$res/host/"
@@ -695,14 +691,14 @@ jobs:
           cp -R update-proof-kit/host proof-root/host
           printf '{"kind":"appimage"}\n' > proof-root/install-kind.json
           { echo "PROOF_HOST=$PWD/proof-root/host"; echo "PROOF_APP=$HOME/Applications/Achmage.Workbench.AppImage"; echo "PROOF_INSTALLER=$PWD/$image"; echo "PROOF_APPIMAGE=$HOME/Applications/Achmage.Workbench.AppImage"; } >> "$GITHUB_ENV"
-      - name: Reopen the 0.6.3 profile from both Linux AppImages
+      - name: Reopen the 0.6.4 profile from both Linux AppImages
         if: runner.os == 'Linux'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir=$(mktemp -d)
-          gh release download v0.6.3 --pattern '*.AppImage' --dir "$dir"
+          gh release download v0.6.4 --pattern '*.AppImage' --dir "$dir"
           chmod +x "$dir"/*.AppImage
           mkdir "$dir/old" "$dir/new"
           (cd "$dir/old" && "$dir"/*.AppImage --appimage-extract >/dev/null)
@@ -717,6 +713,9 @@ jobs:
           run=(node scripts/release/update-proof.ts --kind "${{ matrix.kind }}" --host "$PROOF_HOST" --installer "$PROOF_INSTALLER" --version "$NEW_VERSION" --key update-proof-kit/proof-key.pem --app-bin "$PROOF_APP" --out update-proof-out)
           if [ -n "${PROOF_APPIMAGE:-}" ]; then run+=(--appimage "$PROOF_APPIMAGE"); fi
           if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "${run[@]}"; else "${run[@]}"; fi
+      - name: Verify the replacement after the installed app relaunches
+        if: matrix.kind == 'dmg'
+        run: bash scripts/release/verify-macos-app.sh "$HOME/Applications/Achmage Workbench.app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
