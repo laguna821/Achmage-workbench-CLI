@@ -186,10 +186,17 @@ async function main() {
         writeFileSync(full, "사용자가 직접 추가하거나 수정한 파일\r\n");
         return { path, sha256: digest(readFileSync(full)) };
       });
+      // Since 0.6.4 a main chat saves its provider after the prefs PUT. The last
+      // seeded chat is Claude. Verify the old app's state before using it as the baseline.
+      check("구버전의 마지막 대화까지 설정에 반영", () => {
+        const { engine, ...stored } = snapshot.prefs;
+        assert.deepEqual(stored, prefs);
+        if (process.env.UPGRADE_FROM === "v0.6.4" || engine !== undefined) assert.equal(engine, "claude");
+      });
       const baseline: Baseline = { standIns, dataDir: gateway.dataDir, origin: gateway.url, installedBytes: fileBytes(app),
         nativeSha256: digest(readFileSync(appLayout(app).native)), legacyUpgrade, legacyPaths: originalLegacyPaths,
         work: snapshot.works.find(w => w.id === work.id)!, folders: [folder, nested], sessions: snapshot.sessions.filter(s => s.workId === work.id),
-        items, prefs, stages, artifacts, files, userBundleFiles, markdown: { id: markdown.id, original, saved }, docxId: docx.id };
+        items, prefs: snapshot.prefs, stages, artifacts, files, userBundleFiles, markdown: { id: markdown.id, original, saved }, docxId: docx.id };
       check("두 엔진의 원래 대화 식별자 생성", () => assert.ok(baseline.sessions.every(s => s.nativeSessionId)));
       check("구형 앱이 저장한 원문과 이전 판 확인", () => assert.equal(readFileSync(markdownPath, "utf8"), saved));
       assert.equal((await bytes(`/api/artifacts/${markdown.id}/raw?revision=1`)).toString(), original);
